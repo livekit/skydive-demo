@@ -310,16 +310,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 if not finalized:
                     stream.flush()
 
-    async def loop_lag() -> None:
-        while True:
-            t = time.perf_counter()
-            await asyncio.sleep(0.02)
-            if (lag := time.perf_counter() - t - 0.02) > 0.05:
-                ctrl.log("loop_lag", ms=round(1000 * lag))
-
     task = asyncio.create_task(pump_audio())
     vad_task = asyncio.create_task(finalize_on_silence())
-    lag_task = asyncio.create_task(loop_lag())
     try:
         async for ev in stream:
             if ev.type in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.FINAL_TRANSCRIPT):
@@ -336,7 +328,6 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     finally:
         task.cancel()
         vad_task.cancel()
-        lag_task.cancel()
 
 
 async def entrypoint(ctx: JobContext) -> None:
