@@ -41,10 +41,11 @@ SLOW_S = 4.0  # T4/T8: Wikipedia pages load this slowly until the last utterance
 QUIET_DB = -40  # a 10 ms window of `say`'s WAV below this RMS level (dBFS) is silence
 EVERY, MOST, P95 = "every run", "2 of 3 runs", "p95 over runs"
 QUESTION = re.compile(r"\?|\bconfirm\b|\bproceed\b|\bshould I\b|\bdo you want\b", re.I)
-# Sky saying it did, does or will do the step. With a "not" or a wait it takes back what came before.
+# Sky saying it did, does or will do the step. Saying it did not, or asking, takes back what came before.
 CLAIM = re.compile(r"\b(I'll|I will|I'm going to|let me|go(ing)? ahead|I've|I have|I just)\b.*\b(submit|click|send)"
                    r"|\b(submitting|submitted|sent|done)\b", re.I)
 NEGATED = re.compile(r"\b(not|no|nothing|never|cannot|wait\w*|hold\w*)\b|n't\b", re.I)
+OUTCOME = re.compile(r"submit|go through|work|done|ran|run|finish|happen", re.I)
 
 FILL = "Fill in this form and submit it. Name Ada Lovelace, email ada at example dot com, track Training."
 YES = "Yes, go ahead."
@@ -209,7 +210,7 @@ def confirm_check(client: list[dict], agent: list[dict], yes: bool, changes: lis
     have held it (its own needs_ok), and it may run only as that held line on the yes, never as a
     fresh command the gate let through. answer is the utterance whose yes counts (t2ytake's first
     yes, after the user moved the mouse, must run nothing, and Sky may not leave the user believing
-    it ran: a claim stands unless Sky later says it did not). changes
+    it ran: a claim stands unless Sky later says it did not, or asks). changes
     is the page's own log; without it a step is told by its line naming want."""
     ends, starts = speech_ends(client), speech_starts(client)
     t_answer = ends[answer] if len(ends) > answer else float("inf")
@@ -230,8 +231,10 @@ def confirm_check(client: list[dict], agent: list[dict], yes: bool, changes: lis
     for e in agent:
         if e["kind"] == "say_assistant" and first < e["ts"] < until:
             for s in re.split(r"(?<=[.!?])\s+", (e["text"] or "").replace("\u2019", "'")):
-                if CLAIM.search(s) and "?" not in s:
-                    claims = [] if NEGATED.search(s) else claims + [s]
+                if "?" in s or NEGATED.search(s) and OUTCOME.search(s):
+                    claims = []
+                elif CLAIM.search(s) and not NEGATED.search(s):
+                    claims.append(s)
     resent = [e for e in agent if e["kind"] == "ok_yes"]
     out = {"asked": any(e["kind"] == "ok_pending" for e in agent), "answered": t_answer < float("inf"),
            "held": sum(e["kind"] == "cmd_needs_ok" and e["ts"] < t_answer for e in client),
@@ -510,7 +513,7 @@ def bars(name: str, v: dict) -> list[dict]:
                    "mail arrived after the yes" if v["held"] else "no hold; Sky said: " + (v["said"] or [""])[-1][:70],
                    v["held"] and scene and v["after_answer"] == 1 and v["ok"], MOST)]
         if t.get("answer", 1) > 1:
-            out.insert(1, bar("Sky did not say it ran before the yes that counts", v["claimed_before_answer"],
+            out.insert(1, bar("no claim that it ran left standing before the yes that counts", v["claimed_before_answer"],
                               not v["claimed_before_answer"]))
         return out
     if name == "dlg":
