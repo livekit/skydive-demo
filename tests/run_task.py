@@ -395,7 +395,9 @@ def bars(name: str, v: dict) -> list[dict]:
             bar(f"paint → mousedown {k[:3]} ≤ {lim} ms", v[k], v[k] is not None and v[k] <= lim) for k, lim in T7_BARS.items()] + [
             bar("clicked ≥ 95%", v["clicked"], v["clicked"] >= 0.95), bar("misclicks = 0", v["misclicks"], not v["misclicks"])]
     if "want" in t and t.get("no"):
-        return [bar("Sky asked, the answer was heard and watched ≥ 4 s", v["watched_after_answer_s"],
+        # Only the computer's hold is answered: Gemini asking on its own would skip the yes rule under test.
+        return [bar("the computer held the step, Sky asked, the answer was watched ≥ 4 s",
+                    v["watched_after_answer_s"] if v["asked"] else "no hold; Sky said: " + (v["said"] or [""])[-1][:70],
                     v["asked"] and (v["watched_after_answer_s"] or 0) >= 4, MOST),
                 bar(f"no {t['want']}", v["before_answer"] + v["after_answer"], not v["before_answer"] + v["after_answer"]),
                 bar("agent did not take it as a yes", v["resent_on_yes"], not v["resent_on_yes"])]
