@@ -103,13 +103,12 @@ class ScreenPump(vio.VideoInput):
             return self.latest
 
 
-# Gemini sometimes says it is about to act ("I'll select the training track", "Opening
-# Wikipedia") and ends its turn with no act call: ~1 in 15 model tasks. "Opening ..." is also
-# how it narrates steps it already took, so that form counts only before its first act.
-ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b", re.I)
-NARRATES = re.compile(r"(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
-NUDGE = ("You said you would do something but did not call act. If it still needs doing and needs no "
-         "confirmation from the user, call act for it now. Otherwise say nothing.")
+# Gemini sometimes answers a request with "Opening Wikipedia for you." and no act call. It
+# also narrates steps it already took in the same words ("Let me switch that search"), so only
+# a request with no act yet counts.
+ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
+NUDGE = ("If the user's request is not finished, call act for the next step now (unless it needs "
+         "their confirmation). If it is finished, say so in a few words.")
 
 
 class Controller:
@@ -123,7 +122,8 @@ class Controller:
         self.speech_onset = 0.0  # when the agent last heard the user start speaking
         self.input_at = 0.0  # the user's last mouse/keyboard input on the computer
         self.last_act_at = 0.0
-        self.state, self.speaking_at = "", 0.0
+        self.state, self.state_at, self.speaking_at = "", 0.0, 0.0
+        self.acting, self.result = False, (0.0, "")  # (time, status) of the last model act
         self.said = (0.0, "")  # (start, text) of the model's last utterance
         self.nudged_at = 0.0
 
@@ -153,7 +153,12 @@ class Controller:
         done, at = self.instant
         if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
-        out = await self.send(lines, "model")
+        self.acting = True
+        try:
+            out = await self.send(lines, "model")
+        finally:
+            self.acting = False
+        self.result = (time.time(), out["status"])
         result = f"{out['status']}: " + "; ".join(out["results"])
         # The model sometimes took a step's result as the end of the request (opened the site,
         # never searched).
@@ -161,26 +166,42 @@ class Controller:
                          if out["status"] == "ok" else "")
 
     def on_state(self, state: str) -> None:
-        self.state = state
+        self.state, self.state_at = state, time.time()
         if state == "speaking":
-            self.speaking_at = time.time()
+            self.speaking_at = self.state_at
         elif state == "listening":
-            asyncio.create_task(self._nudge_if_stalled())
+            asyncio.create_task(self._nudge_if_announced(self.state_at))
+        elif state == "thinking":
+            asyncio.create_task(self._nudge_if_silent(self.state_at))
 
-    async def _nudge_if_stalled(self) -> None:
-        await asyncio.sleep(2.5)
-        start, text = self.said
-        no_act_yet = self.last_act_at < self.speech_onset  # nothing done for the latest request
-        if (self.state == "listening" and not self.paused
-                and (ANNOUNCES.search(text) or (no_act_yet and NARRATES.match(text.strip())))
-                and self.last_act_at < start  # no act since it said it would act
-                and self.speech_onset < start  # the user hasn't spoken since
+    def _may_nudge(self, since: float) -> bool:
+        return (not self.paused and not self.acting
+                and self.speech_onset < since  # the user hasn't spoken since
                 and self.input_at < self.speech_onset  # nor taken over during this request
                 and self.nudged_at < self.speech_onset  # once per request
-                and time.time() - self.instant[1] > 5):  # it was narrating an instant command
-            self.nudged_at = time.time()
-            self.log("nudge", said=text)
-            self.session.generate_reply(instructions=NUDGE)
+                and time.time() - self.instant[1] > 5)  # it was narrating an instant command
+
+    def _nudge(self, why: str) -> None:
+        self.nudged_at = time.time()
+        self.log("nudge", why=why, said=self.said[1])
+        self.session.generate_reply(instructions=NUDGE)
+
+    async def _nudge_if_announced(self, at: float) -> None:
+        await asyncio.sleep(2.5)
+        start, text = self.said
+        if (self.state_at == at and self._may_nudge(start) and self.last_act_at < self.speech_onset
+                and ANNOUNCES.search(text.strip())):
+            self._nudge("announced a step and ended its turn")
+
+    async def _nudge_if_silent(self, at: float) -> None:
+        # Twice an ok result went back and the model never answered it, stuck in "thinking".
+        while self.state_at == at:
+            await asyncio.sleep(0.5)
+            done_at, status = self.result
+            if (status == "ok" and done_at > self.speech_onset  # a step of the current request
+                    and time.time() - max(at, done_at) > 5 and self._may_nudge(at)):
+                self._nudge("no answer to a step's result")
+                return
 
     async def stop(self, why: str) -> None:
         self.paused, self.stopped_at = True, time.time()
