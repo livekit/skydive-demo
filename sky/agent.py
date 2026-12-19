@@ -28,7 +28,7 @@ from livekit.plugins import deepgram, google, silero
 from . import delegate, grammar
 from .fast import FastExecutor
 from .log import EventLog
-from .protocol import RPC_ACT, RPC_STOP, TOPIC_EVENTS, parse_line
+from .protocol import RPC_ACT, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, parse_line
 
 COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
@@ -52,7 +52,6 @@ FINAL_WAIT_S = 1.0
 # too late for the 300 ms stop bar (verify3), and a stop must win over the next click.
 HOLD_GAP_S = 0.5
 HOLD_QUIET_S = 0.2
-RPC_HOLD = "computer.hold"  # payload "on" (lapses by itself after a few seconds) or "off"
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
