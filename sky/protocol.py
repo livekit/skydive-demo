@@ -9,14 +9,21 @@ Agent -> computer RPC `computer.act`, payload:
   The client refuses (nack) a command decided before the user's last input. It refuses
   (needs_ok) any click or key that would submit, send, buy, pay or delete, judged by the element
   it would actually hit: the reply then also carries "ok_id" and "ask", what exactly would happen,
-  and results ends with "needs the user's OK: <ask>". The same lines sent again with that ok_id,
-  within 60 s and once, run from the held line on (the lines before it ran already) and may do
-  exactly that; the same lines with that ok_id spent or late hold that line again with a fresh
-  ok_id, and anything else runs as a new command.
+  and results ends with "needs the user's OK: <ask>". The same lines sent again with that ok_id
+  within 60 s (the user's yes) run from the held line on (the lines before it ran already) and may do
+  exactly that, once. Anything else runs as a new command.
+  On a yes the held line is judged by what the user did after they were asked, not by frame_ts. When
+  it may not run, status is "needs_ok" and nothing ran: results are "nothing ran: <why>" and
+  "needs the user's OK: <ask>", and the reply's ok_id and ask are what to ask now. The same ok_id
+  (unspent: the user's next yes counts) when they used the mouse or keyboard after being asked, are
+  still speaking, or the screen at the click's point changed since; a new one with a new ask when what
+  is there changed (another row or button: the ask names the row of anything in a list, table or
+  row), or when the ok_id was spent or late. A stop after they were asked is a plain "nack".
   A click by coordinates is not run (status "error") when the screen around the point changed after
-  frame_ts, or, from the fast executor, when it would land on the page's background: look again.
+  frame_ts or frame_ts is too old to tell, when what is under the point moved on the page since, or,
+  from the fast executor, when it would land on the page's background: look again.
   "instant" commands may only be INSTANT_LINES.
-  Only participants whose identity starts with "agent" may call computer.act, .stop or .state.
+  Only participants whose identity starts with "agent-" may call computer.act, .hold or .state.
 
 Agent -> computer RPC `computer.stop`: drop queued commands, release held input.
 Agent -> computer RPC `computer.hold`, payload "on" or "off": while the user talks over work in
@@ -64,6 +71,7 @@ class Command:
     text: str | None = None
     amount: float | None = None
     source: str | None = None  # who decided it: "model", "fast" or "instant"
+    frame_ts: float | None = None  # the frame it was decided on (set by the client)
 
     def __str__(self) -> str:
         if self.x is not None:

@@ -42,6 +42,11 @@ SPOT = 8
 SPOT_DIFF = 32
 SPOT_SHARE = 0.2
 FRAMES_KEEP_S = 5.0  # the model decides on frames up to a few seconds old
+ASKED_PAINT_S = 0.3
+
+
+class AskAgain(Exception):
+    """The user's yes came, but nothing may run on it now: they are asked again, and their next yes counts."""
 
 
 def token(identity: str, room: str) -> str:
@@ -156,20 +161,38 @@ class Computer:
         while self._sent[0][0] < f.capture_ts - FRAMES_KEEP_S:
             self._sent.popleft()
 
+    def _box(self, x: float, y: float) -> tuple[int, int, int, int]:
+        """Rows and columns around (x, y), frame pixels, in the half-size frames."""
+        c, r = int(x) // 2, int(y) // 2
+        w, h = self._latest.image.size
+        return max(r - SPOT // 2, 0), min(r + SPOT // 2, h // 2), max(c - SPOT // 2, 0), min(c + SPOT // 2, w // 2)
+
+    def _now_at(self, box: tuple[int, int, int, int]) -> np.ndarray:
+        r0, r1, c0, c1 = box
+        return np.asarray(self._latest.image.crop((2 * c0, 2 * r0, 2 * c1, 2 * r1)).convert("L").reduce(2))
+
+    @staticmethod
+    def _differs(now: np.ndarray, before: np.ndarray) -> bool:
+        return now.shape != before.shape or (
+            bool(now.size) and (np.abs(now.astype(np.int16) - before) > SPOT_DIFF).mean() > SPOT_SHARE)
+
     def _spot_changed(self, x: float, y: float, frame_ts: float) -> bool:
         """Whether the screen around (x, y), in frame pixels, changed between the frame sent at frame_ts
-        (the one a command was decided on) and the newest one."""
+        (the one a command was decided on) and the newest one. A frame too old to compare counts as changed."""
         seen = next((small for ts, small in reversed(self._sent) if ts <= frame_ts + 1e-3), None)
         if seen is None or self._latest is None:
-            return False  # decided on a frame too old to compare
-        c, r = int(x) // 2, int(y) // 2  # in the half-size frames
-        r0, r1 = max(r - SPOT // 2, 0), min(r + SPOT // 2, seen.shape[0])
-        c0, c1 = max(c - SPOT // 2, 0), min(c + SPOT // 2, seen.shape[1])
-        now = np.asarray(self._latest.image.crop((2 * c0, 2 * r0, 2 * c1, 2 * r1)).convert("L").reduce(2))
-        before = seen[r0:r1, c0:c1]
-        if now.shape != before.shape:  # the screen changed size
             return True
-        return bool(now.size) and (np.abs(now.astype(np.int16) - before) > SPOT_DIFF).mean() > SPOT_SHARE
+        r0, r1, c0, c1 = box = self._box(x, y)
+        return self._differs(self._now_at(box), seen[r0:r1, c0:c1])
+
+    def _keep_spot(self, ok: dict) -> None:
+        """What the user sees at the held click's point while asked: now, and again once the hold's own
+        pointer move (a hover effect) has painted."""
+        def grab() -> None:
+            box = self._box(*ok["xy"])
+            ok["spot"] = (box, self._now_at(box))
+        grab()
+        asyncio.get_running_loop().call_later(ASKED_PAINT_S, grab)
 
     async def _on_user_input(self, kind: str, ts: float) -> None:
         self.last_input_ts = max(self.last_input_ts, ts)
@@ -191,27 +214,27 @@ class Computer:
         return None
 
     def _agent_only(self, handler):
-        # Anyone with a token for the room could otherwise drive this computer.
+        # Anyone with a token for the room could otherwise drive this computer. LiveKit names agent
+        # jobs "agent-AJ_..."; the tests and probes use "agent-<name>".
         async def checked(data: rtc.RpcInvocationData) -> str:
-            if not data.caller_identity.startswith("agent"):
+            if not data.caller_identity.startswith("agent-"):
                 self.log("rpc_refused", method=data.method, caller=data.caller_identity)
                 raise rtc.RpcError(rtc.RpcError.ErrorCode.APPLICATION_ERROR, "only the agent may call this")
             return await handler(data)
         return checked
 
     def _approval(self, ok_id: str | None, lines: list[str]) -> dict | None:
-        """The held step a resend with an ok_id refers to, marked spent. Its lines before the held one
-        already ran; "valid" says whether the user's yes still covers the held one."""
+        """The held step a resend with an ok_id refers to. Its lines before the held one already ran;
+        "valid" says whether the user's yes still covers the held one."""
         ok = self._oks.get(ok_id) if ok_id else None
         if not ok or ok["lines"] != lines:
             if ok_id:
                 self.log("ok_refused", ok_id=ok_id, known=bool(ok))
             return None
-        valid = not ok["spent"] and time.time() < ok["until"]
-        if not valid:
+        ok["valid"] = not ok["spent"] and time.time() < ok["until"]
+        if not ok["valid"]:
             self.log("ok_refused", ok_id=ok_id, known=True, spent=ok["spent"])
-        ok["spent"] = True
-        return {**ok, "valid": valid}
+        return ok
 
     async def _rpc_act(self, data: rtc.RpcInvocationData) -> str:
         recv = time.time()
@@ -221,8 +244,8 @@ class Computer:
                  ready_ts=req.get("ready_ts"), ok_id=req.get("ok_id"))
         results: list[str] = []
         reply: dict = {}
-        ok = self._approval(req.get("ok_id"), lines)
         async with self.lock:
+            ok = self._approval(req.get("ok_id"), lines)
             start = time.time()
             status = "ok"
             if req.get("source") == "instant" and not set(lines) <= INSTANT_LINES:
@@ -233,8 +256,13 @@ class Computer:
             # On the user's yes only the held line and those after it run: the ones before it ran when
             # it was held (a replay unticked a checkbox and sent "hello Bobhello Bob").
             for i, line in enumerate(lines[ok["i"]:] if ok else lines, ok["i"] if ok else 0):
+                approved = bool(ok) and i == ok["i"]
                 held = req.get("source") != "instant" and time.time() < self.hold_until
-                if reason := ("held while the user speaks; wait for their words" if held else self._refusal(frame_ts)):
+                # The yes came after the user was asked, so only what they did after that counts against it.
+                reason = "held while the user speaks; wait for their words" if held else \
+                    self._refusal(ok["at"] if approved else frame_ts)
+                again = approved and ok["valid"] and reason and not reason.startswith("stopped")
+                if reason and not again:
                     status = "nack"
                     results.append(f"not run: {reason}")
                     self.log("cmd_nack", cmd_id=cid, line=line, reason=reason)
@@ -242,25 +270,31 @@ class Computer:
                 spot: dict = {}
                 try:
                     t0 = time.time()
+                    if again:
+                        raise AskAgain("held while the user speaks; ask them again once they are done" if held
+                                       else "the user used the mouse or keyboard after being asked; ask them again")
                     cmd = parse_line(line)
-                    cmd.source = req.get("source")
-                    approved = bool(ok) and i == ok["i"]
-                    if approved and not ok["valid"]:  # an ok_id spent or too late: the held line waits for a new yes
-                        e = NeedsOK(ok["ask"])
-                        e.allow = ok["allow"]
-                        raise e
-                    allow = ok["allow"] if approved else None
+                    cmd.source, cmd.frame_ts = req.get("source"), frame_ts
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
-                        # The user's yes was checked against the very element when it was held (sky/browser.py).
-                        if not approved:
-                            g0 = time.perf_counter()
-                            moved = self._spot_changed(cmd.x, cmd.y, frame_ts)
-                            spot = {"spot_ms": round(1000 * (time.perf_counter() - g0), 2)}
-                            if moved:
-                                raise ValueError(f"nothing clicked: the screen at ({cmd.x:.0f}, {cmd.y:.0f}) changed "
-                                                 "after the frame this was decided on; look again")
+                    if approved and not ok["valid"]:  # an ok_id spent or too late: the held line waits for a new yes
+                        e = NeedsOK(ok["ask"])
+                        e.allow, e.why = ok["allow"], "that yes was already used or came too late; ask them again"
+                        raise e
+                    allow = ok["allow"] if approved else None
+                    if cmd.x is not None:
+                        g0 = time.perf_counter()
+                        moved = self._differs(self._now_at(ok["spot"][0]), ok["spot"][1]) if approved \
+                            else self._spot_changed(cmd.x, cmd.y, frame_ts)
+                        spot = {"spot_ms": round(1000 * (time.perf_counter() - g0), 2)}
+                        if moved and approved:
+                            raise AskAgain("the screen at that spot changed since the user was asked; ask them again")
+                        if moved:
+                            raise ValueError(f"nothing clicked: the screen at ({cmd.x:.0f}, {cmd.y:.0f}) changed after the "
+                                             "frame this was decided on (or that frame is too old to tell); look again")
+                    if approved:
+                        ok["spent"] = True
                     self.running = asyncio.create_task(self.backend.execute(cmd, allow))
                     await asyncio.wait([self.running])
                     if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
@@ -272,13 +306,28 @@ class Computer:
                     self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res,
                              allowed=allow, **spot)
                     results.append(res)
+                except AskAgain as e:  # nothing ran, and the user's next yes to the same question still counts
+                    status, now = "needs_ok", time.time()
+                    ok.update(at=now, until=now + OK_TTL_S)
+                    if ok["xy"]:
+                        self._keep_spot(ok)
+                    reply = {"ok_id": req["ok_id"], "ask": ok["ask"]}
+                    results += [f"nothing ran: {e}", f"needs the user's OK: {ok['ask']}"]
+                    self.log("cmd_needs_ok", cmd_id=cid, i=i, line=line, ok_id=req["ok_id"], ask=ok["ask"], again=str(e),
+                             **spot)
+                    break
                 except NeedsOK as e:
-                    status, ask, ok_id = "needs_ok", str(e), secrets.token_hex(4)
-                    now = time.time()
+                    status, ask, ok_id, now = "needs_ok", str(e), secrets.token_hex(4), time.time()
                     self._oks = {k: v for k, v in self._oks.items() if v["at"] > now - OK_KEEP_S}
-                    self._oks[ok_id] = {"lines": lines, "i": i, "ask": ask, "allow": getattr(e, "allow", ask),
-                                        "at": now, "until": now + OK_TTL_S, "spent": False}
+                    self._oks[ok_id] = new = {"lines": lines, "i": i, "ask": ask, "allow": getattr(e, "allow", ask),
+                                              "at": now, "until": now + OK_TTL_S, "spent": False,
+                                              "xy": (cmd.x, cmd.y) if cmd.x is not None else None}
+                    if new["xy"]:
+                        self._keep_spot(new)
                     reply = {"ok_id": ok_id, "ask": ask}
+                    if approved:
+                        results.append("nothing ran: " + getattr(
+                            e, "why", "what is there changed since the user was asked (another row or button); ask about this one"))
                     results.append(f"needs the user's OK: {ask}")
                     self.log("cmd_needs_ok", cmd_id=cid, i=i, line=line, ok_id=ok_id, ask=ask)
                     break

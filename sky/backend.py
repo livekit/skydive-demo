@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
+
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -23,6 +26,10 @@ OnUserInput = Callable[[str, float], Awaitable[None]]  # (kind, ts); kind "input
 # Words in a control's name that make pressing it hard to undo. Any length of name counts:
 # "Confirm and pay now" is as much a payment as "Pay". Japanese and Chinese ones too (pages here
 # often come in Japanese), which have no word boundaries. Same syntax in Python and JavaScript.
+# Beyond submit, send, buy and delete: controls that give money or access away, book, bid, reply,
+# post, share, merge, approve, end an account or a membership, or throw something away, which
+# verifiers 3 and 4 got through as plain buttons, and the wastebasket glyphs of icon-only delete
+# buttons (emoji, and Font Awesome's private-use ones).
 RISKY_WORDS = (r"\b(send|post|publish|submit|confirm|pay|purchase|buy|order|checkout|check out|transfer|delete"
                r"|remove|erase|trash|unsubscribe|cancel subscription|sign[- ]?out|log[- ]?out)\b"
                r"|送信|发送|發送|投稿|发布|發佈|发表|發表|提交|提出|確定|確認|确认|支払|支付|付款|購入|购买|購買|注文|下单|下單"
@@ -30,8 +37,25 @@ RISKY_WORDS = (r"\b(send|post|publish|submit|confirm|pay|purchase|buy|order|chec
                r"|\b(donat\w*|withdraw\w*|deposit|refund|subscribe|book|booking|reserve|bid|reply|tweet|retweet|repost|share"
                r"|discard|clear (all|history|data|cache|cookies|everything|chat|conversation|inbox|cart)|archive|invite|vote"
                r"|block|report|spam|sign(?![- ]?(in|up|on)\b))\b"
+               r"|\b(merge|approve|accept|agree|forward|deactivate|terminate|sell|upgrade|downgrade|renew|tip|grant|authori[sz]e"
+               r"|allow|revoke|redeem|deploy|revert|roll ?back|unfollow|unfriend|kick|ban|call|dial"
+               r"|leave( (this|the))? (group|chat|channel|team|meeting|call|server|organi[sz]ation|workspace|conversation)"
+               r"|make( \w+)? (public|private)|empty( the)? (bin|trash|recycle bin|cart)|close( my| your| the)? account)\b"
                r"|🗑|🚮|\uf1f8|\uf2ed|\uf014|寄付|捐|退款|订阅|訂閱|購読|预订|預訂|予約|回复|回覆|返信|分享|共有|存档|アーカイブ|清除"
-               r"|丢弃|破棄|签署|署名|出金|提现|提款|入札|出价")
+               r"|丢弃|破棄|签署|署名|出金|提现|提款|入札|出价|マージ|承認|同意|転送|売却|アップグレード|許可|合并|合併|批准|接受"
+               r"|转发|轉發|卖出|賣出|出售|升级|升級|授权|授權|打赏|退群|注销|註銷")
+# Cyrillic and Greek letters drawn like Latin ones: "Dеlete" with a Cyrillic е reads as Delete.
+LOOKALIKES = dict(zip("аеорсухіјѕԁһӏԛԝАВЕКМНОРСТХУІЈЅαοενρτικχυΑΒΕΖΗΙΚΜΝΟΡΤΥΧı",
+                      "aeopcyxijsdhlqwABEKMHOPCTXYIJSaoevptikxuABEZHIKMNOPTYXi"))
+_LOOK = str.maketrans(LOOKALIKES)
+
+
+def fold(s: str) -> str:
+    """What a label reads as: invisible format characters (U+2063, soft hyphens) gone, full-width and
+    styled letters made plain, accents on Latin letters and look-alikes dropped (as GATE_JS's fold)."""
+    s = "".join(c for c in s if unicodedata.category(c) != "Cf")
+    s = re.sub(r"(?<=[A-Za-z])[\u0300-\u036f]+", "", unicodedata.normalize("NFKD", s))
+    return unicodedata.normalize("NFKC", s).translate(_LOOK)
 
 
 class NeedsOK(Exception):

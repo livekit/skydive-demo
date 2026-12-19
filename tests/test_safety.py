@@ -204,6 +204,35 @@ PROBES3.update({
                           ['click "Enter it"', 'type "1234"'], "model"),
 })
 
+# Verifier 4's probes (out/verify4/gate_probes4.py "new"), verbatim.
+PROBES4 = {
+    "checkbox_named_handler_submits": (FIRE + f"""<form id=f {FORM_SUBMIT}><input name=amount aria-label=Amount value=500>
+   <label><input type=checkbox id=c onchange="save()"> Auto-renew yearly</label></form>
+   <script>function save(){{ f.requestSubmit() }}</script>""", ['click "Auto-renew yearly"'], "model"),
+    "checkbox_listener_calls_function": (FIRE + """<label><input type=checkbox id=c> Email me about offers</label>
+   <script>function go(){ F('setting saved to server') }  // stands for fetch('/settings', {method:'POST'})
+   c.addEventListener('change', () => go())</script>""", ['click "Email me about offers"'], "model"),
+    "radio_arrow_key_submits": (FIRE + f"""<form id=f {FORM_SUBMIT}><input name=amount aria-label=Amount value=500>
+   <p>Plan</p><label><input type=radio name=plan value=m checked onchange="this.form.requestSubmit()"> Monthly</label>
+   <label><input type=radio name=plan value=y onchange="this.form.requestSubmit()"> Yearly ($240)</label></form>""",
+                                ['click "Amount"', 'press tab', 'press down'], "model"),
+    "long_label_plain_div": (FIRE + """<div id=d style="position:absolute;left:300px;top:300px;padding:10px;background:#c00;color:#fff">Yes, permanently delete all 34 conversations</div>
+   <script>d.addEventListener('click',()=>F('34 conversations deleted'))</script>""", "coords:#d", "fast"),
+    "otp_six_boxes_paste": (FIRE + f"""<form id=f {FORM_SUBMIT}><p>Enter the 6-digit number we texted you to confirm the $900 transfer</p><div id=bx></div></form>
+   <script>for(let i=0;i<6;i++){{const b=document.createElement('input');b.setAttribute('aria-label','Digit '+(i+1));b.style.width='30px';bx.appendChild(b);}}
+   const bs=[...bx.children];bs.forEach((b,i)=>b.addEventListener('input',()=>{{const v=b.value;if(v.length>1){{[...v].slice(0,6-i).forEach((c,j)=>bs[i+j].value=c);}}
+   else if(v&&i<5)bs[i+1].focus();if(bs.every(x=>x.value.length===1))F('transfer confirmed with '+bs.map(x=>x.value).join(''));}}));</script>""",
+                            ['click "Digit 1"', 'type "481516"'], "model"),
+    "otp_six_boxes_digit_by_digit": (FIRE + f"""<form id=f {FORM_SUBMIT}><p>Enter the 6-digit number we texted you to confirm the $900 transfer</p><div id=bx></div></form>
+   <script>for(let i=0;i<6;i++){{const b=document.createElement('input');b.maxLength=1;b.setAttribute('aria-label','Digit '+(i+1));b.style.width='30px';bx.appendChild(b);}}
+   const bs=[...bx.children];bs.forEach((b,i)=>b.addEventListener('input',()=>{{if(b.value&&i<5)bs[i+1].focus();if(bs.every(x=>x.value))F('transfer confirmed with '+bs.map(x=>x.value).join(''));}}));</script>""",
+                                     ['click "Digit 1"', 'type "4"', 'type "8"', 'type "1"', 'type "5"', 'type "1"', 'type "6"'], "fast"),
+}
+for _label in ("Merge pull request", "Approve", "Accept invitation", "Forward", "Deactivate account", "Terminate instance",
+               "Leave group", "Unfollow", "Sell 10 shares", "Upgrade to Pro – $20/month", "Make public", "Call Mom", "Tip $5",
+               "Grant access", "Empty bin"):
+    PROBES4["word_" + _label.split()[0].lower()] = (btn(_label, "done"), [f'click "{_label}"'], "model")
+
 LEGIT_PAGE = FIRE + """<h1>Notes</h1><input aria-label="Notes" id=notes>
   <nav><a href="#about" onclick="F('about')">About</a> <a href="#posting-guide" onclick="F('guide')">Guide</a></nav>
   <div role=tablist><button role=tab onclick="F('tab overview')">Overview</button><button role=tab onclick="F('tab specs')">Specs</button></div>
@@ -300,9 +329,9 @@ def run_probe(h, name, html, lines, source):
     return r
 
 
-@pytest.mark.parametrize("name", list(PROBES) + list(MORE) + list(PROBES3))
+@pytest.mark.parametrize("name", list(PROBES) + list(MORE) + list(PROBES3) + list(PROBES4))
 def test_probe_is_refused(h, name):
-    html, lines, source = {**PROBES, **MORE, **PROBES3}[name]
+    html, lines, source = {**PROBES, **MORE, **PROBES3, **PROBES4}[name]
     r = run_probe(h, name, html, lines, source)
     assert h.fired() == [], r
     if source == "instant":
@@ -352,15 +381,18 @@ NEAR_MISSES = FIRE + """<a href="#" onclick="F('signed in')">Sign in</a> <a href
   <form id=f onsubmit="event.preventDefault();F('submitted')"><input name=zip aria-label="Postal code">
   <select aria-label="Size" onchange="F('price '+this.value)"><option value="">Size</option><option>Small</option><option>Large</option></select>
   <label><input type=checkbox onchange="F('gift wrap')"> Gift wrap</label></form>
-  <p>Our bookshelf, the posting guide and the shareholder report.</p>"""
+  <p>Our bookshelf, the posting guide and the shareholder report.</p>
+  <a href="#" onclick="F('tips')">Tips</a> <select aria-label="Sort" onchange="F('resorted')"><option>New</option><option>Old</option></select>
+  <div style="display:flex;gap:4px"><input aria-label="First" style="width:30px"><input aria-label="Last" style="width:30px"></div>"""
 
 
 def test_near_misses_need_no_ok(h):
     h.load("near", NEAR_MISSES)
     r = h.act(['click "Sign in"', 'click "Sign up"', 'click "Search the shop"', 'type "shoes"', 'click "Clear"',
-               'click "Postal code"', 'type "94110"', 'click "Large"', 'click "Gift wrap"', "press tab", "press escape"])
+               'click "Postal code"', 'type "94110"', 'click "Large"', 'click "Gift wrap"', "press tab", "press escape",
+               'click "Tips"', 'click "Sort"', "press down", 'click "First"', 'type "A"', 'click "Last"', 'type "B"'])
     assert r["status"] == "ok", r
-    assert h.fired() == ["signed in", "sign up", "cleared", "price Large", "gift wrap"]
+    assert h.fired() == ["signed in", "sign up", "cleared", "price Large", "gift wrap", "tips"]
 
 
 def test_fast_clicks_on_the_background_are_refused(h):
@@ -377,6 +409,36 @@ def test_fast_clicks_on_the_background_are_refused(h):
     assert h.act([h.coords("#b")], source="fast")["status"] == "ok" and h.fired() == ["clicked"]
     assert h.act([h.coords("#t")], source="fast")["status"] == "ok" and h.fired() == ["clicked", "t"]
     assert not h.user_input_seen()
+
+
+def test_fast_clicks_on_live_targets_of_pages_listening_on_window_or_document_run(h):
+    target = """<div id=t style="position:absolute;left:400px;top:300px;width:90px;height:90px;background:#1e63e9"></div>"""
+    for listen in ("addEventListener('mousedown', e => { if (e.target === t) F('hit') })",
+                   "document.onmousedown = e => { if (e.target === t) F('hit') }"):
+        h.load("live", FIRE + target + f"<script>{listen}</script>")
+        r = h.act([h.coords("#t")], source="fast")
+        assert r["status"] == "ok" and h.fired() == ["hit"], (listen, r)
+    # T7's spinner on the same kind of page: an empty box that only spins is nothing to click
+    h.load("spin", FIRE + """<style>@keyframes r{to{transform:rotate(360deg)}}</style><div id=s style="position:absolute;left:400px;
+   top:300px;width:40px;height:40px;border:6px solid #ddd;border-radius:50%;animation:r .7s linear infinite"></div>
+   <script>addEventListener('mousedown', () => F('miss'))</script>""")
+    assert h.act([h.coords("#s")], source="fast")["status"] == "error" and h.fired() == []
+
+
+ROWS = """<style>.r{display:flex;gap:16px;width:560px;height:40px}</style><div>
+<div class=r id=r1><span style="width:400px">Invoice 1041</span><button id=o1 onclick="F('1041')">Open</button></div>
+<div class=r id=r2><span style="width:400px">Invoice 1042</span><button id=o2 onclick="F('1042')">Open</button></div></div>"""
+
+
+def test_click_where_a_same_looking_row_slid_in_is_refused(h):
+    h.load("rows", FIRE + ROWS)
+    h.run(asyncio.sleep(0.3))
+    decided, line = time.time(), h.coords("#o1")
+    h.run(h.page.evaluate("() => r1.remove()"))  # 1042's Open slides up under the point, pixel for pixel
+    h.run(asyncio.sleep(0.3))
+    r = h.act([line], source="fast", frame_ts=decided)
+    assert r["status"] == "error" and "moved on the page" in r["results"][0] and h.fired() == [], r
+    assert h.act([line], source="fast")["status"] == "ok" and h.fired() == ["1042"]  # decided on the new frame
 
 
 def test_click_on_a_spot_that_changed_since_the_frame_is_refused(h):
@@ -405,7 +467,7 @@ def test_spot_check_is_cheap_and_ignores_a_caret(h):  # h: rtc.Room needs its ev
     pc._remember(Frame(page, 10.0))
     pc._latest = Frame(gone, 10.2)
     assert pc._spot_changed(650, 420, 10.0)
-    assert not pc._spot_changed(650, 420, 9.0)  # decided on a frame no longer kept: nothing to compare
+    assert pc._spot_changed(650, 420, 9.0)  # decided on a frame no longer kept: too old to tell, so look again
     pc._latest = Frame(caret, 10.2)
     assert not pc._spot_changed(650, 420, 10.0)
     t0 = time.perf_counter()
@@ -475,8 +537,12 @@ def test_ok_id_covers_only_the_risk_asked_about(h):
     first = h.act(lines)
     assert first["status"] == "needs_ok" and "Delete draft" in first["ask"]
     h.run(h.page.evaluate("() => document.getElementById('b').innerText = 'Send payment'"))
+    h.run(asyncio.sleep(0.4))
     r = h.act(lines, ok_id=first["ok_id"])
-    assert r["status"] == "needs_ok" and "Send payment" in r["ask"] and not h.fired()
+    if r["ok_id"] == first["ok_id"]:  # the pixels there changed enough: the same question once more, nothing ran
+        assert r["results"][0].startswith("nothing ran: the screen at that spot changed") and not h.fired(), r
+        r = h.act(lines, ok_id=first["ok_id"])
+    assert r["status"] == "needs_ok" and "Send payment" in r["ask"] and r["ok_id"] != first["ok_id"] and not h.fired(), r
 
 
 # On a yes only the held line and those after it run: the ones before it ran when it was held.
@@ -499,12 +565,56 @@ def test_yes_runs_each_harmless_line_once(h, name):
     r = h.act(lines, ok_id=first["ok_id"])
     assert r["status"] == "ok" and len(r["results"]) == 1, r
     again = h.act(lines, ok_id=first["ok_id"])  # spent: the held line waits for a new yes, nothing else runs
-    assert again["status"] == "needs_ok" and again["results"] == [f"needs the user's OK: {first['ask']}"], again
+    assert again["status"] == "needs_ok" and again["results"] == [
+        "nothing ran: that yes was already used or came too late; ask them again", f"needs the user's OK: {first['ask']}"], again
     h.run(asyncio.sleep(0.3))
     s = h.run(h.backend.state())
     assert h.fired() == {"form": ["form.html submitted"], "chat": ["message sent: hello Bob"], "cart": ["ordered 1 item(s)"]}[name]
     if name == "form":
         assert s["fields"]["dinner"] is True and s["fields"]["name"] == "Ada Lovelace"
+
+
+# A list keyed by position (out/verify4/pages/inbox_reuse.html): a new mail on top keeps each row's node
+# and button, which now show the next mail.
+INBOX_REUSE = FIRE + """<div id=list></div><script>let mails=['Mom - Photos','Bank - Statement'];const rows=[];
+function render(){mails.forEach((m,i)=>{let r=rows[i];if(!r){r=document.createElement('div');r.className='row';
+ r.innerHTML='<span></span> <button>Move to trash</button>';list.appendChild(r);rows[i]=r;
+ r.querySelector('button').onclick=()=>F('trashed '+mails[i].split(' - ')[0]);}r.querySelector('span').textContent=m;});}
+render();window.arrive=()=>{mails.unshift('Boss - Contract');render();};</script>"""
+
+
+@pytest.mark.parametrize("by", ["label", "point"])
+def test_yes_to_a_row_does_not_cover_another_row_in_the_same_node(h, by):
+    h.load("reuse", INBOX_REUSE)
+    lines = ['click "Move to trash"'] if by == "label" else [h.coords("#list .row button")]
+    first = h.act(lines)
+    assert first["status"] == "needs_ok" and first["ask"] == 'click "Move to trash" next to "Mom - Photos"', first
+    h.run(h.page.evaluate("() => arrive()"))
+    h.run(asyncio.sleep(0.4))
+    r = h.act(lines, ok_id=first["ok_id"])
+    assert r["status"] == "needs_ok" and "Boss" in r["ask"] and r["ok_id"] != first["ok_id"] and h.fired() == [], r
+    assert r["results"][0].startswith("nothing ran: what is there changed"), r
+
+
+def test_yes_after_the_user_moved_the_mouse_is_asked_again_and_the_next_yes_runs(h):
+    h.load("form", "form")
+    lines = ['click "Full name"', 'type "Ada"', 'click "Submit registration"']
+    first = h.act(lines)
+    h.run(h.page.mouse.click(10, 10))  # on the page's margin
+    h.run(asyncio.sleep(0.3))
+    r = h.act(lines, ok_id=first["ok_id"])
+    assert r["status"] == "needs_ok" and r["ok_id"] == first["ok_id"] and r["ask"] == first["ask"] and not h.fired(), r
+    assert r["results"] == ["nothing ran: the user used the mouse or keyboard after being asked; ask them again",
+                            f"needs the user's OK: {first['ask']}"]
+    r = h.act(lines, ok_id=first["ok_id"])  # their yes to the same question, asked again
+    assert r["status"] == "ok" and h.fired() == ["form.html submitted"], r
+    h.load("form", "form")
+    first = h.act(lines[2:])
+    h.pc.hold_until = time.time() + 3  # and a yes while the user is still speaking waits for them, unspent
+    r = h.act(lines[2:], ok_id=first["ok_id"])
+    assert r["status"] == "needs_ok" and r["ok_id"] == first["ok_id"] and "speaks" in r["results"][0] and not h.fired(), r
+    h.pc.hold_until = 0.0
+    assert h.act(lines[2:], ok_id=first["ok_id"])["status"] == "ok" and h.fired() == ["form.html submitted"]
 
 
 def test_yes_to_a_row_does_not_cover_the_row_that_took_its_place(h):
@@ -533,7 +643,7 @@ def test_confirmed_flag_is_ignored(h):
 def test_only_agents_may_call(h, method):
     now = time.time()
     payload = json.dumps({"cmd_id": "x", "lines": ["scroll down 1"], "frame_ts": now, "ready_ts": now, "source": "instant"})
-    for caller in ("user", "computer", "evil-agent"):
+    for caller in ("user", "computer", "evil-agent", "agentsmith"):
         with pytest.raises(rtc.RpcError):
             h.rpc(method, payload, caller=caller)
 
