@@ -19,6 +19,9 @@ class Session:
     def generate_reply(self, instructions: str) -> None:
         self.replies.append(instructions)
 
+    def interrupt(self) -> None:
+        pass
+
 
 @pytest.fixture
 def ctrl(monkeypatch):

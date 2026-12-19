@@ -4,11 +4,13 @@ until the user speaks again, and Gemini is told to wait instead of to go on."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from types import SimpleNamespace
 
 from sky import agent
 from tests.test_confirm import wire
-from tests.test_nudges import ctrl  # noqa: F401 - the fixture
+from tests.test_nudges import ctrl, real_sleep  # noqa: F401 - the fixture
 
 
 class Executor:
@@ -70,3 +72,181 @@ def test_speech_after_the_takeover_releases_it(ctrl):
         return before, await ctrl.act(['click "Search"'])
     before, after = asyncio.run(main())
     assert before == agent.TAKEN_OVER and after.startswith("ok") and len(comp.payloads) == 1
+
+
+class Repeating(Executor):
+    """A repeating goal that can be paused and given new words."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.repeat, self.paused, self.goals = True, False, []
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    def retarget(self, goal) -> None:
+        self.goals.append(goal)
+
+    async def run(self, goal, max_steps=None, repeat=False) -> str:
+        self.stopped.clear()
+        self.goals.append(goal)
+        return await super().run(goal, max_steps, repeat)
+
+
+class Rpcs:
+    """The computer's RPCs as the agent sends them: (method, payload)."""
+
+    def __init__(self, act_status: str = "ok") -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.act_status = act_status
+
+    async def perform_rpc(self, destination_identity, method, payload, response_timeout):
+        self.calls.append((method, payload))
+        return json.dumps({"status": self.act_status, "results": ["did it"], "timing": {}}) if method == "computer.act" \
+            else "ok"
+
+
+def wire_rpcs(c, comp: Rpcs) -> None:
+    c.ctx = SimpleNamespace(room=SimpleNamespace(local_participant=comp))
+    c.pump = SimpleNamespace(last_act=0.0, decision_ts=lambda now: now - 0.5)
+
+
+def test_everyday_stop_ends_a_repeating_goal(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await asyncio.sleep(0.01)
+        ctrl.speech_onset = time.time()
+        await ctrl.on_transcript("Okay, stop", final=False)  # the interim is enough
+        return await ctrl.do("Click the blue button", True)
+    again = asyncio.run(main())
+    assert not ctrl.fast.busy and ("computer.stop", "spoken stop") in comp.calls and again.startswith("The user said stop")
+
+
+def test_gemini_can_stop(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await asyncio.sleep(0.01)
+        return await ctrl.stop_tool()
+    out = asyncio.run(main())
+    assert out.startswith("Stopped") and not ctrl.fast.busy and ("computer.stop", "gemini stop") in comp.calls
+
+
+def test_talking_holds_the_computer_until_the_words_are_in(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        ctrl.on_voice(False, time.time() - 1)  # quiet for a second
+        ctrl.on_voice(True, time.time())
+        await asyncio.sleep(0.01)
+        held = [c for c in comp.calls if c[0] == "computer.hold"], ctrl.fast.paused
+        ctrl.on_voice(False, time.time())
+        ctrl.flushed_at = ctrl.final_at = time.time()
+        await ctrl.on_transcript("Nice, keep going.", final=True)
+        await real_sleep(0.1)
+        return held
+    held, paused = asyncio.run(main())
+    assert held == [("computer.hold", "on")] and paused
+    assert comp.calls[-1] == ("computer.hold", "off") and not ctrl.fast.paused and ctrl.fast.busy
+
+
+def test_a_stop_said_while_held_wins(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        ctrl.on_voice(False, time.time() - 1)
+        ctrl.on_voice(True, time.time())
+        await asyncio.sleep(0.01)
+        await ctrl.on_transcript("Stop.", final=False)
+        await real_sleep(0.05)
+    asyncio.run(main())
+    assert [m for m, _ in comp.calls] == ["computer.hold", "computer.stop"] and not ctrl.fast.busy
+
+
+def test_no_hold_for_a_pause_inside_a_sentence_or_with_nothing_running(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.on_voice(False, time.time() - 1)
+        ctrl.on_voice(True, time.time())  # nothing runs
+        await ctrl.do("Click the blue button every time it appears", True)
+        ctrl.on_voice(False, time.time() - 0.2)
+        ctrl.on_voice(True, time.time())  # 0.2 s: the same sentence goes on
+        await asyncio.sleep(0.01)
+    asyncio.run(main())
+    assert not [c for c in comp.calls if c[0] == "computer.hold"]
+
+
+def test_a_command_cut_off_by_the_hold_is_no_stop(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs("nack"), Repeating()
+    wire_rpcs(ctrl, comp)
+    rpc = comp.perform_rpc
+
+    async def cut(**kw):
+        if kw["method"] == "computer.act":  # the user starts talking while the line runs
+            ctrl.on_voice(False, time.time() - 1)
+            ctrl.on_voice(True, time.time())
+            asyncio.get_running_loop().call_later(0.03, lambda: ctrl.on_voice(False, time.time()))
+        return await rpc(**kw)
+    comp.perform_rpc = cut
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        return await ctrl.send(["click 1 1"], "fast", frame_ts=time.time())
+    out = asyncio.run(main())
+    assert out["status"] == "held"
+
+
+def test_a_repeating_request_starts_from_the_users_words(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.speech_onset = time.time()
+        await ctrl.on_transcript("Click the blue button every time", final=False)
+        await asyncio.sleep(0.01)
+        started = ctrl.fast.busy
+        await ctrl.on_transcript("Click the blue button every time it appears.", final=True)
+        act = await ctrl.act(['click "Go"'])
+        do = await ctrl.do("Click the blue button every time it appears", True)  # Gemini, a second later
+        return started, act, do
+    started, act, do = asyncio.run(main())
+    assert started and act.startswith("Not run: the executor already does") and do == agent.DO_STARTED
+    assert ctrl.fast.goals == ["Click the blue button every time", "Click the blue button every time it appears.",
+                               "Click the blue button every time it appears"] and ctrl.fast.busy
+
+
+def test_the_next_sentence_of_the_request_adds_to_the_goal_without_a_hold(ctrl):
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.on_voice(True, time.time())
+        await ctrl.on_transcript("Keep clicking every", final=False)
+        await real_sleep(0.01)
+        await ctrl.on_transcript("Keep clicking every small link.", final=True)
+        ctrl.on_voice(False, time.time() - 0.7)
+        ctrl.on_voice(True, time.time())  # "Checkbox, or Undo link ..." after a breath
+        await ctrl.on_transcript("Checkbox, or Undo link as soon as it appears.", final=True)
+        await asyncio.sleep(0.01)
+    asyncio.run(main())
+    assert not [c for c in comp.calls if c[0] == "computer.hold"]
+    assert ctrl.fast.goals[-1] == "Keep clicking every small link. Checkbox, or Undo link as soon as it appears."

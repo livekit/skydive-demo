@@ -216,9 +216,10 @@ class FastExecutor:
         self._settled = 0.0  # only frames captured after this can show the effect of our last command
         self._prev: np.ndarray | None = None  # thumb of the last frame looked at
         self._moved: np.ndarray | None = None  # per cell: capture time it last moved between two of them
-        self._go = asyncio.Event()  # cleared while the user talks over a one-off goal (pause)
+        self._go = asyncio.Event()  # cleared while the user talks (pause)
         self._go.set()
         self.repeat = False
+        self.goal = ""
         self.http: aiohttp.ClientSession | None = None
 
     def offer(self, frame, capture_ts: float) -> None:
@@ -235,8 +236,8 @@ class FastExecutor:
     async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
         self.stop()
         self._go.set()
-        self.repeat = repeat
-        self._task = asyncio.create_task(self._loop(goal, max_steps or self.max_steps, repeat))
+        self.repeat, self.goal = repeat, goal
+        self._task = asyncio.create_task(self._loop(max_steps or self.max_steps, repeat))
         try:
             return await self._task
         except asyncio.CancelledError:
@@ -260,6 +261,12 @@ class FastExecutor:
 
     def resume(self) -> None:
         self._go.set()
+
+    def retarget(self, goal: str) -> None:
+        """The running goal in new words, from its next look on: a restart would forget its own last click."""
+        if goal != self.goal:
+            self.goal = goal
+            self.log("fast_goal", goal=goal)
 
     def _track(self, th: np.ndarray, ts: float) -> None:
         """Notes which cells moved since the last frame looked at."""
@@ -303,7 +310,7 @@ class FastExecutor:
                 return frame, ts, th, changed
             after = ts
 
-    async def _loop(self, goal: str, max_steps: int, repeat: bool) -> str:
+    async def _loop(self, max_steps: int, repeat: bool) -> str:
         if self.http is None:
             await self.warm()
         history: list[str] = []
@@ -333,7 +340,9 @@ class FastExecutor:
                     continue
             decided_on = None
             jpeg = await asyncio.to_thread(to_jpeg, frame)
-            s = await step(self.http, self.url, jpeg, goal, history, self.model)
+            # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
+            # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
+            s = await step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model)
             why = "new" if seen is None else "change" if changed else "second" if seen["fresh"] else "recheck"
             self.log("fast_step", why=why, frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
@@ -362,12 +371,21 @@ class FastExecutor:
                 # frame from before it.
                 self._settled = time.time() + 0.5
                 raise
+            if out["status"] == "held":  # cut off while the user talked, and they said no stop
+                after, seen = time.time(), None
+                continue
             if out["status"] == "nack":
                 return "stopped: " + out["results"][-1]
             # The computer refuses a submit/send/buy/delete click (the 4B clicked "Submit registration" in
             # 3 of 4 runs whose goal said not to); the agent asks the user and runs it on their yes.
             if out["status"] == "needs_ok":
                 return f"needs the user's OK: {out.get('ask')}; done so far: " + ("; ".join(history) or "nothing")
+            if repeat and out["status"] == "error" and len(out["results"]) == 1:
+                # Nothing there (a label gone, a click the computer refused): looked at again only when this
+                # screen changes, and the last click's own marks stay known.
+                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": False, "own": own}
+                after, recheck = ts, ts + RECHECK_S
+                continue
             acted, seen, decided_on = time.time(), None, th
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             if not repeat and len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:

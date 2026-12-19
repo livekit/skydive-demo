@@ -30,3 +30,25 @@ def test_parse_lines():
     assert parse_line("open wikipedia.org").target == "https://wikipedia.org"
     assert parse_line("scroll down 2").amount == 2
     assert parse_line("press cmd+a").text == "cmd+a"
+
+
+def test_stop_in_everyday_words():
+    for said in ["Okay, stop clicking now.", "That's enough, thanks.", "Stop that.", "Cancel that.", "Sky, stop.",
+                 "Please stop now.", "Wait, stop!", "Enough.", "Pause.", "Stop clicking the blue buttons", "请停下"]:
+        assert grammar.match(said) == grammar.STOP, said
+
+
+def test_no_stop_when_negated_or_asking_for_something():
+    for said in ["Don't stop.", "Never stop", "That's not enough", "Pause the video", "Cancel my order",
+                 "Search for bus stops", "Quit Chrome", "Stop, and search for LiveKit instead"]:
+        assert grammar.match(said) is None, said
+
+
+def test_repeating_click_requests():
+    assert grammar.repeating_click("Click the blue button every time it appears.")
+    assert grammar.repeating_click("Keep clicking every small link, checkbox or Undo link as soon as it appears.")
+    assert grammar.repeating_click("Can you click Accept whenever it shows up?")
+    assert grammar.repeating_click("Click the blue button every")  # Deepgram's interim, 0.7 s before the final
+    assert not grammar.repeating_click("Don't click the button every time it appears")
+    assert not grammar.repeating_click("Click on the search box as soon as the page loads")
+    assert not grammar.repeating_click("Open Wikipedia and search for WebRTC.")

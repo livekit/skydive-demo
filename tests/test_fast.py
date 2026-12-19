@@ -11,6 +11,7 @@ import pytest
 from sky import fast
 
 calls: list[float] = []  # when each model call was made
+histories: list[list[str]] = []  # the history each model call was shown
 
 
 @pytest.mark.parametrize("raw,line", [
@@ -33,6 +34,7 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
     async def step(http, url, jpeg, goal, history, model):
         line = next(script, "wait")
         calls.append(time.time())
+        histories.append(list(history))
         return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
 
     async def send(lines, frame_ts):
@@ -45,6 +47,7 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
     monkeypatch.setattr(fast, "FRAME_WAIT_S", 1.0)
     monkeypatch.setattr(fast, "thumb", thumb)
     calls.clear()
+    histories.clear()
 
     async def main():
         ex = fast.FastExecutor("http://x", send)
@@ -159,3 +162,60 @@ def test_animation_does_not_keep_the_model_busy(monkeypatch):
     out, sent = run(monkeypatch, ["wait", "wait", "wait", "click 1 1"], [], repeat=False, thumb=thumb)
     assert sent == [["click 1 1"]] and 0.3 <= calls[3] - t0 < 0.45
 
+
+
+def test_repeating_goal_shows_the_model_no_history(monkeypatch):
+    # With its past clicks in view, the model clicked their points again on empty screens (T7s).
+    t0 = time.time()
+
+    def thumb(frame):
+        th = np.zeros((10, 10))
+        th.flat[int((time.time() - t0) / 0.55) % 100] = 100.0
+        return th
+    out, sent = run(monkeypatch, ["click 1 1", "click 2 2"], [], repeat=True, thumb=thumb)
+    assert len(sent) == 2 and len(histories) > 2 and not any(histories)
+
+
+def test_repeating_goal_does_not_retry_a_failed_click_on_the_same_screen(monkeypatch):
+    # A target gone before the click ("nothing visible matches"): the same frame would get the same answer.
+    t0 = time.time()
+    out, sent = run(monkeypatch, ['click "Undo"', 'click "Undo"'], ["error"], repeat=True,
+                    thumb=lambda frame: np.full((2, 2), 0.0 if time.time() < t0 + 0.3 else 100.0))
+    assert len(sent) == 2 and calls[1] - calls[0] >= 0.25
+
+
+def test_held_command_keeps_the_goal(monkeypatch):
+    # Cut off while the user talked about something else: the goal goes on.
+    out, sent = run(monkeypatch, ["click 1 1", "click 2 2"], ["held", "nack"], repeat=False)
+    assert sent == [["click 1 1"], ["click 2 2"]] and out.startswith("stopped: did it")
+
+
+def test_retarget_changes_the_goal_of_the_running_loop(monkeypatch):
+    goals: list[str] = []
+
+    async def step(http, url, jpeg, goal, history, model):
+        goals.append(goal)
+        await asyncio.sleep(0.02)
+        return fast.Step("wait", "wait", time.time(), None, time.time())
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", lambda frame: np.random.rand(2, 2) * 255)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", None)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer(None, time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        task = asyncio.create_task(ex.run("Click the blue button every time", repeat=True))
+        await asyncio.sleep(0.1)
+        ex.retarget("Click the blue button every time it appears")
+        await asyncio.sleep(0.1)
+        ex.stop()
+        await task
+        feeder.cancel()
+    asyncio.run(main())
+    assert goals[0] == "Click the blue button every time" and goals[-1] == "Click the blue button every time it appears"
