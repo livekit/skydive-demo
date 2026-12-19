@@ -10,6 +10,8 @@ Agent -> computer RPC `computer.stop`: drop queued commands, release held input.
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.
 
 Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"|"speech_end", "ts": float, ...}
+  and after each command that ran: {"type": "timing", "cmd_id", "source", "lines", "capture_to_ready_ms",
+  "ready_to_start_ms", "execution_ms", "screen_to_action_ms"} (the voice page's latency panel).
 
 Command lines (one action each):
     click "label" | click X Y          type "text"          press KEY[+KEY]
