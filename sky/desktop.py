@@ -739,10 +739,10 @@ class DesktopBackend:
                 await self._type(cmd.text)
                 return f"typed {len(cmd.text)} chars"
             case "press":
+                await self._confine()  # no question about a key that cannot go anywhere
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []
                 if (risk := key_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
-                await self._confine()
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"
             case "scroll":
