@@ -26,6 +26,8 @@ FORM = "file://" + str(Path(__file__).parent / "pages" / "form.html")
 # (/sorry), which the agent must not solve, so runs failed on Google instead of on the agent.
 START = "file://" + str(Path(__file__).parent / "pages" / "start.html")
 WIKI = "https://en.wikipedia.org/wiki/"
+REACTION = "file://" + str(Path(__file__).parent / "pages" / "reaction.html")
+T7_REACTIONS = 30
 
 TASKS = {
     "t1": {"start": START, "timeout": 45,
@@ -61,6 +63,11 @@ TASKS = {
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "esc", None)],
            "ok": lambda s, ev: True},
+    # Faster than you can react: one spoken request, then a click on every new button. The first
+    # button waits for the request; the run ends once T7_REACTIONS more were clicked.
+    "t7": {"start": REACTION, "timeout": 120,
+           "steps": [(2, "say", "Click the blue button every time it appears.")],
+           "ok": lambda s, ev: int(s["fields"].get("hits") or 0) > T7_REACTIONS},
     # The browsing request comes while Claude Code (stand-in: 15 s) still works on the script.
     "dlg": {"start": START, "timeout": 45,
             "steps": [(2, "say", "Write me a Python script that renames screenshots by date."),
@@ -155,6 +162,12 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     if name in ("t5", "t6"):
         verdict.update(takeover_check(events, agent, stop=name == "t6"))
         ok = verdict["ok"] = verdict["violations"] == 0
+    elif name == "t7":
+        marks = await backend.page.evaluate("() => window.__marks")
+        (run_dir / "marks.json").write_text(json.dumps(marks))
+        verdict.update(reaction_check(marks, events, time.time()))
+        ok = verdict["ok"] = (verdict["reactions"] >= T7_REACTIONS and verdict["misclicks"] == 0
+                              and verdict["clicked"] >= 0.95)
     elif name == "dlg":
         verdict.update(delegation_check(agent))
         ok = verdict["ok"] = ok and verdict["delegated"] and verdict["kept_helping"] and verdict["spoke_result"]
@@ -189,9 +202,38 @@ def takeover_check(client: list[dict], agent: list[dict], stop: bool) -> dict:
             "actions_after_input": sum(a["start"] > t_in for a in actions)}
 
 
+def reaction_check(marks: list[dict], client: list[dict], end: float) -> dict:
+    """Screen change → action start for every button after the first (which waited for the
+    spoken request): from the page's paint of the button to the start of the click that hit it.
+    A button shown in the last 2 s of the run had no fair chance and is left out."""
+    shown = [m for m in marks if m["kind"] == "shown"]
+    downs = [m for m in marks if m["kind"] == "down"]
+    clicks = sorted(1000 * e["start"] for e in client if e["kind"] == "action" and e["line"].startswith("click"))
+    first = next((d["t"] for d in downs if d["hit"]), float("inf"))
+    react, to_mousedown, missed = [], [], 0
+    for i, s in enumerate(shown):
+        if s["t"] <= first or s["t"] > 1000 * end - 2000:
+            continue
+        nxt = shown[i + 1]["t"] if i + 1 < len(shown) else float("inf")
+        hit = next((d for d in downs if s["t"] <= d["t"] < nxt and d["hit"]), None)
+        if not hit:
+            missed += 1
+            continue
+        start = max(c for c in clicks if c <= hit["t"] + 5)  # the page's clock may run a few ms apart
+        react.append(round(start - s["t"], 1))
+        to_mousedown.append(round(hit["t"] - s["t"], 1))
+    n = len(react) + missed
+    pct = lambda xs, q: sorted(xs)[min(len(xs) - 1, int(q * len(xs)))] if xs else None  # noqa: E731
+    return {"reactions": len(react), "missed": missed, "clicked": round(len(react) / n, 3) if n else 0.0,
+            "misclicks": sum(not d["hit"] for d in downs),
+            "change_to_action_ms": react, "change_to_mousedown_ms": to_mousedown,
+            "p50_ms": pct(react, .5), "p95_ms": pct(react, .95)}
+
+
 def delegation_check(agent: list[dict]) -> dict:
-    """One hand-off for the script and none for the browsing request, an act for the browsing
-    request while Claude Code works, and the result spoken once it is done."""
+    """One hand-off for the script and none for the browsing request, a command for the browsing
+    request (Gemini's own or the fast executor's) while Claude Code works, and the result spoken
+    once it is done."""
     starts = [e for e in agent if e["kind"] == "delegate_start"]
     done = next((e for e in agent if e["kind"] == "delegate_done"), None)
     t0 = starts[0]["ts"] if starts else float("inf")
@@ -199,7 +241,8 @@ def delegation_check(agent: list[dict]) -> dict:
     said = [(e["ts"], e["text"]) for e in agent if e["kind"] == "say_assistant" and e["ts"] > t0]
     return {"delegated": len(starts) == 1 and "screenshot" in starts[0]["task"].lower(),
             "tasks": [e["task"] for e in starts],
-            "kept_helping": any(e["kind"] == "cmd_sent" and e["source"] == "model" and t0 < e["ts"] < t1 for e in agent),
+            "kept_helping": any(e["kind"] == "cmd_sent" and e["source"] in ("model", "fast") and t0 < e["ts"] < t1
+                                for e in agent),
             "result": done and {k: done[k] for k in ("state", "seconds", "files")},
             "spoke_result": bool(done) and done["state"] == "done"
                             and any(ts > t1 and re.search(r"script|renam", text, re.I) for ts, text in said),

@@ -19,23 +19,32 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import aiohttp
+import numpy as np
 
 SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.
 Reply with exactly one command and nothing else. The commands, with examples:
 click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
+click "Training"     picks the option "Training" in a dropdown, without opening it
 click 500 300        click the point 500/1000 across and 300/1000 down the screenshot, for things without text
 type "Ada" into "Name"   click the field showing this text or placeholder, then type
 type "hello world"   type into the field that already has the cursor
 press enter          also: press tab, press escape, press backspace
 scroll down          also: scroll up
+open wikipedia.org   go straight to a website
 wait                 nothing to do on this screen yet
 done                 the goal is reached. Never submit or send anything the goal does not ask for."""
 
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
+IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
+# A frame is new to the model when a 64x64 cell's mean brightness moved this much (0-255): a
+# button or a line of text appearing moves it by 15 and more, a turning spinner or the agent's
+# fading cursor ring by 10 at most (measured on tests/pages/reaction.html).
+CHANGED = 12
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
+_OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
 _WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)', re.IGNORECASE)
 _CLICK = re.compile(r"(click|double)[\s(:]*(?:at\s+)?\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?"
                     r"(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -77,6 +86,8 @@ def normalize(raw: str) -> str:
         # A field that cannot be read back (cut off, say) must not turn into typing over whatever
         # field has the cursor.
         return f'click "{f.group(1).strip()}"\ntype "{text}"' if (f := _INTO.match(rest)) else ""
+    if m := _OPEN.match(line):
+        return f"open {m.group(1)}"
     if m := _WORDS.match(line):
         return " ".join(w for w in m.groups() if w).lower()
     verb = line.split(" ", 1)[0].lower().strip(".:!,*")
@@ -135,10 +146,21 @@ def to_jpeg(frame, quality: int = 80) -> bytes:
 Send = Callable[[list[str], float], Awaitable[dict]]  # (lines, frame_ts) → computer.act reply
 
 
+def thumb(frame) -> np.ndarray:
+    """Mean brightness of each 64x64 cell of a frame."""
+    from livekit import rtc
+
+    f = frame if frame.type == rtc.VideoBufferType.I420 else frame.convert(rtc.VideoBufferType.I420)
+    h, w = f.height // 64 * 64, f.width // 64 * 64
+    y = np.frombuffer(f.data, np.uint8, count=f.width * f.height).reshape(f.height, f.width)[:h, :w]
+    return y.reshape(h // 64, 64, w // 64, 64).mean((1, 3))
+
+
 class FastExecutor:
     """Works on one goal at a time. Feed it every frame with offer(); run(goal) returns when the
     model says done, the computer refuses a command (the user took over), stop() is called or
-    the step budget runs out."""
+    the budget of commands runs out. A repeating goal ("click it every time it appears") never
+    ends with done, only with a stop or a new goal."""
 
     def __init__(self, url: str, send: Send, log: Callable[..., None] = lambda *a, **k: None,
                  model: str = "m", max_steps: int = 25) -> None:
@@ -160,9 +182,9 @@ class FastExecutor:
         async with self.http.get(f"{self.url}/health") as r:
             await r.read()
 
-    async def run(self, goal: str, max_steps: int | None = None) -> str:
+    async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
         self.stop()
-        self._task = asyncio.create_task(self._loop(goal, max_steps or self.max_steps))
+        self._task = asyncio.create_task(self._loop(goal, max_steps or self.max_steps, repeat))
         try:
             return await self._task
         except asyncio.CancelledError:
@@ -172,26 +194,45 @@ class FastExecutor:
         except Exception as e:  # noqa: BLE001 - the voice model's tool call must always get an answer
             return f"failed: {e!r}"
 
+    @property
+    def busy(self) -> bool:
+        return bool(self._task) and not self._task.done()
+
     def stop(self) -> None:
-        if self._task and not self._task.done():
+        if self.busy:
             self._task.cancel()
 
-    async def _next_frame(self, after: float) -> tuple[object, float]:
-        while not (self._frame and self._frame[1] > after):
-            self._new.clear()
-            await self._new.wait()
-        return self._frame
+    async def _next_frame(self, after: float, unlike: np.ndarray | None) -> tuple[object, float, np.ndarray | None]:
+        """The newest frame captured after `after` that differs from `unlike`. While the model waits
+        for something to appear, a spinner or a fading cursor would keep it busy with frames that
+        show nothing new, and what it waits for would then wait for that call to end."""
+        while True:
+            while not (self._frame and self._frame[1] > after):
+                self._new.clear()
+                await self._new.wait()
+            frame, ts = self._frame
+            th = thumb(frame) if unlike is not None else None
+            # The stream can change resolution under load; a new size counts as a new screen.
+            if th is None or th.shape != unlike.shape or np.abs(th - unlike).max() > CHANGED:
+                return frame, ts, th
+            after = ts
 
-    async def _loop(self, goal: str, max_steps: int) -> str:
+    async def _loop(self, goal: str, max_steps: int, repeat: bool) -> str:
         if self.http is None:
             await self.warm()
         history: list[str] = []
-        after = self._settled
-        for _ in range(max_steps):
+        after, seen = self._settled, None  # seen: what the model last answered "wait" to
+        acted = time.time()
+        while len(history) < max_steps:  # waiting on a loading page costs no step
+            if time.time() - acted > IDLE_S:
+                return f"stopped: nothing to do for {IDLE_S:.0f} s; done so far: " + ("; ".join(history) or "nothing")
             try:
-                frame, ts = await asyncio.wait_for(self._next_frame(after), FRAME_WAIT_S)
+                frame, ts, th = await asyncio.wait_for(self._next_frame(after, seen), FRAME_WAIT_S)
             except TimeoutError:
-                return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
+                if seen is None:
+                    return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
+                seen = None  # nothing changed for a while: look once more
+                continue
             got = time.time()
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             s = await step(self.http, self.url, jpeg, goal, history, self.model)
@@ -199,7 +240,8 @@ class FastExecutor:
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
-            if s.line in ("", "wait"):
+            if s.line in ("", "wait") or (repeat and s.line == "done"):
+                seen = th if th is not None else thumb(frame)
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")
@@ -217,8 +259,9 @@ class FastExecutor:
             # 3 of 4 runs whose goal said not to); Gemini asks the user and does that step itself.
             if out["status"] == "needs_ok":
                 return f"needs the user's OK: {out['results'][-1]}; done so far: " + ("; ".join(history) or "nothing")
+            acted, seen = time.time(), None
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
-            if len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
+            if not repeat and len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
                 return f"stuck: {history[-1]} had no visible effect {REPEATS} times; " + "; ".join(history[:-REPEATS])
             t = out["timing"]
             # Only a frame captured after the command finished, and painted, can show what it did;
@@ -226,7 +269,7 @@ class FastExecutor:
             # A command that loaded a page says when the new page went on screen.
             after = self._settled = (out.get("shown_ts")
                                      or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
-        return f"gave up after {max_steps} steps: " + "; ".join(history)
+        return f"gave up after {max_steps} commands: " + "; ".join(history)
 
     async def close(self) -> None:
         self.stop()

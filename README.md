@@ -3,8 +3,8 @@
 You talk; an agent that watches the screen over LiveKit operates the computer, answers by voice, and stops the moment you touch the mouse or press Esc twice.
 
 ```
-voice page (mic) ──┐                        ┌── Gemini 4 Live: hears you, sees frames, calls act()
-                   ├── LiveKit room ── agent ┤
+voice page (mic) ──┐                        ┌── Gemini 4 Live: hears you, sees frames, calls act() or do()
+                   ├── LiveKit room ── agent ┼── fast executor (do): a small vision model on a GPU, one step per new frame
 computer client ───┘  screen track ↑         └── Deepgram: "scroll down", "stop"… run without the model
   runs commands  ←── RPC computer.act (each command says which frame it was decided on)
 ```
@@ -25,6 +25,19 @@ Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 
 Clicks and Enter decided by a model never submit, send, buy, pay, order, delete or confirm on their own: the computer refuses them (a form's submit button, Enter in a form other than a search box, or a short label with one of those words) until the user says yes out loud to the agent's question. `type` fails when no field has focus.
 
 The page shows a latency panel once the computer runs commands: screen → action for each one, with the capture → ready, ready → start and execution split. To see the panel without running anything, open http://localhost:8765/?fake-timing=1.
+
+### Fast executor (screen change → action in about 200 ms)
+
+Gemini plans and talks; for on-screen steps it calls `do`, and a small vision model (Holo4-35B-A3B on a Modal H200 in Tokyo) looks at every new frame and sends the next click or keystroke at once. Start it before the agent:
+
+```bash
+scripts/fast_up.sh                      # ~5-20 min to get a GPU; writes out/fast/url
+SKY_FAST_MODEL=holo31-4b scripts/fast_up.sh   # the 4B: a bit faster, weaker at multi-step goals
+MINUTES=60 scripts/fast_up.sh           # the GPU stops after this (default 120); pkill -f modal_fast/serve.py stops it now
+scripts/await_keys_and_start_agent.sh   # restart the agent so it picks up out/fast/url
+```
+
+Without a reachable server the agent runs as before with `act` only. The latency panel shows the executor's commands as `fast`.
 
 ### Hand-offs to Claude Code
 

@@ -134,7 +134,7 @@ def port_open(port: int) -> bool:
 class RunSh:
     """./run.sh browser on its own terminal (a pty), so Ctrl-C is the real keystroke."""
 
-    def __init__(self, room: str, port: int, run_dir: Path, record: bool) -> None:
+    def __init__(self, room: str, port: int, run_dir: Path, record: bool, start_url: str | None = None) -> None:
         # Without a running agent run.sh would ask 1Password for keys; never from a test.
         if subprocess.run(["pgrep", "-f", "sky.agent start"], capture_output=True).returncode:
             raise RuntimeError("the agent worker is not running")
@@ -144,6 +144,8 @@ class RunSh:
         extra = ["--headless", "--log", str(self.client_log)]
         if record:
             extra += ["--record-dir", str(run_dir / "computer-video")]
+        if start_url:
+            extra += ["--start-url", start_url]
         self.log_path = run_dir / "run.sh.log"
         self.log_path.write_bytes(b"")
         self.t0 = time.time()

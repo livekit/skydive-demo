@@ -4,6 +4,8 @@
 cd "$(dirname "$0")/.."
 source .venv/bin/activate
 export LIVEKIT_URL=ws://localhost:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret
+# The fast executor's model server (scripts/fast_up.sh writes it); a dead URL just leaves it off.
+export SKY_FAST_URL=${SKY_FAST_URL:-$(cat out/fast/url 2>/dev/null)}
 for i in $(seq 1 420); do
   if GOOGLE_API_KEY=$(security find-generic-password -s sky-demo-gemini -w 2>/dev/null || op read 'op://staging environment/inference/gemini_api_key' 2>/dev/null) &&
      DEEPGRAM_API_KEY=$(security find-generic-password -s sky-demo-deepgram -w 2>/dev/null || op read 'op://staging environment/inference/deepgram_api_key' 2>/dev/null); then
@@ -12,7 +14,8 @@ for i in $(seq 1 420); do
     pkill -f "sky.agent start"
     nohup python -m sky.agent start > "out/agent-$(date +%H%M%S).log" 2>&1 &
     sleep 8
-    echo "agent started after $i tries at $(date -u +%H:%M:%S)"; tail -3 "$(ls -t out/agent-*.log | head -1)"
+    echo "agent started after $i tries at $(date -u +%H:%M:%S), fast executor: ${SKY_FAST_URL:-off}"
+    tail -3 "$(ls -t out/agent-*.log | head -1)"
     exit 0
   fi
   sleep 60

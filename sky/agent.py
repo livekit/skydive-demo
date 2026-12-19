@@ -26,6 +26,7 @@ from livekit.agents.voice import room_io
 from livekit.plugins import deepgram, google, silero
 
 from . import delegate, grammar
+from .fast import FastExecutor
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_STOP, TOPIC_EVENTS, parse_line
 
@@ -35,6 +36,7 @@ BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
+DO_BLOCKING = os.environ.get("SKY_DO_BLOCKING") == "1"
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -43,7 +45,7 @@ Act with the `act` tool as soon as the request is clear, even before the user fi
 
 When the user names a website, go there with `open` (for example: open wikipedia.org) and use that site's own search box. Never type into a search engine unless the user asks for a web search.
 
-Never say you are doing something without calling `act` for it in the same turn.
+Never say you are doing something without calling `act` or `do` for it in the same turn.
 
 When the user asks you to write or build something, such as a script, a small program or a document, do not do it on the screen: hand it to Claude Code with the `delegate` tool, passing the request in the user's own words with every detail they gave. It works in the background: say in a few words that Claude Code is on it, then keep helping the user with anything else. You will be told when it is done; then tell the user in a sentence or two what it made.
 
@@ -58,11 +60,18 @@ Command lines for `act`, one action per line:
 To pick from a dropdown, click the option's text directly, e.g. click "Training". Never press enter in a dropdown.
 
 Rules:
-- The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act for them; just continue.
+- The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act or do for them; just continue.
 - If the user corrects you mid-task, drop the old plan immediately and follow the new instruction.
 - Before submitting a form, sending a message, buying or deleting anything, stop and ask the user to confirm, as a question. Only after they say yes, call act for that step with confirmed=true. The computer refuses such a step without it.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
+
+# Only when the executor's model server answers at the start of the session.
+DO_INSTRUCTIONS = """
+
+For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones."""
+DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
+              "If you have not told the user yet, tell them in a few words.")
 
 
 class ScreenPump(vio.VideoInput):
@@ -111,7 +120,7 @@ class ScreenPump(vio.VideoInput):
 ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|go ahead|do it|confirm(ed)?|please do)\b", re.I)
 NO = re.compile(r"\b(no|not|don't|never|wait|stop|cancel)\b", re.I)
-NUDGE = ("If the user's request is not finished, call act for the next step now (unless it needs "
+NUDGE = ("If the user's request is not finished, call act or do for the next step now (unless it needs "
          "their confirmation). If it is finished, say so in a few words.")
 
 
@@ -132,13 +141,17 @@ class Controller:
         self.nudged_at = 0.0
         self.asked_at = 0.0  # when the model last asked the user a question
         self.heard = (0.0, "")  # (time, text) of the user's final transcripts since that question
+        self.fast: FastExecutor | None = None
+        self.doing: asyncio.Task | None = None  # the background do, when do does not block
 
-    async def send(self, lines: list[str], source: str, confirmed: bool = False) -> dict:
+    async def send(self, lines: list[str], source: str, confirmed: bool = False, frame_ts: float | None = None) -> dict:
         ready = time.time()
         cid = uuid.uuid4().hex[:8]
         self.pump.last_act = ready
-        # A spoken instant command is the user's fresh intent, not a reading of the screen.
-        frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
+        # A spoken instant command is the user's fresh intent, not a reading of the screen. The
+        # fast executor knows exactly which frame it decided on.
+        if frame_ts is None:
+            frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
         self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts)
         payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source,
                    "confirmed": confirmed}
@@ -157,7 +170,7 @@ class Controller:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
-        # The model has set the flag on its own before; the computer must hear it from the user.
+        # The flag is the model's word; only the user's own yes counts.
         if confirmed and not self.user_said_yes():
             self.log("confirm_dropped", heard=self.heard[1])
             confirmed = False
@@ -168,6 +181,9 @@ class Controller:
         done, at = self.instant
         if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
+        if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
+            self.log("do_replaced_by_act")
+            self.fast.stop()
         self.acting = True
         try:
             out = await self.send(lines, "model", confirmed=confirmed)
@@ -180,6 +196,31 @@ class Controller:
         return result + (". Check the new screen and do the next step until the request is done."
                          if out["status"] == "ok" else "")
 
+    async def do(self, goal: str, until_stopped: bool) -> str:
+        self.last_act_at = time.time()
+        if self.paused:
+            return "The user said stop. Do nothing until they ask for something new."
+        if not self.fast:
+            return "The fast executor is not running; use act."
+        self.log("do", goal=goal, until_stopped=until_stopped, blocking=DO_BLOCKING)
+        if DO_BLOCKING:
+            return await self._do(goal, until_stopped)
+        self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped))
+        return DO_STARTED
+
+    async def _do(self, goal: str, until_stopped: bool) -> str:
+        result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
+        self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
+        self.log("do_result", goal=goal, result=result)
+        return result + ("; do it with act instead" if result.startswith("failed") else "")
+
+    async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
+        result = await self._do(goal, until_stopped)
+        if self.doing is not asyncio.current_task() or self.paused:
+            return  # replaced by a newer goal, or the user said stop: nobody waits for this result
+        self.session.generate_reply(instructions=f"The executor's result for \"{goal}\": {result}. Go on with the "
+                                    "user's request, or tell them in a few words that it is done.")
+
     def on_state(self, state: str) -> None:
         self.state, self.state_at = state, time.time()
         if state == "speaking":
@@ -190,7 +231,7 @@ class Controller:
             asyncio.create_task(self._nudge_if_silent(self.state_at))
 
     def _may_nudge(self, since: float) -> bool:
-        return (not self.paused and not self.acting
+        return (not self.paused and not self.acting and not (self.fast and self.fast.busy)
                 and self.speech_onset < since  # the user hasn't spoken since
                 and self.input_at < self.speech_onset  # nor taken over during this request
                 and self.nudged_at < self.speech_onset  # once per request
@@ -247,6 +288,8 @@ class Controller:
     async def stop(self, why: str) -> None:
         self.paused, self.stopped_at = True, time.time()
         self.log("stop", why=why)
+        if self.fast:
+            self.fast.stop()
         try:
             await self.ctx.room.local_participant.perform_rpc(
                 destination_identity=COMPUTER, method=RPC_STOP, payload=why, response_timeout=5
@@ -297,7 +340,7 @@ def _key(line: str) -> str:
 
 class Sky(Agent):
     def __init__(self, ctrl: Controller) -> None:
-        super().__init__(instructions=INSTRUCTIONS)
+        super().__init__(instructions=INSTRUCTIONS + (DO_INSTRUCTIONS if ctrl.fast else ""))
         self.ctrl = ctrl
 
     @function_tool
@@ -309,6 +352,18 @@ class Sky(Agent):
             confirmed: true only right after the user said yes to this submit, send, buy or delete step
         """
         return await self.ctrl.act(lines, confirmed)
+
+    @function_tool
+    async def do(self, goal: str, until_stopped: bool = False) -> str:
+        """Hand on-screen steps to the fast executor, which looks at every new frame and clicks or
+        types one step at a time until they are done. Spell the steps out, e.g. 'Click the
+        "Search Wikipedia" box, type "WebRTC" and press enter'.
+
+        Args:
+            goal: one or two sentences naming the site, fields, buttons and text to use
+            until_stopped: true for something to keep doing until the user says stop, e.g. 'Click the blue button every time it appears'
+        """
+        return await self.ctrl.do(goal, until_stopped)
 
     @function_tool
     async def delegate(self, task: str) -> str:
@@ -394,10 +449,13 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     pump = ScreenPump(log)
     ctrl = Controller(ctx, log, pump)
+    if url := os.environ.get("SKY_FAST_URL"):  # the executor's model server (scripts/fast_up.sh)
+        ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log)
+    fast = ctrl.fast
 
     def on_track(track: rtc.Track, pub: rtc.RemoteTrackPublication, p: rtc.RemoteParticipant) -> None:
         if p.identity == COMPUTER and pub.source == rtc.TrackSource.SOURCE_SCREENSHARE:
-            asyncio.create_task(_read_screen(track, pump))
+            asyncio.create_task(_read_screen(track, pump, fast))
         if p.identity == voice_from and pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
             asyncio.create_task(_instant_stt(ctrl, track))
 
@@ -412,8 +470,20 @@ async def entrypoint(ctx: JobContext) -> None:
             asyncio.create_task(ctrl.stop("esc twice"))
         elif ev["type"] == "user_input":
             ctrl.input_at = time.time()
+            if ctrl.fast:
+                ctrl.fast.stop()  # the computer would refuse its next command anyway; this saves a model call
 
     ctx.room.on("data_received", on_data)
+
+    # Only after the handlers are on: the screen track is subscribed while this waits.
+    if fast:
+        try:
+            await asyncio.wait_for(fast.warm(), 5)
+            ctx.add_shutdown_callback(fast.close)
+        except Exception as e:  # a stopped GPU leaves a dead URL behind; Gemini then acts alone
+            log("fast_unreachable", url=url, error=repr(e))
+            ctrl.fast = None
+            await fast.close()
 
     llm = google.realtime.RealtimeModel(
         model=os.environ.get("SKY_MODEL", "gemini-4-live"),
@@ -422,7 +492,7 @@ async def entrypoint(ctx: JobContext) -> None:
         image_encode_options=images.EncodeOptions(format="JPEG", quality=80),
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
         # One act at a time: a second call decided before the first result lands can repeat it.
-        tool_behavior=types.Behavior.BLOCKING,
+        tool_behavior=types.Behavior.BLOCKING,  # do runs in the background on its own unless SKY_DO_BLOCKING
         context_window_compression=types.ContextWindowCompressionConfig(
             trigger_tokens=100_000, sliding_window=types.SlidingWindow(target_tokens=60_000)
         ),
@@ -464,10 +534,13 @@ async def entrypoint(ctx: JobContext) -> None:
     log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE)
 
 
-async def _read_screen(track: rtc.Track, pump: ScreenPump) -> None:
+async def _read_screen(track: rtc.Track, pump: ScreenPump, fast: FastExecutor | None) -> None:
     async for ev in rtc.VideoStream(track):
         md = getattr(ev, "metadata", None)
-        pump.offer(ev.frame, md.user_timestamp / 1e6 if md is not None and md.user_timestamp else time.time())
+        ts = md.user_timestamp / 1e6 if md is not None and md.user_timestamp else time.time()
+        pump.offer(ev.frame, ts)
+        if fast:
+            fast.offer(ev.frame, ts)
 
 
 if __name__ == "__main__":
