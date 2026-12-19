@@ -220,7 +220,7 @@ async def run(args) -> Path:
     pc = (ProbeComputer(backend, room_name, log, fps=args.fps, bitrate=int(args.mbps * 1e6), pace=args.pace) if args.fps
           else Computer(backend, room_name, log))
     await pc.start(URL, with_mic=False)
-    tune = [x for k in ("cell", "changed", "anim", "recheck") if getattr(args, k) is not None
+    tune = [x for k in ("cell", "changed", "anim", "recheck", "scale", "preempt") if getattr(args, k) is not None
             for x in (f"--{k}", str(getattr(args, k)))]
     proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.bench_fast", "--agent", room_name,
                                                 "--url", f"fake:{args.fake}" if args.fake else args.url, "--task",
@@ -277,11 +277,14 @@ def main() -> None:
     ap.add_argument("--changed", type=float)
     ap.add_argument("--anim", type=float)
     ap.add_argument("--recheck", type=float)
+    ap.add_argument("--scale", type=float, help="the model sees the screen at this size (SKY_FAST_SCALE)")
+    ap.add_argument("--preempt", type=int, help="1: a real change cancels a look made while waiting")
     args = ap.parse_args()
     if args.pool:
         print(json.dumps(pool(args.pool), indent=1))
         return
-    for k, name in (("cell", "CELL"), ("changed", "CHANGED"), ("anim", "ANIM_S"), ("recheck", "RECHECK_S")):
+    for k, name in (("cell", "CELL"), ("changed", "CHANGED"), ("anim", "ANIM_S"), ("recheck", "RECHECK_S"),
+                    ("scale", "SCALE"), ("preempt", "PREEMPT")):
         if getattr(args, k) is not None:
             setattr(fast_mod, name, getattr(args, k))
     if args.agent:

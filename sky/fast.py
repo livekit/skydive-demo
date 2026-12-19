@@ -13,6 +13,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -40,16 +41,19 @@ REPEATS = 3  # the same command with the same result this many times in a row is
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
 IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
 # A frame is new to the model when a CELL x CELL cell's mean brightness moved by more than CHANGED
-# (0-255) in a cell that had kept still for ANIM_S. In 16 px cells a 14 px link or a checkbox with
-# its label moves its cells by 26-59, a toast or the T7 button by 150+; a 1 px caret by 11. A
-# turning spinner, the agent's fading cursor ring or a sweeping bar move theirs by 24-32, so
-# size alone can't tell them apart: cells that keep moving are left out instead. Without that the
-# executor called its model back to back on a page with a spinner (tests/bench_fast.py --task anim).
+# (0-255) in a cell that had kept still for ANIM_S before the model's last look. In 16 px cells a
+# 14 px link or a checkbox with its label moves its fullest cell by 26-59, a toast or the T7
+# button by 150+, but text split across cells less: at 15, 1 in 10 T7s targets went unseen for a
+# second. A turning spinner, the agent's fading cursor ring or a sweeping bar move theirs by
+# 24-32, so size alone can't tell them apart: cells that keep moving are left out instead. Without
+# that the executor called its model back to back on a page with a spinner (tests/bench_fast.py --task anim).
 CELL = 16
-CHANGED = 15
-MOVED = 4  # a spinner turns a little between two frames, well below CHANGED
+CHANGED = 8
+MOVED = 4  # a spinner turns a little between two frames, below CHANGED
 ANIM_S = 1.0
 RECHECK_S = 0.5  # a look this often while a goal waits, for a change the test above missed
+SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
+PREEMPT = True  # a real change during a look made while waiting cancels that look
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
@@ -146,6 +150,8 @@ def to_jpeg(frame, quality: int = 80) -> bytes:
 
     rgba = frame.convert(rtc.VideoBufferType.RGBA)
     img = Image.frombuffer("RGBA", (rgba.width, rgba.height), bytes(rgba.data), "raw", "RGBA", 0, 1).convert("RGB")
+    if SCALE != 1:
+        img = img.resize((round(img.width * SCALE), round(img.height * SCALE)), Image.BILINEAR)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return buf.getvalue()
@@ -179,7 +185,7 @@ class FastExecutor:
         self._task: asyncio.Task | None = None
         self._settled = 0.0  # only frames captured after this can show the effect of our last command
         self._prev: np.ndarray | None = None  # thumb of the last frame looked at
-        self._moved: np.ndarray | None = None  # per cell: capture time it last moved between two looks
+        self._moved: np.ndarray | None = None  # per cell: capture time it last moved between two of them
         self._go = asyncio.Event()  # cleared while the user talks over a one-off goal (pause)
         self._go.set()
         self.repeat = False
@@ -225,32 +231,32 @@ class FastExecutor:
     def resume(self) -> None:
         self._go.set()
 
-    def _still(self, th: np.ndarray, ts: float) -> np.ndarray:
-        """Cells that had not moved for ANIM_S before this frame; notes where this one moved."""
+    def _track(self, th: np.ndarray, ts: float) -> None:
+        """Notes which cells moved since the last frame looked at."""
         if self._prev is None or th.shape != self._prev.shape:
-            self._prev, self._moved = th, np.zeros(th.shape)
-            return np.ones(th.shape, bool)
-        still = self._moved < ts - ANIM_S
-        self._moved[np.abs(th - self._prev) > MOVED] = ts
+            self._moved = np.zeros(th.shape)
+        else:
+            self._moved[np.abs(th - self._prev) > MOVED] = ts
         self._prev = th
-        return still
 
-    async def _next_frame(self, after: float, seen: np.ndarray | None, recheck: float) -> tuple[object, float, np.ndarray, bool]:
-        """The newest frame captured after `after`; while the model waits (seen: what it last saw),
-        only one that differs from seen where the screen had kept still, or one captured after
-        `recheck`. A call on a frame that shows nothing new keeps what it waits for waiting until
-        that call ends. Returns (frame, capture time, thumb, changed)."""
+    async def _next_frame(self, after: float, seen: tuple[np.ndarray, np.ndarray] | None,
+                          recheck: float) -> tuple[object, float, np.ndarray, bool]:
+        """The newest frame captured after `after`; while the model waits, only one that differs
+        from what it saw (seen: that frame's thumb, and its cells that had kept still) or one
+        captured after `recheck`. A call on a frame that shows nothing new keeps what it waits for
+        waiting until that call ends. Returns (frame, capture time, thumb, changed)."""
         while True:
             while not (self._frame and self._frame[1] > after):
                 self._new.clear()
                 await self._new.wait()
             frame, ts = self._frame
             th = thumb(frame)
-            still = self._still(th, ts)
+            self._track(th, ts)
             if seen is None:
                 return frame, ts, th, False
+            ref, quiet = seen
             # The stream can change resolution under load; a new size counts as a new screen.
-            changed = th.shape != seen.shape or bool((np.abs(th - seen) > CHANGED)[still].any())
+            changed = th.shape != ref.shape or bool((np.abs(th - ref) > CHANGED)[quiet].any())
             if changed or ts > recheck:
                 return frame, ts, th, changed
             after = ts
@@ -259,19 +265,41 @@ class FastExecutor:
         if self.http is None:
             await self.warm()
         history: list[str] = []
-        after, seen, recheck = self._settled, None, 0.0  # seen: what the model last answered "wait" to
-        acted = time.time()
+        # seen: (thumb, cells that had kept still for ANIM_S) of the frame the model last answered "wait" to
+        after, seen, recheck = self._settled, None, 0.0
+        acted, overtaken = time.time(), None
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
                 return f"stopped: nothing to do for {IDLE_S:.0f} s; done so far: " + ("; ".join(history) or "nothing")
-            try:
-                frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
-            except TimeoutError:
-                return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
-            got = time.time()
+            chained = bool(overtaken)
+            if overtaken:
+                (frame, ts, th, changed), overtaken = overtaken, None
+            else:
+                try:
+                    frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
+                except TimeoutError:
+                    return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
+            got, quiet = time.time(), self._moved < ts - ANIM_S
             jpeg = await asyncio.to_thread(to_jpeg, frame)
-            s = await step(self.http, self.url, jpeg, goal, history, self.model)
+            call = asyncio.ensure_future(step(self.http, self.url, jpeg, goal, history, self.model))
+            # While waiting, a look at a screen with nothing new would hold up a change that comes
+            # during it for up to a whole model call. Only once in a row: a page that changes every
+            # few frames (a toast, a counter, a target) cancelled three looks in a row.
+            watch = (asyncio.ensure_future(self._next_frame(ts, (th, quiet), float("inf")))
+                     if PREEMPT and seen is not None and not chained else None)
+            try:
+                if watch:
+                    await asyncio.wait({call, watch}, return_when=asyncio.FIRST_COMPLETED)
+                    if not call.done():
+                        overtaken = watch.result()
+                        self.log("fast_overtaken", frame_ts=ts, by=overtaken[1])
+                        continue
+                s = await call
+            finally:
+                call.cancel()
+                if watch:
+                    watch.cancel()
             self.log("fast_step", frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
@@ -280,7 +308,7 @@ class FastExecutor:
                 # The first frame of a new screen can reach the model half-encoded (it once said wait to a
                 # blurred button and, the screen then still, waited 5 s): look again 0.1 s later. Any
                 # other wait gets a look every RECHECK_S even if nothing changes.
-                seen, recheck = th, ts + (0.1 if changed else RECHECK_S)
+                seen, recheck = (th, quiet), ts + (0.1 if changed else RECHECK_S)
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")
@@ -297,9 +325,9 @@ class FastExecutor:
             if out["status"] == "nack":
                 return "stopped: " + out["results"][-1]
             # The computer refuses a submit/send/buy/delete click (the 4B clicked "Submit registration" in
-            # 3 of 4 runs whose goal said not to); Gemini asks the user and does that step itself.
+            # 3 of 4 runs whose goal said not to); the agent asks the user and runs it on their yes.
             if out["status"] == "needs_ok":
-                return f"needs the user's OK: {out['results'][-1]}; done so far: " + ("; ".join(history) or "nothing")
+                return f"needs the user's OK: {out.get('ask')}; done so far: " + ("; ".join(history) or "nothing")
             acted, seen = time.time(), None
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             if not repeat and len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
