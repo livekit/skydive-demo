@@ -2,15 +2,19 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sky</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2127;--muted:#6b7280;--line:#e3e5e8;--accent:#ff4d2e}
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2127;--muted:#6b7280;--line:#e3e5e8;--accent:#ff4d2e;--ok:#16a34a;--warn:#d97706}
 @media (prefers-color-scheme:dark){:root{--bg:#111316;--card:#1a1d21;--ink:#e8eaed;--muted:#9aa0a6;--line:#2c3036}}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px -apple-system,Helvetica,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:16px;display:grid;gap:12px}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 button{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
 #stop{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 #status{color:var(--muted)}
-video{width:100%;border-radius:10px;background:#000;aspect-ratio:1280/840}
+#status.ok{color:var(--ok)}#status.warn{color:var(--warn)}
+.screen{position:relative}
+video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1280/840}
+#placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#9aa0a6;text-align:center;padding:16px}
 #log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;height:180px;overflow:auto;font-size:14px}
 .u{color:var(--muted)}.a{color:var(--ink)}
 </style></head>
@@ -21,48 +25,89 @@ video{width:100%;border-radius:10px;background:#000;aspect-ratio:1280/840}
   <button id="stop" disabled>STOP (Esc Esc)</button>
   <span id="status">not connected</span>
 </div>
-<video id="screen" autoplay playsinline muted></video>
+<div class="screen">
+  <video id="screen" autoplay playsinline muted></video>
+  <div id="placeholder">Press "Start talking" to see the computer's screen</div>
+</div>
 <div id="log"></div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.1/dist/livekit-client.umd.js"></script>
 <script>
 const LK = LivekitClient;
 const $ = id => document.getElementById(id);
-let room;
+let room, micError = '';
 const line = (cls, text) => { const p = document.createElement('div'); p.className = cls; p.textContent = text;
-  $('log').appendChild(p); $('log').scrollTop = 1e9; };
+  $('log').appendChild(p); $('log').scrollTop = 1e9; return p; };
+
+// Say what is missing, because a room without the agent or the computer looks just like a quiet one.
+function status() {
+  if (!room || room.state !== LK.ConnectionState.Connected) return;
+  const people = [...room.remoteParticipants.values()];
+  const agent = people.some(p => p.isAgent), computer = people.some(p => p.identity === 'computer');
+  const [cls, text] = !computer ? ['warn', 'waiting for the computer (is ./run.sh running?)']
+    : !agent ? ['warn', 'waiting for Sky to join…']
+    : micError ? ['warn', 'Sky is here, but the microphone is blocked: ' + micError]
+    : ['ok', 'Sky is here — just talk'];
+  $('status').className = cls; $('status').textContent = text;
+  $('placeholder').textContent = computer ? '' : 'no computer in the room yet';
+}
 
 async function stopAll() {
   if (!room) return;
   line('a', '■ stop');
   const ts = Date.now() / 1000;
-  room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({type: 'stop', ts})),
-                                    {reliable: true, topic: 'computer.events'});
-  try { await room.localParticipant.performRpc({destinationIdentity: 'computer', method: 'computer.stop', payload: 'web stop'}); }
-  catch (e) { line('u', 'stop rpc: ' + e.message); }
+  try {
+    await room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({type: 'stop', ts})),
+                                            {reliable: true, topic: 'computer.events'});
+    await room.localParticipant.performRpc({destinationIdentity: 'computer', method: 'computer.stop', payload: 'web stop'});
+  } catch (e) { line('u', 'stop: ' + e.message); }
 }
 
 $('join').onclick = async () => {
+  $('join').disabled = true;
+  $('status').className = ''; $('status').textContent = 'connecting…';
   const {url, token} = await (await fetch('/token')).json();
   room = new LK.Room({adaptiveStream: false});
-  room.on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => {
-    if (track.kind === 'video') track.attach($('screen'));
+  room.on(LK.RoomEvent.TrackSubscribed, track => {
+    if (track.kind === 'video') { track.attach($('screen')); $('placeholder').textContent = ''; }
     if (track.kind === 'audio') document.body.appendChild(track.attach());
   });
-  room.on(LK.RoomEvent.Disconnected, () => $('status').textContent = 'disconnected');
-  room.registerTextStreamHandler('lk.transcription', async (reader, info) => {
-    const who = info.identity === room.localParticipant.identity ? 'you' : 'sky';
-    const text = await reader.readAll();
-    if (text.trim()) line(who === 'you' ? 'u' : 'a', `${who}: ${text}`);
+  for (const ev of [LK.RoomEvent.ParticipantConnected, LK.RoomEvent.ParticipantDisconnected]) room.on(ev, status);
+  room.on(LK.RoomEvent.Disconnected, () => {
+    $('status').className = 'warn'; $('status').textContent = 'disconnected — press Start talking to rejoin';
+    $('placeholder').textContent = 'disconnected';
+    $('join').disabled = false; $('mute').disabled = true; $('stop').disabled = true;
   });
-  await room.connect(url, token);
+  // One line per transcript segment: interim versions of it replace each other in place.
+  const segments = {};
+  room.registerTextStreamHandler('lk.transcription', async (reader, from) => {
+    const attrs = reader.info.attributes || {};
+    const you = from.identity === room.localParticipant.identity;
+    const id = attrs['lk.segment_id'] || reader.info.id;
+    const el = segments[id] || (segments[id] = line(you ? 'u' : 'a', ''));
+    let text = '';
+    for await (const chunk of reader) {
+      text += chunk;
+      el.textContent = `${you ? 'you' : 'sky'}: ${text}`;
+      $('log').scrollTop = 1e9;
+    }
+  });
+  try {
+    await room.connect(url, token);
+  } catch (e) {
+    $('status').className = 'warn'; $('status').textContent = 'could not connect: ' + e.message;
+    $('join').disabled = false;
+    return;
+  }
+  $('stop').disabled = false;
   try {
     await room.localParticipant.setMicrophoneEnabled(true);
-    $('status').textContent = 'connected — just talk';
+    micError = '';
+    $('mute').disabled = false;
   } catch (e) {
-    $('status').textContent = 'connected, but the microphone is blocked: ' + e.message;
+    micError = e.message;
   }
-  $('join').disabled = true; $('mute').disabled = false; $('stop').disabled = false;
+  status();
 };
 $('mute').onclick = async () => {
   const on = room.localParticipant.isMicrophoneEnabled;
@@ -72,6 +117,6 @@ $('mute').onclick = async () => {
 $('stop').onclick = stopAll;
 let lastEsc = 0;
 addEventListener('keydown', e => { if (e.key !== 'Escape') return;
-  const t = performance.now(); if (t - lastEsc < 1000) stopAll(); lastEsc = t; });
+  const t = performance.now(); if (t - lastEsc < 1000) { stopAll(); lastEsc = 0; } else lastEsc = t; });
 </script>
 </body></html>
