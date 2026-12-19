@@ -3,7 +3,7 @@ benchmark it inside the container, then keep it reachable through a tunnel for t
 benchmark and the fast executor. Ephemeral: stopping `modal run` stops the GPU.
 
     uvx modal run -e benchmarking modal_fast/serve.py::download --repos Hcompany/Holo-3.1-4B,...
-    uvx modal run -e benchmarking modal_fast/serve.py --model holo31-4b --minutes 20
+    uvx modal run -e benchmarking modal_fast/serve.py --model holo4-a3b --minutes 20   (scripts/fast_up.sh)
     SKY_FAST_IMAGE=vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286 \
         SKY_FAST_REGION=any uvx modal run -e benchmarking modal_fast/serve.py --model qwen4-a3b --extra --trust-remote-code
 """
@@ -60,7 +60,7 @@ def download(repo: str) -> str:
     return path
 
 
-@app.function(gpu=GPU, region=None if REGION == "any" else REGION, volumes={"/cache": cache}, cpu=8, memory=65536, timeout=2 * 3600)
+@app.function(gpu=GPU, region=None if REGION == "any" else REGION, volumes={"/cache": cache}, cpu=8, memory=65536, timeout=6 * 3600)
 def serve(model: str, extra: list, minutes: float, reps: int) -> dict:
     import asyncio
     import urllib.request
@@ -106,7 +106,7 @@ def serve(model: str, extra: list, minutes: float, reps: int) -> dict:
 
 
 @app.local_entrypoint()
-def main(model: str = "holo31-4b", minutes: float = 15, reps: int = 3, extra: str = "", repos: str = ""):
+def main(model: str = "holo4-a3b", minutes: float = 15, reps: int = 3, extra: str = "", repos: str = ""):
     if repos:
         for p in download.map(repos.split(",")):
             print(p)

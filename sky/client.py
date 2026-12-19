@@ -176,12 +176,15 @@ class Computer:
             "ready_to_start_ms": round(1000 * (start - req.get("ready_ts", recv))),
             "execution_ms": round(1000 * (end - start)),
         }
-        self.log("cmd_done", cmd_id=cid, status=status, timing=timing)
+        # Frames from here on show the page a command loaded; without it the agent guesses a settle time.
+        shown = getattr(self.backend, "shown_at", 0.0)
+        shown_ts = shown if shown >= start else None
+        self.log("cmd_done", cmd_id=cid, status=status, timing=timing, shown_ts=shown_ts)
         if status not in ("nack", "needs_ok"):  # a refused or stopped command is not an action to time
             await self.room.local_participant.publish_data(json.dumps({
                 "type": "timing", "cmd_id": cid, "source": req.get("source"), "lines": req["lines"], **timing,
                 "screen_to_action_ms": round(1000 * (start - frame_ts))}), reliable=True, topic=TOPIC_EVENTS)
-        return json.dumps({"cmd_id": cid, "status": status, "results": results, "timing": timing})
+        return json.dumps({"cmd_id": cid, "status": status, "results": results, "timing": timing, "shown_ts": shown_ts})
 
     async def _rpc_stop(self, data: rtc.RpcInvocationData) -> str:
         self.stop_ts = time.time()

@@ -175,8 +175,11 @@ async def main() -> None:
     await act(['open https://en.wikipedia.org/wiki/WebRTC'])
     await asyncio.sleep(2)
     r = await act(['click "Search Wikipedia"', 'type "Opus codec"', 'press enter'], source="model")
+    replied = time.time()
     await asyncio.sleep(2)
     checks["search_enter_runs"] = r["status"] == "ok" and "WebRTC" not in (await state())["url"]
+    # A command that loads a page ends with that page on screen, and a frame of it right behind.
+    checks["loaded_page_shown"] = bool(r["shown_ts"]) and any(replied <= t < replied + 0.2 for t in frames)
 
     stop = await agent.local_participant.perform_rpc(destination_identity="computer", method=RPC_STOP, payload="check")
     checks["stop_rpc"] = stop

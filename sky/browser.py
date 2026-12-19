@@ -179,6 +179,9 @@ class BrowserBackend:
         self._last_page: Image.Image | None = None
         self._last_emit = 0.0
         self._tasks: list[asyncio.Task] = []
+        self._nav_at = self._ready_at = 0.0  # main frame: last navigation asked for or committed, last page ready
+        self.shown_at = 0.0  # frames captured after this show the page the last command loaded
+        self._ready = asyncio.Event()
 
     async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
         self._on_frame, self._on_user_input = on_frame, on_user_input
@@ -197,6 +200,25 @@ class BrowserBackend:
         self._ctx.on("page", self._on_new_page)
         self._cdp = await self._ctx.new_cdp_session(self.page)
         self._cdp.on("Page.screencastFrame", self._on_screencast)
+        await self._cdp.send("Page.enable")
+        main = (await self._cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+
+        def on_nav(ev: dict, ready: bool) -> None:
+            if (ev.get("frameId") or ev["frame"]["id"]) == main and ev.get("disposition", "currentTab") == "currentTab":
+                self._nav_at = time.time()
+                if ready:
+                    on_ready(ev)
+
+        def on_ready(_ev: dict) -> None:
+            self._ready_at = time.time()
+            self._ready.set()
+
+        self._cdp.on("Page.frameRequestedNavigation", lambda ev: on_nav(ev, False))
+        # A new document is ready to show once parsed; one restored from the back-forward cache or
+        # a move within the same document at once.
+        self._cdp.on("Page.frameNavigated", lambda ev: on_nav(ev, ev.get("type") == "BackForwardCacheRestore"))
+        self._cdp.on("Page.navigatedWithinDocument", lambda ev: on_nav(ev, True))
+        self._cdp.on("Page.domContentEventFired", on_ready)
         await self._cdp.send(
             "Page.startScreencast", {"format": "jpeg", "quality": 75, "maxWidth": W, "maxHeight": H}
         )
@@ -215,11 +237,14 @@ class BrowserBackend:
 
     def _on_screencast(self, ev: dict) -> None:
         asyncio.create_task(self._ack(ev["sessionId"]))
-        img = Image.open(io.BytesIO(base64.b64decode(ev["data"]))).convert("RGB")
+        self._set_page(ev["data"])
+        asyncio.create_task(self._emit())
+
+    def _set_page(self, jpeg_b64: str) -> None:
+        img = Image.open(io.BytesIO(base64.b64decode(jpeg_b64))).convert("RGB")
         if img.size != (W, H):
             img = img.resize((W, H))
         self._last_page = img
-        asyncio.create_task(self._emit())
 
     async def _ack(self, session_id: int) -> None:
         try:
@@ -262,6 +287,30 @@ class BrowserBackend:
             return None
 
     async def execute(self, cmd: Command, guard: bool = False) -> str:
+        since = time.time()
+        result = await self._run(cmd, guard)
+        if cmd.verb in ("click", "double", "press"):
+            await asyncio.sleep(0.02)  # the navigation request of a link or Enter lands just after the input
+        if cmd.verb in ("open", "back", "forward") or self._nav_at >= since:
+            await self._new_page_painted(since)
+        return result
+
+    async def _new_page_painted(self, since: float, limit_s: float = 3.0) -> None:
+        """A command that loads a page is done once the new page is parsed and on screen: until then
+        the screen shows the old page or a blank one, and a model looking at it would act again.
+        The picture is taken here, because the screencast's first frames after a navigation can
+        still be blank, and sometimes it sends nothing for a second."""
+        while self._ready_at < since:
+            self._ready.clear()
+            try:
+                await asyncio.wait_for(self._ready.wait(), since + limit_s - time.time())
+            except TimeoutError:
+                return  # a slow page or a download: the model sees whatever is there
+        self._set_page((await self._cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 75}))["data"])
+        self.shown_at = time.time()
+        await self._emit()
+
+    async def _run(self, cmd: Command, guard: bool) -> str:
         p = self.page
         if cmd.verb in ("click", "double"):
             if cmd.x is not None:

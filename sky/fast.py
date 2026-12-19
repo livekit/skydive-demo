@@ -223,7 +223,9 @@ class FastExecutor:
             t = out["timing"]
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.
-            after = self._settled = ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S
+            # A command that loaded a page says when the new page went on screen.
+            after = self._settled = (out.get("shown_ts")
+                                     or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
         return f"gave up after {max_steps} steps: " + "; ".join(history)
 
     async def close(self) -> None:

@@ -3,7 +3,8 @@
 Agent -> computer RPC `computer.act`, payload:
     {"cmd_id": str, "lines": [str], "frame_ts": float, "ready_ts": float, "source": "model"|"fast"|"instant",
      "confirmed": bool}
-  reply: {"cmd_id", "status": "ok"|"nack"|"needs_ok"|"error", "results": [str], "timing": {...}}
+  reply: {"cmd_id", "status": "ok"|"nack"|"needs_ok"|"error", "results": [str], "timing": {...}, "shown_ts"}
+  `shown_ts`, when a command loaded a page: frames captured after it show the new page.
   `frame_ts` is the wall time of the newest frame the model could have seen when it decided.
   The client refuses (nack) a command decided before the user's last input. For "model" and
   "fast" commands it also refuses (needs_ok) a click or Enter that would submit a form or press
