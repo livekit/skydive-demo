@@ -353,6 +353,13 @@ class FastExecutor:
                 # and again (T7s: 53 misclicks in 30 targets).
                 self.log("fast_own_mark", line=s.line)
                 s.line = "wait"
+            if repeat and s.line.startswith("click ") and (newest := self._frame)[1] > ts:
+                # Still moving where it would click: a loading spinner, not a target (T7: clicked at its
+                # centre, where the button came 0.3 s later). A target stays put once it is up.
+                now = thumb(newest[0])
+                if now.shape == th.shape and _hits(s.line, np.abs(now - th) > CHANGED):
+                    self.log("fast_moving", line=s.line)
+                    s.line = "wait"
             if s.line in ("", "wait") or (repeat and s.line == "done"):
                 # After a fresh change, any newer frame gets a look from 0.1 s on (see _next_frame);
                 # otherwise a small change gets one after RECHECK_S.

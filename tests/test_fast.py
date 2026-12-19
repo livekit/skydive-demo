@@ -219,3 +219,43 @@ def test_retarget_changes_the_goal_of_the_running_loop(monkeypatch):
         feeder.cancel()
     asyncio.run(main())
     assert goals[0] == "Click the blue button every time" and goals[-1] == "Click the blue button every time it appears"
+
+
+@pytest.mark.parametrize("spinning, clicks", [(True, 0), (False, 1)])
+def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, clicks):
+    # A loading spinner turns where the model would click: no target (T7 clicked one's centre).
+    sent: list[list[str]] = []
+    tick = iter(range(10**6))
+
+    async def step(http, url, jpeg, goal, history, model):
+        await asyncio.sleep(0.03)  # newer frames come meanwhile
+        return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append(lines)
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
+
+    def thumb(frame):
+        th = np.zeros((10, 10))
+        th[0, 0] = 100.0 * (next(tick) % 2) if spinning else 100.0
+        return th
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", thumb)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer(None, time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
+        await asyncio.sleep(0.2)
+        ex.stop()
+        await task
+        feeder.cancel()
+    asyncio.run(main())
+    assert len(sent) == clicks

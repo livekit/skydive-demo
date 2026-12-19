@@ -250,3 +250,22 @@ def test_the_next_sentence_of_the_request_adds_to_the_goal_without_a_hold(ctrl):
     asyncio.run(main())
     assert not [c for c in comp.calls if c[0] == "computer.hold"]
     assert ctrl.fast.goals[-1] == "Keep clicking every small link. Checkbox, or Undo link as soon as it appears."
+
+
+def test_points_wait_until_the_request_is_said(ctrl):
+    # Half a request ("Keep clicking every small") got the status counter clicked by its points.
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.on_voice(True, time.time())
+        await ctrl.on_transcript("Keep clicking every small", final=False)
+        await real_sleep(0.01)
+        early = await ctrl.send(["click 15 73"], "fast", frame_ts=time.time()), \
+            await ctrl.send(['click "Undo"'], "fast", frame_ts=time.time())
+        ctrl.on_voice(False, time.time())
+        ctrl.final_at = time.time()
+        return early, await ctrl.send(["click 15 73"], "fast", frame_ts=time.time())
+    (points, label), later = asyncio.run(main())
+    assert points["status"] == "error" and label["status"] == later["status"] == "ok"

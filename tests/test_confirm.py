@@ -117,21 +117,20 @@ def test_anything_but_a_plain_yes_runs_nothing(ctrl, quick, answer):
     assert not resent(comp)
 
 
-def test_a_hedge_is_asked_again_once(ctrl, quick):
+def test_a_hedge_leaves_room_for_one_more_answer(ctrl, quick):
     comp = wire(ctrl)
 
     async def main():
         await asked_then_heard(ctrl, [(["Okay, hold on."], False)])
-        again = ctrl.session.replies[-1]
+        held = ctrl.pending is not None
         ctrl.on_state("listening")
         ctrl.on_state("speaking")  # Gemini asks once more
         await real_sleep(0.01)
         await say(ctrl, ["Yes."])
         await real_sleep(QUIET + 0.1)
-        return again
-    again = asyncio.run(main())
-    assert 'ask once more, in one short sentence: "Should I click "Submit registration"' in again
-    assert len(resent(comp)) == 1
+        return held
+    assert asyncio.run(main()) and len(resent(comp)) == 1
+    assert not any("once more" in r for r in ctrl.session.replies)  # Gemini heard them; told too, it asked twice
 
 
 def test_a_second_hedge_drops_it(ctrl, quick):
@@ -145,7 +144,7 @@ def test_a_second_hedge_drops_it(ctrl, quick):
         await say(ctrl, ["Maybe in a minute."])
         await real_sleep(QUIET + 0.1)
     asyncio.run(main())
-    assert not resent(comp) and ctrl.pending is None and "nothing ran and it is dropped" in ctrl.session.replies[-1]
+    assert not resent(comp) and ctrl.pending is None
 
 
 def test_a_no_drops_it_without_asking_again(ctrl, quick):

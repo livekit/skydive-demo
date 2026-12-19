@@ -79,7 +79,7 @@ Rules:
 - The user's simple commands "scroll down", "scroll up", "go back" and "go forward" are executed automatically. Never call act or do for them; just continue.
 - When the user wants the work on the screen to stop, in any words ("stop", "that's enough", "cancel that", "pause"), call `stop` at once. Never say you stopped or will stop without calling `stop` first.
 - If the user corrects you mid-task, drop the old plan immediately and follow the new instruction.
-- The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. So never ask for permission yourself: when the user asked for such a step, call act or do for it. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. Only a plain yes runs it, by itself, and you will be told; never call act or do for it again, and never say it ran until you are told.
+- The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. So never ask for permission yourself: when the user asked for such a step, call act or do for it. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. Only a plain yes runs it, by itself, and you will be told; never call act or do for it again, and never say it ran until you are told. Anything else ("yes, but wait", "hold on", "later", a question) runs nothing: answer what they asked in a few words, or say you will wait, and ask the question once more in one short sentence.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
 
@@ -189,6 +189,12 @@ class Controller:
         if self.held_at and source != "instant":  # a decision made before the takeover reached us
             self.log("cmd_held", lines=lines, source=source)
             return {"status": "nack", "results": ["not run: " + TAKEN_OVER], "timing": {}}
+        if source == "fast" and self.words_goal_at and (self.talking or self.interim_at > self.final_at) \
+                and any(re.fullmatch(r"click \d+ \d+", line) for line in lines):
+            # Half a request ("Keep clicking every small") got the status counter clicked by its points.
+            self.log("cmd_too_early", lines=lines)
+            return {"status": "error", "results": ["failed: nothing clicked: the user is still saying what to click"],
+                    "timing": {}}
         if source == "model" and self.hearing:  # Gemini acts while the user talks: their words come first
             await self._heard()
             if self.paused:
@@ -379,19 +385,13 @@ class Controller:
         said = p["heard"]
         heard = grammar.normalize(said)
         if "?" in said or not PLAIN_YES.fullmatch(heard):
+            # Gemini heard them too and answers by its rules; told as well, it answered twice (asked twice).
             if NO.search(heard) or p.get("tries"):
                 self.pending = None
                 self.log("ok_dropped", ok_id=p["ok_id"], heard=said)
-                if not NO.search(heard):
-                    self.session.generate_reply(instructions=(
-                        f"The user did not say yes (\"{said}\"), so nothing ran and it is dropped. Tell them in a few "
-                        "words that you left it; they can ask again."))
-                return
-            self.log("ok_unclear", ok_id=p["ok_id"], heard=said)
-            p.update(heard="", tries=1, asked=time.time() if self.state == "speaking" else 0.0)
-            self.session.generate_reply(instructions=(
-                f"The user's answer \"{said}\" is no plain yes, so nothing ran. If they asked something, answer it "
-                f"in a few words. Then ask once more, in one short sentence: \"Should I {p['ask']}?\""))
+            else:  # one more answer may still be a plain yes
+                self.log("ok_unclear", ok_id=p["ok_id"], heard=said)
+                p.update(heard="", tries=1, asked=time.time() if self.state == "speaking" else 0.0)
             return
         self.pending = None
         self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])
