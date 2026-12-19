@@ -196,11 +196,17 @@ class FastExecutor:
         self._new.set()
 
     async def warm(self) -> None:
-        """Open the connection to the model server ahead of the first step."""
+        """Open two connections to the model server ahead of the first step: a cancelled look
+        closes its own, and a new one costs its next look ~55 ms (TCP and TLS to Tokyo)."""
         if self.http is None:
-            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
+                                              connector=aiohttp.TCPConnector(keepalive_timeout=300))
+        await asyncio.gather(self._health(), self._health())
+
+    async def _health(self) -> None:
         async with self.http.get(f"{self.url}/health") as r:
             r.raise_for_status()  # a stopped GPU's tunnel still answers, with an error
+            await r.read()
 
     async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
         self.stop()
@@ -283,6 +289,8 @@ class FastExecutor:
             got, quiet = time.time(), self._moved < ts - ANIM_S
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             call = asyncio.ensure_future(step(self.http, self.url, jpeg, goal, history, self.model))
+            if chained:
+                self._respare()
             # While waiting, a look at a screen with nothing new would hold up a change that comes
             # during it for up to a whole model call. Only once in a row: a page that changes every
             # few frames (a toast, a counter, a target) cancelled three looks in a row.
@@ -344,6 +352,11 @@ class FastExecutor:
             after = self._settled = (out.get("shown_ts")
                                      or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
         return f"gave up after {max_steps} commands: " + "; ".join(history)
+
+    def _respare(self) -> None:
+        """The look after a cancel took the spare connection (it was started first): open another."""
+        t = asyncio.ensure_future(self._health())
+        t.add_done_callback(lambda t: t.cancelled() or t.exception())  # a failed spare only costs the next cancel
 
     async def close(self) -> None:
         self.stop()
