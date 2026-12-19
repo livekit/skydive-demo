@@ -592,6 +592,9 @@ def test_yes_to_a_row_does_not_cover_another_row_in_the_same_node(h, by):
     h.run(h.page.evaluate("() => arrive()"))
     h.run(asyncio.sleep(0.4))
     r = h.act(lines, ok_id=first["ok_id"])
+    if by == "label":  # found again by its label: the one in Mom's row, now the second
+        assert r["status"] == "ok" and h.fired() == ["trashed Mom"], r
+        return
     assert r["status"] == "needs_ok" and "Boss" in r["ask"] and r["ok_id"] != first["ok_id"] and h.fired() == [], r
     assert r["results"][0].startswith("nothing ran: what is there changed"), r
 

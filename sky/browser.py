@@ -330,7 +330,7 @@ FIND_JS = """
   };
   const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  let best = null, bestScore = 0; const seen = [];
+  let best = null, bestScore = 0; const seen = [], found = [];
   for (const el of document.querySelectorAll(sel)) {
     if (!visible(el)) continue;
     const texts = textOf(el); if (!texts.length) continue;
@@ -345,7 +345,14 @@ FIND_JS = """
     if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)) score += 0.5;
     const r = el.getBoundingClientRect();
     if (r.top >= 0 && r.bottom <= innerHeight) score += 0.25;
+    found.push([score, el]);
     if (score > bestScore) { best = el; bestScore = score; }
+  }
+  // On the user's yes, the label in the row they were asked about, wherever that row is now (a mail
+  // that arrived on top moved Mom's "Move to trash" one row down).
+  if (allow && best) {
+    const keyOf = el => { around = ''; const r = clickRisk(el); return r && `${r} [${around}]`; };
+    if (keyOf(best) !== allow) best = (found.sort((a, b) => b[0] - a[0]).find(([, el]) => keyOf(el) === allow) || [0, best])[1];
   }
   // Native <select> popups never appear in the screencast, so options are picked by name.
   let opt = null;
