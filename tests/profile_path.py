@@ -18,7 +18,6 @@ import io
 import json
 import os
 import statistics
-import subprocess
 import sys
 import time
 import uuid
@@ -30,13 +29,14 @@ from PIL import Image
 from sky.browser import BrowserBackend
 from sky.client import Computer, token
 from sky.log import EventLog
-from sky.protocol import RPC_ACT
+from sky.protocol import RPC_ACT, RPC_STATE, RPC_STOP
 
 URL = os.environ.get("LIVEKIT_URL", "ws://localhost:7880")
 OUT = Path("out/fast")
 
 # #loop: every mousedown repaints at once (counter + target moves), for the fixed-action probe.
 # #react: a labelled button appears after a random pause at a random place; clicking it hides it.
+# Any other hash: nothing moves by itself.
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Reaction</title><style>
 body{margin:0;font:20px system-ui;background:#fafafa;height:100vh;overflow:hidden}
 #n{position:fixed;left:16px;top:12px;color:#555}
@@ -60,9 +60,9 @@ addEventListener('mousedown', e => {
   const hit = e.target === t; clicks++; if (hit) hits++;
   __marks.push({kind: 'down', t: now(), x: e.clientX, y: e.clientY, hit});
   n.textContent = `clicks: ${clicks}  hits: ${hits}`;
-  if (mode === 'loop') place(); else if (hit) { t.style.display = 'none'; later(); }
+  if (mode === 'loop') place(); else if (hit && mode === 'react') { t.style.display = 'none'; later(); }
 }, true);
-if (mode === 'loop') place(); else later();
+if (mode === 'loop') place(); else if (mode === 'react') later();
 </script></body></html>"""
 
 
@@ -112,7 +112,10 @@ class ProbeComputer(Computer):
         )
         opts.frame_metadata_features.append(rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP)
         await self.room.local_participant.publish_track(track, opts)
-        self.room.local_participant.register_rpc_method(RPC_ACT, self._rpc_act)
+        lp = self.room.local_participant
+        lp.register_rpc_method(RPC_ACT, self._rpc_act)
+        lp.register_rpc_method(RPC_STATE, self._rpc_state)
+        lp.register_rpc_method(RPC_STOP, self._rpc_stop)
         await self.backend.start(self._on_frame, self._on_user_input)
 
     async def _on_frame(self, f) -> None:
@@ -228,7 +231,7 @@ def analyze(run: Path) -> dict:
         f = frames.get(cap)
         if not f or cap not in recv:
             continue
-        ms = lambda x, y: 1000 * (y - x)  # noqa: E731
+        ms = lambda x, y: 1000 * (y - x)
         seg["capture_ts_to_published"].append(ms(f["capture"], f["pushed"]))
         seg["published_to_agent_recv"].append(ms(f["pushed"], recv[cap]))
         seg["agent_recv_to_jpeg_ready"].append(ms(a["recv"], a["encoded"]))
@@ -268,10 +271,9 @@ async def run(args) -> Path:
                        pace=args.pace, codec=args.codec)
     (run_dir / "config.json").write_text(json.dumps(vars(args)))
     await pc.start(URL, with_mic=False)
-    agent = subprocess.Popen([sys.executable, "-m", "tests.profile_path", "--agent", room_name,
-                              "--seconds", str(args.seconds), "--log", str(run_dir / "agent.jsonl")])
-    while agent.poll() is None:
-        await asyncio.sleep(0.5)
+    agent = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.profile_path", "--agent", room_name,
+                                                 "--seconds", str(args.seconds), "--log", str(run_dir / "agent.jsonl"))
+    await agent.wait()
     marks = await pc.backend.page.evaluate("() => window.__marks")
     (run_dir / "marks.json").write_text(json.dumps(marks))
     await pc.close()

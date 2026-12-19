@@ -1,0 +1,203 @@
+"""The fast executor: a small self-hosted vision model runs the see → act loop.
+
+Gemini Live talks with the user and decides WHAT to do (a goal). This loop does it: on every
+new frame from the computer it asks the model for one short command line and sends it at once,
+until the model says done, the user takes over, or the goal is replaced.
+
+The model is any OpenAI-compatible server with a vision model (modal_fast/serve.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+import aiohttp
+
+SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.
+Reply with exactly one command and nothing else. The commands, with examples:
+click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
+click 500 300        click the point 500/1000 across and 300/1000 down the screenshot, for things without text
+type "Ada" into "Name"   click the field showing this text or placeholder, then type
+type "hello world"   type into the field that already has the cursor
+press enter          also: press tab, press escape, press backspace
+scroll down          also: scroll up
+wait                 nothing to do on this screen yet
+done                 the goal is reached. Never submit or send anything the goal does not ask for."""
+
+SETTLE_S = 0.06
+_QUOTED = re.compile(r'(click|double|type)\s+"([^"]*)"(?:\s+(?:into|in)\s+(?:the\s+)?"([^"]+)")?', re.IGNORECASE)
+_WORDS = re.compile(r"(press)\s+([\w+]+)|(scroll)\s+(up|down)", re.IGNORECASE)
+_CLICK = re.compile(r"(click|double)\W*\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+@dataclass
+class Step:
+    line: str  # normalized command line, "" if the reply made no sense
+    raw: str
+    sent: float
+    first: float | None
+    done: float
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    @property
+    def ttft_ms(self) -> float:
+        return 1000 * ((self.first or self.done) - self.sent)
+
+    @property
+    def total_ms(self) -> float:
+        return 1000 * (self.done - self.sent)
+
+
+def normalize(raw: str) -> str:
+    """The model's reply as sky/protocol.py lines (one per line), or 'done' / 'wait'. Anything the
+    model adds after the command is dropped; 'type "x" into "Field"' becomes a click and a type."""
+    text = raw.strip().strip("`").strip()
+    line = text.splitlines()[0].strip() if text else ""
+    if m := _CLICK.match(line):
+        return f"{m.group(1).lower()} {float(m.group(2)):.0f} {float(m.group(3)):.0f}"
+    if m := _QUOTED.match(line):
+        verb, text, field = m.group(1).lower(), m.group(2), m.group(3)
+        return f'click "{field}"\ntype "{text}"' if field else f'{verb} "{text}"'
+    if m := _WORDS.match(line):
+        return " ".join(w for w in m.groups() if w).lower()
+    verb = line.split(" ", 1)[0].lower().strip(".:!")
+    return verb if verb in ("done", "wait") else ""
+
+
+def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM) -> list[dict]:
+    done = "\n".join(f"- {h}" for h in history[-8:]) or "nothing yet"
+    image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": [
+            {"type": "text", "text": f"Goal: {goal}\nDone so far:\n{done}\nScreen:"},
+            {"type": "image_url", "image_url": {"url": image}},
+            {"type": "text", "text": "Next command:"},
+        ]},
+    ]
+
+
+async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, history: list[str],
+               model: str = "m", max_tokens: int = 20, system: str = SYSTEM) -> Step:
+    body = {
+        "model": model, "messages": messages(jpeg, goal, history, system), "max_tokens": max_tokens, "temperature": 0,
+        "stop": ["\n"], "stream": True, "stream_options": {"include_usage": True},
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    sent, first, raw, usage = time.time(), None, "", {}
+    async with http.post(f"{url}/v1/chat/completions", json=body) as r:
+        if r.status != 200:
+            raise RuntimeError(f"model server {r.status}: {(await r.text())[:300]}")
+        async for chunk in r.content:
+            if not chunk.startswith(b"data: ") or chunk.startswith(b"data: [DONE]"):
+                continue
+            d = json.loads(chunk[6:])
+            if d.get("choices") and (delta := d["choices"][0]["delta"].get("content")):
+                first = first or time.time()
+                raw += delta
+            usage = d.get("usage") or usage
+    return Step(normalize(raw), raw, sent, first, time.time(), usage.get("prompt_tokens", 0),
+                usage.get("completion_tokens", 0))
+
+
+def to_jpeg(frame, quality: int = 80) -> bytes:
+    from livekit import rtc  # here, not at the top: the GPU container imports this module without livekit
+    from PIL import Image
+
+    rgba = frame.convert(rtc.VideoBufferType.RGBA)
+    img = Image.frombuffer("RGBA", (rgba.width, rgba.height), bytes(rgba.data), "raw", "RGBA", 0, 1).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+Send = Callable[[list[str], float], Awaitable[dict]]  # (lines, frame_ts) → computer.act reply
+
+
+class FastExecutor:
+    """Works on one goal at a time. Feed it every frame with offer(); run(goal) returns when the
+    model says done, the computer refuses a command (the user took over), stop() is called or
+    the step budget runs out."""
+
+    def __init__(self, url: str, send: Send, log: Callable[..., None] = lambda *a, **k: None,
+                 model: str = "m", max_steps: int = 25) -> None:
+        self.url, self.send, self.log, self.model, self.max_steps = url.rstrip("/"), send, log, model, max_steps
+        self._frame: tuple[object, float] | None = None
+        self._new = asyncio.Event()
+        self._task: asyncio.Task | None = None
+        self.http: aiohttp.ClientSession | None = None
+
+    def offer(self, frame, capture_ts: float) -> None:
+        self._frame = (frame, capture_ts)
+        self._new.set()
+
+    async def warm(self) -> None:
+        """Open the connection to the model server ahead of the first step."""
+        if self.http is None:
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        async with self.http.get(f"{self.url}/health") as r:
+            await r.read()
+
+    async def run(self, goal: str, max_steps: int | None = None) -> str:
+        self.stop()
+        self._task = asyncio.create_task(self._loop(goal, max_steps or self.max_steps))
+        try:
+            return await self._task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return "stopped: a new goal or the user interrupted"
+        except (aiohttp.ClientError, TimeoutError, RuntimeError) as e:
+            return f"failed: the vision model is unreachable ({e})"
+
+    def stop(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+
+    async def _next_frame(self, after: float) -> tuple[object, float]:
+        while not (self._frame and self._frame[1] > after):
+            self._new.clear()
+            await self._new.wait()
+        return self._frame
+
+    async def _loop(self, goal: str, max_steps: int) -> str:
+        if self.http is None:
+            await self.warm()
+        history: list[str] = []
+        after = 0.0
+        for _ in range(max_steps):
+            frame, ts = await self._next_frame(after)
+            got = time.time()
+            jpeg = await asyncio.to_thread(to_jpeg, frame)
+            s = await step(self.http, self.url, jpeg, goal, history, self.model)
+            self.log("fast_step", frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
+                     raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
+                     jpeg_kb=round(len(jpeg) / 1024))
+            after = ts
+            if s.line in ("", "wait"):
+                continue
+            if s.line == "done":
+                return "done: " + ("; ".join(history) or "nothing was needed")
+            ready = time.time()
+            out = await self.send(s.line.splitlines(), ts)
+            if out["status"] == "nack":
+                return "stopped: " + out["results"][-1]
+            history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
+            t = out["timing"]
+            # Only a frame captured after the command finished, and painted, can show what it did;
+            # one from the gap before the repaint still shows the old screen and invites a repeat.
+            after = ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S
+        return f"gave up after {max_steps} steps: " + "; ".join(history)
+
+    async def close(self) -> None:
+        self.stop()
+        if self.http:
+            await self.http.close()
