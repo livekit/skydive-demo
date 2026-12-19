@@ -298,6 +298,7 @@ class FastExecutor:
             if (own := seen["own"]) and th.shape == own["cells"].shape and ts - own["t0"] < OWN_S:
                 if ts - own["t0"] < OWN_GATHER_S:  # the first frame after the click can come before all of it shows
                     own["cells"] |= _grow(np.abs(th - own["ref"]) > MOVED)
+                    own["after"] = th
                 changed = bool((diff[own["cells"]] > OWN_CHANGED).any())
                 counts &= ~own["cells"]
             else:
@@ -329,7 +330,8 @@ class FastExecutor:
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
                 cells = _grow(np.abs(th - decided_on) > MOVED)
-                own = {"cells": cells, "t0": ts, "ref": decided_on} if cells.mean() <= 0.1 else None  # else a new page
+                own = ({"cells": cells, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
+                       if cells.mean() <= 0.1 else None)  # else a new page
                 if own:
                     # What is new here is the click's own doing: asked about it, the model clicked its
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
@@ -348,9 +350,11 @@ class FastExecutor:
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
-            if repeat and own and ts - own["t0"] < OWN_S and _hits(s.line, own["cells"]):
+            if repeat and own and ts - own["t0"] < OWN_S and th.shape == own["after"].shape and _hits(
+                    s.line, own["cells"] & ~_grow(np.abs(th - own["after"]) > OWN_CHANGED)):
                 # It took the red ring of its own last click for a new target and clicked it again
-                # and again (T7s: 53 misclicks in 30 targets).
+                # and again (T7s: 53 misclicks in 30 targets). A new target there is a big change, and
+                # is clicked (T7: refused one in the last one's place, missed).
                 self.log("fast_own_mark", line=s.line)
                 s.line = "wait"
             if repeat and s.line.startswith("click ") and (newest := self._frame)[1] > ts:

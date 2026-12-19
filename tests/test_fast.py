@@ -259,3 +259,43 @@ def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, 
         feeder.cancel()
     asyncio.run(main())
     assert len(sent) == clicks
+
+
+def test_new_target_in_the_last_ones_place_is_clicked(monkeypatch):
+    # The click's own marks are no target, but a new button where the last one was is (T7 missed one).
+    sent: list[float] = []
+    t0 = time.time()
+
+    async def step(http, url, jpeg, goal, history, model):
+        await asyncio.sleep(0.02)
+        return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append(time.time() - t0)
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
+
+    def thumb(frame):  # a target, gone once clicked, a new one in its place at 0.7 s
+        th = np.zeros((10, 10))
+        t = time.time() - t0
+        th[0, 0] = 100.0 if t < 0.1 else 0.0 if t < 0.7 else 200.0
+        return th
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", thumb)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer(None, time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
+        await asyncio.sleep(1.0)
+        ex.stop()
+        await task
+        feeder.cancel()
+    asyncio.run(main())
+    assert len(sent) >= 2 and 0.7 < sent[1] < 0.8, sent
