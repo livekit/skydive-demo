@@ -229,8 +229,8 @@ def test_a_repeating_request_starts_from_the_users_words(ctrl):
         return started, act, do
     started, act, do = asyncio.run(main())
     assert started and act.startswith("Not run: the executor already does") and do == agent.DO_STARTED
-    assert ctrl.fast.goals == ["Click the blue button every time", "Click the blue button every time it appears.",
-                               "Click the blue button every time it appears"] and ctrl.fast.busy
+    assert ctrl.fast.goals == ["Click the blue button every time", "Click the blue button every time it appears."]
+    assert ctrl.fast.busy and not ctrl.words_goal_at
 
 
 def test_the_next_sentence_of_the_request_adds_to_the_goal_without_a_hold(ctrl):

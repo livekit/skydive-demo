@@ -85,7 +85,7 @@ Rules:
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
 
-For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going with your words) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later."""
+For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Grace Hopper" into "Name", type "grace@example.org" into "Email", pick "Workshop" in "Session" and click "Register"'). Include a submit or send step whenever the user asked for it: the computer holds it for their yes. For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
 TAKEN_OVER = ("The user took over the mouse and keyboard, so everything on the screen was stopped. Do not call act "
@@ -349,9 +349,10 @@ class Controller:
             return TAKEN_OVER
         if self.instant_confirmed and time.time() - self.instant[1] < 3:  # do("scroll down") scrolled 3 more times (T3)
             return "Already done automatically."
-        if until_stopped and self.words_goal_at and self.fast.busy:  # already running from the user's words
+        if until_stopped and self.words_goal_at and self.fast.busy:
+            # Already running in the user's own words; Gemini's once read "Click the Go button, then click
+            # the Next checkbox every time it appears" off the screen (T7s: 64% clicked).
             self.words_goal_at = 0.0
-            self.fast.retarget(goal)
             self.log("do_kept", goal=goal)
             return DO_STARTED
         self.words_goal_at = 0.0
