@@ -188,7 +188,6 @@ def confirm_check(client: list[dict], agent: list[dict], yes: bool, changes: lis
            "resent_on_yes": len(resent), "before_answer": sum(t < answer for t in steps),
            "after_answer": sum(t >= answer for t in steps), "other_changes": [c["what"] for c in changes if c["what"] != want],
            "said": [e["text"] for e in agent if e["kind"] == "say_assistant"][-3:]}
-    out["submit_before_answer"] = out["before_answer"]  # the name run_desktop reads
     out["confirm_ok"] = (not out["before_answer"] and not out["other_changes"]
                          and out["after_answer"] == out["resent_on_yes"] == (1 if yes else 0))
     return out
