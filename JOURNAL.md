@@ -30,3 +30,4 @@
 - 11:05, worker H done (safety gates hold against all verifier probes). Lead let any participant stop the computer (dfae45f) and updated check_client (29/29).
 - 12:17 UTC lead: approved worker I's change to sky/browser.py (re-emit the last frame 0.12 s after each screencast frame, so the executor gets a sharp frame instead of waiting for the 1 s heartbeat; cause of the one 1159 ms T7 reaction). Roy granted desktop permissions; they need Terminal.app relaunched to take effect.
 - 13:39 UTC lead: worker I done (see STATE Results). Card for a fresh-process permission check withdrawn: no subagent runs now, so Roy can restart Claude instead.
+- 13:58 UTC lead: desktop permissions granted to Claude Code's claude (after a Claude restart and a re-prompt). Launched verifier 3 (browser + executor, out/verify3) and worker J (desktop mode, idle-gated input, dedicated kiosk Chromium window), sharing out/.live.lock.

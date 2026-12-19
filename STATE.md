@@ -1,6 +1,6 @@
 # #47 LiveKit Skydive demo: running
-Now: worker I done (13:38 UTC, all items but T7s 0-misclick). Waiting for Roy to restart Claude so desktop permissions apply; then a fresh verifier (browser suite + executor + first desktop-mode run), a fix round, REPORT before 2026-12-20 04:25 UTC.
-Next for you: quit and reopen the Claude app (no subagent is running now), so the desktop permissions you granted to Claude take effect.
+Now: verifier 3 (browser suite + executor, out/verify3, until 18:30 UTC) and worker J (desktop mode on the real Mac, input only when Roy is idle ≥ 5 min, until 20:00 UTC) running. Then a fix round, REPORT before 2026-12-20 04:25 UTC.
+Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
@@ -38,7 +38,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 6. Desktop-mode worker's choices (16, listed in its report) accepted as is; notable: label clicks set AXManualAccessibility on the frontmost app (Chrome turns on its accessibility tree), scroll counts as user input, and the agent's cursor is drawn into frames.
 
 ## Waiting on you
-- Desktop mode: Roy granted Screen Recording, Accessibility and Input Monitoring to Claude (12-19). They apply to processes started after the grant, so Claude must restart once; a restart now interrupts nothing.
+- (done 14:05 UTC) Desktop permissions: Roy granted all three to Claude Code's own `claude` (not the Claude desktop app); `python -m sky.desktop --check` says granted.
 - (optional) Agents 2.0 beta bugs found by worker G could go to the agents team (silence with an open remote task, task_id schema `["string","null"]` makes Gemini drop all tools, RemoteAgent fails in job processes, cancel tool never sees the task id, track_subscribed fires early). Details and repro pointers in /Users/roy/Desktop/livekit/wt/skydive-agents2/MIGRATION.md; I will not post anything.
 - Delegation scene needs Claude Code logged in for headless runs (worker D): in Terminal run `"$HOME/Library/Application Support/Claude/claude-code/2.1.328/c141a31688d6/claude.app/Contents/MacOS/claude" setup-token`, then `security add-generic-password -U -a "$USER" -s sky-demo-claude -w` and paste the token. Everything else for the scene is built and tested with a stand-in.
 - Phone remote over LiveKit Cloud (Q8): store a test project's URL/key/secret in the Keychain as sky-demo-lk-url / sky-demo-lk-key / sky-demo-lk-secret (same `security add-generic-password -U -s <name> -a sky -w ...` pattern; the inference-bench item in 1Password has livekit_api_key, livekit_api_secret and hostname).
@@ -47,6 +47,9 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
+- Verifier 3 (subagent, browser mode) until 18:30 UTC; starts a Modal H100 (MINUTES=240, ≤ $25), leaves it up; lead runs scripts/fast_down.sh at the end.
+- Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
+- Keep-awake held (session_idle).
 - Agent worker (pid via `pgrep -f 'sky.agent start'`), restart with scripts/await_keys_and_start_agent.sh (Keychain keys, no prompt). Code edits to sky/agent.py take effect in newly spawned job processes; WorkerOptions changes need a restart.
 - Worker A and worker B subagents (background) until 08:45 UTC.
 - Worker C (profiling + fast executor) until 09:30 UTC; Modal GPU budget ≤ $50, scale to zero when idle; it reports every GPU start/stop.
