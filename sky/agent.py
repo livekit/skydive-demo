@@ -149,11 +149,12 @@ ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(going|heading|o
 # "Can you confirm the email first?" each ran it when any yes-word counted (verify3: 12 of 16).
 # "now" only after a step ("Do it now."): "Right now" and "Okay now" are no go-ahead.
 _YES = (r"(yes|yeah|yep|yup|sure|sure thing|ok|okay|alright|all right|please|absolutely|definitely|certainly|"
-        r"of course|sounds good|correct|right|fine|confirmed|why not|i m sure|i am sure|that s (right|correct|fine)|"
+        r"of course|sounds good|correct|fine|confirmed|why not|i m sure|i am sure|that s (right|correct|fine)|"
         r"((go|go ahead|go on|go for it|do it|please do|proceed|confirm|"
         r"(submit|send|delete|buy|pay|book|order|post|place|confirm|click|run|do) "
         r"(it|that|this|them|the (form|message|email|order|payment|post|registration)))( now)?))")
-PLAIN_YES = re.compile(rf"((uh|um|er|hmm|great|perfect|cool|no problem) )*({_YES}|uh huh|mm hmm|mhm)( (and )?{_YES})*")
+# "Right" only before a yes: "Yeah right." is a no.
+PLAIN_YES = re.compile(rf"((uh|um|er|hmm|great|perfect|cool|no problem|right) )*({_YES}|uh huh|mm hmm|mhm)( (and )?{_YES})*")
 # "Yes, thanks.", "Yes, merge it.": a plain yes with thanks after it, or the held step's own words (verify5: 7 of 7 ran
 # nothing). "Yes, send the other one." and "Yes, go ahead and cancel it." are none.
 _THANKS = re.compile(r"( (thanks|thank you|thanks a lot|thank you very much|please|you can))+$")

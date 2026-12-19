@@ -96,6 +96,7 @@ def resent(comp) -> list[dict]:
     [(["Okay, thank you."], False)],
     [(["Uh-huh."], False)],
     [(["Great, go ahead."], False)],
+    [(["Right, go ahead."], False)],
 ])
 def test_a_plain_yes_runs_it_once(ctrl, quick, breaths):
     comp = wire(ctrl)
@@ -124,7 +125,7 @@ def test_words_after_the_yes_count(ctrl, quick, breaths):
     "Yes, after I check it.", "Sure. Hmm, actually, leave it.", "Yeah, no.", "Yes, but wait.", "No, not yet.",
     "Wait.", "Go back.", "Right now", "Okay now", "Yes, send the other one.",
     "Yes, go ahead and cancel it.", "Yes, I mean no.", "Yes, tomorrow.", "No, thanks.", "Thanks.", "Yes, the other one.",
-    "Okay, now wait.", "Of course not.", "Sure, after I check.",
+    "Okay, now wait.", "Of course not.", "Sure, after I check.", "Yeah right.", "Right.",
 ])
 def test_anything_but_a_plain_yes_runs_nothing(ctrl, quick, answer):
     comp = wire(ctrl)
