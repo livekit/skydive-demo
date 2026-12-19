@@ -486,11 +486,12 @@ BUTTON = {"role": "AXButton", "actions": ["AXPress"]}
     ([{"role": "AXButton", "title": "Sign Out"}], True),
     ([{"role": "AXButton", "title": "Unsubscribe"}], True),
     ([{"role": "AXButton", "title": "Replace"}], True),  # Finder: overwrite the file already there
-    ([{"role": "AXButton", "title": "Reply"}], False),
+    ([{"role": "AXButton", "title": "Reply"}], True),  # posts in the user's name
+    ([{"role": "AXButton", "title": "Details"}], False),
     ([{"role": "AXStaticText", "value": "Delete"}, {"role": "AXGroup"}], True),  # what is under the point counts
     ([{"role": "AXImage"}, {**BUTTON, "description": "Delete message"}], True),  # an icon in a delete button
     ([{"role": "AXStaticText", "value": "Report"}, {"role": "AXGroup", "title": "Post", "actions": ["AXPress"]}], True),
-    ([{"role": "AXStaticText", "value": "Report"}, {"role": "AXGroup", "title": "Posts"}], False),  # not clickable
+    ([{"role": "AXStaticText", "value": "Details"}, {"role": "AXGroup", "title": "Posts"}], False),  # not clickable
     ([{"role": "AXStaticText", "value": "Posting guide"}], False),
 ])
 def test_click_risk(nodes, risky):
