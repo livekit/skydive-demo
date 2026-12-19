@@ -41,3 +41,4 @@
 - 21:23 UTC lead: worker P done; saved its baseline report; made the stop-gap bar strict (Decision 28).
 - ~22:05 UTC lead: worker O done (STATE Results, Decision 29). Waiting on N; verifier 5 brief next.
 - ~22:05 UTC lead: worker N done (STATE Results, Decision 30); its README safety patch applied. Launching verifier 5.
+- 23:35 UTC lead: verifier 5 done (report saved to out/verify5/REPORT.md, c52601a). Fix round 6 launched: Q (agent.py, grammar.py), R (browser.py, backend.py, client.py, desktop.py), S (harness). Decision 31.

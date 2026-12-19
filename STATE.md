@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: verifier 5 (out/verify5/TASK.md) breaking the final code since 21:50 UTC, report by 01:45; desktop series waits for an unlocked Mac until 03:00. Then the final REPORT by ~03:00 UTC (deadline 04:25), GPU down, tracker.
+Now: fix round 6 (Q agent/voice, R gate/point clicks, S harness; out/fix6/COMMON.md) on verifier 5's 7 breaks until 01:00 UTC; then verifier 6 01:05–02:35 on the fixes plus the README harness; desktop series waits for an unlocked Mac until 03:00. Final REPORT by ~03:00 UTC (deadline 04:25), GPU down, tracker.
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -15,6 +15,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+31. Verifier 5 (78/78 harness bars, T7 14/14) broke 7 things; one more fix round (Q, R, S) to 01:00 UTC and a short verifier 6 to 02:35, because ~5 h remain and two breaks (stop right after a request, animated targets never clicked) would show in a live demo. Skipping it costs: the report lists them as open.
 30. Worker N's 9 choices accepted; notable: a yes is bound to the label plus the row's full text; a refused yes keeps its ok_id and is asked again; accept, agree and allow now ask too, so cookie and OAuth consent buttons need a yes (safer, slightly chattier).
 29. Worker O's 11 choices accepted; notable: the answer is decided after 1.5 s of quiet (a 0.9 s spoken pause measures ~1.2 s at the mic), costing ~0.75 s before a confirmed submit; a hold is taken at every speech onset while work runs and re-sent every 2 s; wait words keep it; Sky says at most "Okay." after a yes until the computer's result.
 28. Worker P's 8 choices accepted except its 2nd: a gap in the stop hold now fails the run even with no click in it (b516741), because whether a click lands in a 250-400 ms gap is luck.
