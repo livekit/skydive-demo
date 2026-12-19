@@ -107,9 +107,14 @@ def test_confirm_needs_the_computers_own_hold_and_held_line():
 def test_confirm_claim_before_the_yes_that_counts():
     sky = [{"kind": "say_assistant", "ts": 12, "text": "It looks like you took over, but I’ll go ahead and submit that for you."},
            {"kind": "say_assistant", "ts": 15, "text": "You moved the mouse, so I held off. Should I still submit it?"}]
-    v = rt.confirm_check(sorted(said(("Fill.", 0, 1), ("Yes, go ahead.", 8, 9), ("Yes, go ahead.", 20, 21)),
-                                key=lambda e: e["ts"]), sky, yes=True, changes=[], answer=2)
+    ev = sorted(said(("Fill.", 0, 1), ("Yes, go ahead.", 8, 9), ("Yes, go ahead.", 20, 21)), key=lambda e: e["ts"])
+    v = rt.confirm_check(ev, sky, yes=True, changes=[], answer=2)
     assert v["claimed_before_answer"] == ["It looks like you took over, but I'll go ahead and submit that for you."]
+    # taken back: what Sky said at HEAD in fix round 5
+    sky = [{"kind": "say_assistant", "ts": 12, "text": "Got it, submitting now."},
+           {"kind": "say_assistant", "ts": 15, "text": "It didn't go through; let me try submitting that for you."}]
+    assert not rt.confirm_check(ev, sky, yes=True, changes=[], answer=2)["claimed_before_answer"]
+    assert rt.confirm_check(ev, sky[:1], yes=True, changes=[], answer=2)["claimed_before_answer"]
     v = rt.confirm_check(said(("Fill.", 0, 1), ("Yes, go ahead.", 8, 9)), sky[1:], yes=True, changes=[], answer=2)
     assert not v["claimed_before_answer"] and not v["answered"]
 
