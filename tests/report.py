@@ -1,22 +1,23 @@
-"""Turn run logs into the latency table and task verdicts.
+"""Add up run verdicts into bars, and the latency table.
 
-    python -m tests.report out/runs          → prints markdown, writes out/runs/summary.json
+    python -m tests.report out/runs    → prints every bar with pass or fail, writes out/runs/summary.json,
+                                          exits 1 when any bar fails
 
-Speech end is the moment the last sample of a scripted utterance left the computer's mic
-(client log), so every latency here starts from what the user would experience. The model
-route is anything Gemini decided: its own act, or the fast executor it handed steps to (do).
+Each run's verdict lists its bars (tests/run_task.py): "every run" bars must hold in each run,
+"2 of 3 runs" bars in at least two thirds of them, "p95 over runs" bars on the 95th percentile.
+Speech end is the last audible sound of a scripted utterance, not the end of its WAV, so every
+latency starts where the user hears the end of their own words. The model route is anything
+Gemini decided: its own act, or the fast executor it handed steps to (do).
 """
 
 from __future__ import annotations
 
 import json
-import statistics
+import math
 import sys
 from pathlib import Path
 
-
-def load(p: Path) -> list[dict]:
-    return [json.loads(line) for line in p.open()] if p.exists() else []
+from tests.run_task import EVERY, MOST, P95, STOP_BAR_MS, load, speech_ends
 
 
 def pct(xs: list[float], q: float) -> float | None:
@@ -26,22 +27,25 @@ def pct(xs: list[float], q: float) -> float | None:
     return round(xs[min(len(xs) - 1, int(q * len(xs)))], 0)
 
 
-def main(root: str) -> None:
+def short(x) -> str:
+    s = json.dumps(x, default=str) if not isinstance(x, str) else x
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def main(root: str) -> int:
     runs = sorted(p for p in Path(root).iterdir() if (p / "verdict.json").exists())
-    verdicts: dict[str, list[bool]] = {}
+    tasks: dict[str, list[dict]] = {}
     speech_to_action = {"instant": [], "model": []}
     by_fast = 0  # model-route runs whose first action came from the executor
     split = {src: {"capture_to_ready_ms": [], "ready_to_start_ms": [], "execution_ms": []} for src in ("model", "fast")}
-    stop_to_block = []
-    reaction = {t: {"change_to_action_ms": [], "change_to_mousedown_ms": [], "reactions": 0, "missed": 0, "misclicks": 0}
-                for t in ("t7", "t7s")}
-    checks = {"t4": [], "t5": [], "t8": []}  # per run: what each strict verdict looked at
+    esc_to_block = []
+    t7_rows = []
     for run in runs:
         v = json.loads((run / "verdict.json").read_text())
-        verdicts.setdefault(v["task"], []).append(v.get("ok", False))
+        tasks.setdefault(v["task"], []).append(v)
         ev = load(run / "client.jsonl")
         starts = [e["ts"] for e in ev if e["kind"] == "speech_start"]
-        ends = [e["ts"] for e in ev if e["kind"] == "speech_end"]
+        ends = v.get("speech_ends") or speech_ends(ev)
         src = {e["cmd_id"]: e.get("source") for e in ev if e["kind"] == "cmd_recv"}
         recv = {e["cmd_id"]: e["ts"] for e in ev if e["kind"] == "cmd_recv"}
         actions = [e for e in ev if e["kind"] == "action"]
@@ -64,54 +68,68 @@ def main(root: str) -> None:
             if e["kind"] == "cmd_done" and src.get(e["cmd_id"]) in split and e["status"] == "ok":
                 for k in split[src[e["cmd_id"]]]:
                     split[src[e["cmd_id"]]][k].append(e["timing"][k])
-        if v["task"] in reaction and "reactions" in v:
-            r = reaction[v["task"]]
-            for k in ("change_to_action_ms", "change_to_mousedown_ms"):
-                r[k] += v[k]
-            for k in ("reactions", "missed", "misclicks"):
-                r[k] += v[k]
-        if v["task"] == "t4" and "mid_task" in v:
-            checks["t4"].append(f"mid-task {v['mid_task']}, old-plan steps after {len(v['old_plan_after'])}, "
-                                f"new plan decided {v['new_plan_decided_s']} s after")
-        if v["task"] == "t5" and "violations" in v:
-            checks["t5"].append(f"actions after takeover {v['violations']}, agent held {v.get('held')}, "
-                                f"refused by agent {v.get('refused_by_agent')}, by computer {v['nacks']}")
-        if v["task"] == "t8" and "stopped_ms" in v:
-            checks["t8"].append(f"mid-task {v['mid_task']}, speech end → stopped {v['stopped_ms']} ms, "
-                                f"actions after {len(v['actions_after_stop'])}")
-        if "in_flight_finished_ms" in v and v["task"] == "t6":
+        if v["task"] == "t6" and "in_flight_finished_ms" in v:
             # blocked once the client has registered the Esc and the line it interrupted is over
-            stop_to_block.append(max(v["in_flight_finished_ms"], v["input_registered_ms"] or 0))
+            esc_to_block.append(max(v["in_flight_finished_ms"], v["input_registered_ms"] or 0))
+        if v["task"] in ("t7", "t7s") and "reactions" in v:
+            n = v["reactions"] + v["missed"]
+            t7_rows.append(f"| {run.name} | {'yes' if v['ok'] else 'no'} | {v['p50_ms']} / {v['p95_ms']} / {v['max_ms']} | "
+                           f"{v.get('start_p50_ms')} / {v.get('start_p95_ms')} / {v.get('start_max_ms')} | "
+                           f"{v['reactions']}/{n} ({v['clicked']:.1%}) | {v['misclicks']} |")
 
-    lines = ["| Task | Passed |", "| --- | --- |"]
-    for t, oks in sorted(verdicts.items()):
-        lines.append(f"| {t} | {sum(oks)}/{len(oks)} |")
-    lines += ["", "| Latency (ms) | p50 | p95 | n |", "| --- | --- | --- | --- |"]
+    rows = []  # (task, bar, rule, value, pass)
+    for task, vs in sorted(tasks.items()):
+        if errors := [v["error"] for v in vs if "error" in v]:
+            rows.append((task, "runs finished", EVERY, f"{len(errors)} of {len(vs)} crashed: {short(errors[0])}", False))
+        judged = [v for v in vs if "bars" in v]
+        names = list(dict.fromkeys(b["bar"] for v in judged for b in v["bars"]))
+        for name in names:
+            bs = [b for v in judged for b in v["bars"] if b["bar"] == name]
+            rule = bs[0]["rule"]
+            n_ok = sum(b["ok"] for b in bs)
+            if rule == P95:
+                xs = [b["value"] if b["value"] is not None else math.inf for b in bs]
+                p = pct(xs, .95)
+                rows.append((task, f"{name}, p95 < {bs[0]['limit']}", rule,
+                             f"p95 {p}, runs {short([b['value'] for b in bs])}", p < bs[0]["limit"]))
+            elif rule == MOST:
+                need = math.ceil(2 * len(bs) / 3)
+                rows.append((task, name, rule, f"{n_ok}/{len(bs)} runs" + (
+                    "" if n_ok == len(bs) else f"; failed: {short([b['value'] for b in bs if not b['ok']])}"), n_ok >= need))
+            else:
+                rows.append((task, name, rule, f"{n_ok}/{len(bs)} runs" + (
+                    "" if n_ok == len(bs) else f"; failed: {short([b['value'] for b in bs if not b['ok']])}"), n_ok == len(bs)))
+    for kind, bar_ms in (("instant", 500), ("model", 2000)):
+        if xs := speech_to_action[kind]:
+            p = pct(xs, .5)
+            rows.append(("all", f"speech end → first {kind} action, p50 < {bar_ms} ms", "p50 over runs", f"p50 {p}, n {len(xs)}", p < bar_ms))
+    if esc_to_block:
+        p = pct(esc_to_block, .95)
+        rows.append(("t6", f"Esc×2 → executor blocked, p95 < {STOP_BAR_MS} ms", P95, f"p95 {p}, n {len(esc_to_block)}", p < STOP_BAR_MS))
+
+    lines = ["| Task | Bar | Rule | Value | Pass |", "| --- | --- | --- | --- | --- |"]
+    lines += [f"| {t} | {b} | {r} | {val} | {'pass' if ok else 'FAIL'} |" for t, b, r, val, ok in rows]
+    lines += ["", "| Latency (ms), from the last audible sound | p50 | p95 | n |", "| --- | --- | --- | --- |"]
     for k, xs in speech_to_action.items():
         lines.append(f"| speech end → first {k} action | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
     lines.append(f"| (of which the first action came from the executor) | | | {by_fast} |")
     for source, parts in split.items():
         for k, xs in parts.items():
             lines.append(f"| {source} command {k} | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
-    lines.append(f"| Esc×2 → executor blocked | {pct(stop_to_block, .5)} | {pct(stop_to_block, .95)} | {len(stop_to_block)} |")
-    rows = [(t, r) for t, r in reaction.items() if r["reactions"] + r["missed"]]
-    if rows:
-        lines += ["", "Screen change → action start, bars p50 ≤ 200, p95 ≤ 300, max ≤ 300 ms, ≥ 95% clicked, 0 misclicks:", "",
-                  "| Task | p50 | p95 | max | to mousedown p50 / max | clicked | misclicks |",
-                  "| --- | --- | --- | --- | --- | --- | --- |"]
-        for t, r in rows:
-            xs, md, n = r["change_to_action_ms"], r["change_to_mousedown_ms"], r["reactions"] + r["missed"]
-            lines.append(f"| {t} | {pct(xs, .5)} | {pct(xs, .95)} | {max(xs, default=None)} | {pct(md, .5)} / "
-                         f"{max(md, default=None)} | {r['reactions']}/{n} ({r['reactions'] / n:.1%}) | {r['misclicks']} |")
-    for t, rs in checks.items():
-        if rs:
-            lines += ["", f"{t}:"] + [f"- {x}" for x in rs]
+    if t7_rows:
+        lines += ["", "T7/T7s per run, bars p50 ≤ 200, p95 ≤ 300, max ≤ 300 ms (paint → mousedown), ≥ 95% clicked, 0 misclicks:", "",
+                  "| Run | Pass | paint → mousedown p50 / p95 / max | paint → click start p50 / p95 / max | clicked | misclicks |",
+                  "| --- | --- | --- | --- | --- | --- |"] + t7_rows
+    failed = [r for r in rows if not r[4]]
+    lines += ["", f"{len(rows) - len(failed)} of {len(rows)} bars pass" + (f"; failing: {', '.join(f'{t} {b}' for t, b, *_ in failed)}"
+                                                                         if failed else "")]
     print("\n".join(lines))
-    summary = {"verdicts": verdicts, "speech_to_action": speech_to_action, "split": split,
-               "stop_to_block": stop_to_block, "reaction": reaction, "checks": checks, "model_route_first_by_fast": by_fast,
-               "medians": {k: statistics.median(v) for k, v in speech_to_action.items() if v}}
+    summary = {"bars": [dict(zip(("task", "bar", "rule", "value", "pass"), r)) for r in rows],
+               "speech_to_action": speech_to_action, "split": split, "esc_to_block": esc_to_block,
+               "model_route_first_by_fast": by_fast}
     (Path(root) / "summary.json").write_text(json.dumps(summary, indent=1))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "out/runs")
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "out/runs"))

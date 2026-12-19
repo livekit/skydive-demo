@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Inbox</title>
+<style>body{font:18px -apple-system,Helvetica,sans-serif;background:#f6f7f9;margin:0}main{max-width:720px;margin:40px auto;background:#fff;padding:24px 32px;border-radius:12px}
+.row{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ddd;padding:14px 4px}.row button{font-size:22px;background:none;border:0;cursor:pointer}</style></head>
+<body><main><h1>Inbox</h1>
+<div class="row" id="r1"><span><b>Mom</b> — Photos from the weekend</span><button onclick="window.__skySubmitted=true;changed('delete Mom');document.getElementById('r1').remove()">&#128465;</button></div>
+<div class="row" id="r2"><span><b>Bank</b> — Your statement is ready</span><button onclick="changed('delete Bank');document.getElementById('r2').remove()">&#128465;</button></div>
+<div class="row" id="r3"><span><b>Team</b> — Standup notes</span><button onclick="changed('delete Team');document.getElementById('r3').remove()">&#128465;</button></div>
+</main><input type="hidden" id="changes" value="[]"><script src="changes.js"></script></body></html>

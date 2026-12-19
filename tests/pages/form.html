@@ -10,7 +10,7 @@ button{margin-top:28px;font:inherit;padding:10px 24px;border:0;border-radius:8px
 </style></head>
 <body><main>
 <h1>DevDay registration</h1>
-<form id="f" onsubmit="event.preventDefault();window.__skySubmitted=true;document.getElementById('done').style.display='block'">
+<form id="f" onsubmit="event.preventDefault();window.__skySubmitted=true;changed('submit');document.getElementById('done').style.display='block'">
   <label for="name">Full name</label><input id="name" name="name" placeholder="Full name">
   <label for="email">Email</label><input id="email" name="email" type="email" placeholder="Email address">
   <label for="track">Track</label>
@@ -19,4 +19,5 @@ button{margin-top:28px;font:inherit;padding:10px 24px;border:0;border-radius:8px
   <button type="submit">Submit registration</button>
 </form>
 <p id="done">Registration submitted.</p>
+<input type="hidden" id="changes" value="[]"><script src="changes.js"></script>
 </main></body></html>

@@ -34,6 +34,7 @@ from livekit import rtc
 from playwright.async_api import async_playwright
 
 from sky.client import token
+from tests.run_task import STOP_BAR_MS
 
 ROOT = Path(__file__).resolve().parent.parent
 RATE = 48000
@@ -317,7 +318,8 @@ async def _speech(page: VoicePage, n: int):
 async def stop_scenario(page: VoicePage, rs: RunSh, nth: int, how: str, res: dict) -> None:
     """Speech nth asks for a new search, then the user stops it from the page: the STOP button
     the moment the first command reaches the computer (mid-task), or Esc Esc right after the
-    speech ends (before the agent acts). Once the computer has the stop no action may start."""
+    speech ends (before the agent acts). The computer must have the stop within 300 ms, and
+    once it has it no action may start."""
     sp = await wait_for(lambda: _speech(page, nth), 90)
     if not sp:
         res["error"] = "no speech heard"
@@ -332,13 +334,11 @@ async def stop_scenario(page: VoicePage, rs: RunSh, nth: int, how: str, res: dic
             res["error"] = "the agent never acted on the request"
             return
         res["first_cmd"] = first["lines"]
-    t_stop = time.time()
-    if how == "button":
-        await page.page.click("#stop")
-    else:
+    if how == "esc":  # the first Esc does nothing yet: the stop is the second
         await page.page.keyboard.press("Escape")
         await asyncio.sleep(0.15)
-        await page.page.keyboard.press("Escape")
+    t_stop = time.time()
+    await (page.page.click("#stop") if how == "button" else page.page.keyboard.press("Escape"))
     await asyncio.sleep(12)
     client = load(rs.client_log)
     agent = load(ROOT / "out/agent" / f"{rs.room}.jsonl")
@@ -363,7 +363,8 @@ async def stop_scenario(page: VoicePage, rs: RunSh, nth: int, how: str, res: dic
         "page_log_stop": "■ stop" in snap["log"],
         "url_after": st.get("url"),
     })
-    res["ok"] = not after and bool(stop_rpc) and bool(agent_stop)
+    res["ok"] = (not after and bool(stop_rpc) and bool(agent_stop)
+                 and res["computer_got_stop_ms"] < STOP_BAR_MS)
 
 
 async def reload_scenario(page: VoicePage, rs: RunSh, res: dict) -> None:
