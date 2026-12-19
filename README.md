@@ -18,7 +18,7 @@ cd ~/Desktop/livekit/skydive-demo
 
 Open http://localhost:8765, press "Start talking", allow the mic, and say for example "open Wikipedia and search for WebRTC". The page shows what the agent sees. Move the mouse in the Chromium window or press Esc twice to take over.
 
-`./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing. Run it from Terminal so the grant survives Claude Code updates.
+`./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing, and run.sh stops when one is. Run it from Terminal so the grant survives Claude Code updates. To keep Sky inside one app, start it as `SKY_DESKTOP_ONLY=<pid> ./run.sh desktop` (for Chrome: `SKY_DESKTOP_ONLY=$(pgrep -xn "Google Chrome") ./run.sh desktop`): a click, key or scroll that would land on another app, the Dock, the menu bar or a system dialog is refused. Nothing is typed or clicked while the screen is locked. `open URL` types the address into the browser on screen (Cmd-L) rather than opening the default browser.
 
 Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
 
