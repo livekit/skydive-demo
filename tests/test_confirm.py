@@ -1,38 +1,105 @@
-"""The model's confirmed flag reaches the computer only after the user said yes to its question."""
+"""A step the computer holds back (needs_ok) runs only on the user's spoken yes to Gemini's
+question, resent with the computer's ok_id; anything else the user says drops it."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from tests.test_nudges import ctrl  # noqa: F401 - the fixture
 
+SUBMIT = ['click "Submit registration"']
+ASK = 'click "Submit registration" (a submit button)'
 
-@pytest.mark.parametrize("asked_ago, said, passes", [
-    (2, ["Yes, submit it."], True),
-    (2, ["Okay.", "Go ahead."], True),
-    (2, ["No, don't submit it."], False),
-    (None, ["Yes."], False),  # nothing was asked
-    (2, [], False),  # asked, no answer yet
-    (-1, ["Yes."], False),  # the yes answered an earlier question
+
+class Computer:
+    """computer.act answers needs_ok to the first submit, ok to anything sent with an ok_id."""
+
+    def __init__(self) -> None:
+        self.payloads: list[dict] = []
+
+    async def perform_rpc(self, destination_identity, method, payload, response_timeout):
+        req = json.loads(payload)
+        self.payloads.append(req)
+        if req["lines"] == SUBMIT and "ok_id" not in req:
+            return json.dumps({"status": "needs_ok", "ok_id": "ab12cd34", "ask": ASK,
+                               "results": [f"needs the user's OK: {ASK}"], "timing": {}})
+        return json.dumps({"status": "ok", "results": ["clicked"], "timing": {}})
+
+
+def wire(c) -> Computer:
+    comp = Computer()
+    c.ctx = SimpleNamespace(room=SimpleNamespace(local_participant=comp))
+    c.pump = SimpleNamespace(last_act=0.0, decision_ts=lambda now: now - 0.5)
+    return comp
+
+
+async def asked_then_heard(c, said: list[str], answer_after_question: bool = True) -> str:
+    out = await c.act(SUBMIT)
+    if answer_after_question:
+        c.on_state("speaking")  # Gemini asks
+    await asyncio.sleep(0.01)
+    for text in said:
+        c.speech_onset = time.time()
+        await asyncio.sleep(0.01)
+        await c.on_transcript(text, final=True)
+    if not answer_after_question:
+        c.on_state("speaking")
+    await asyncio.sleep(0.05)
+    return out
+
+
+@pytest.mark.parametrize("said, runs", [
+    (["Yes, submit it."], True),
+    (["Okay."], True),
+    (["Sure, go ahead."], True),
+    (["No, don't submit it."], False),
+    (["Yes, but change the email first."], False),
+    (["Wait."], False),
+    (["Go back."], False),  # other speech drops it, and a later yes finds nothing to confirm
+    (["Hmm, what?", "Yes."], False),
+    ([], False),
 ])
-def test_confirmed_needs_a_spoken_yes(ctrl, asked_ago, said, passes):
-    sent = []
+def test_runs_only_on_a_yes_to_the_question(ctrl, said, runs):
+    comp = wire(ctrl)
+    out = asyncio.run(asked_then_heard(ctrl, said))
+    assert 'Ask them exactly: "Should I click "Submit registration" (a submit button)?"' in out
+    resent = [p for p in comp.payloads if "ok_id" in p]
+    assert bool(resent) == runs
+    if runs:
+        assert resent == [{**resent[0], "lines": SUBMIT, "ok_id": "ab12cd34"}] and resent[0]["source"] == "model"
+        assert ctrl.session.replies[-1].startswith("The user said yes")
+        assert ctrl.pending is None
 
-    async def send(lines, source, confirmed=False):
-        sent.append(confirmed)
-        return {"status": "ok", "results": ["clicked"], "timing": {}}
+
+def test_a_yes_before_the_question_does_not_count(ctrl):
+    comp = wire(ctrl)
+    asyncio.run(asked_then_heard(ctrl, ["Yes."], answer_after_question=False))
+    assert not [p for p in comp.payloads if "ok_id" in p] and ctrl.pending is None
+
+
+def test_speech_from_before_the_refusal_is_not_the_answer(ctrl):
+    comp = wire(ctrl)
 
     async def main():
-        ctrl.send = send
-        if asked_ago is not None and asked_ago > 0:
-            ctrl.asked_at = time.time() - asked_ago
-        for text in said:
-            await ctrl.on_transcript(text, final=True)
-        if asked_ago == -1:
-            ctrl.asked_at = time.time()
-        await ctrl.act(['click "Submit registration"'], confirmed=True)
+        ctrl.speech_onset = time.time()  # the user was still talking when the step was refused
+        await asyncio.sleep(0.01)
+        await ctrl.act(SUBMIT)
+        ctrl.on_state("speaking")
+        await ctrl.on_transcript("and then submit it", final=True)
     asyncio.run(main())
-    assert sent == [passes]
+    assert ctrl.pending and ctrl.pending["ok_id"] == "ab12cd34" and len(comp.payloads) == 1
+
+
+def test_gemini_repeating_the_step_waits_for_the_yes(ctrl):
+    comp = wire(ctrl)
+
+    async def main():
+        await ctrl.act(SUBMIT)
+        return await ctrl.act(SUBMIT)
+    out = asyncio.run(main())
+    assert len(comp.payloads) == 1 and "Should I" in out

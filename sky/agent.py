@@ -61,7 +61,7 @@ To pick from a dropdown, click the option's text directly, e.g. click "Training"
 Rules:
 - The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act or do for them; just continue.
 - If the user corrects you mid-task, drop the old plan immediately and follow the new instruction.
-- Before submitting a form, sending a message, buying or deleting anything, stop and ask the user to confirm, as a question. Only after they say yes, call act for that step with confirmed=true. The computer refuses such a step without it.
+- The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. If they say yes, the step runs by itself and you will be told; never call act or do for it again.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
 
@@ -71,6 +71,8 @@ DO_INSTRUCTIONS = """
 For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and name the target the way the user did (for example "the blue button"), not by the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
+TAKEN_OVER = ("The user took over the mouse and keyboard, so everything on the screen was stopped. Do not call act "
+              "or do until the user asks you for something again.")
 
 
 class ScreenPump(vio.VideoInput):
@@ -118,7 +120,7 @@ class ScreenPump(vio.VideoInput):
 # a request with no act yet counts.
 ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|go ahead|do it|confirm(ed)?|please do)\b", re.I)
-NO = re.compile(r"\b(no|not|don't|never|wait|stop|cancel)\b", re.I)
+NO = re.compile(r"\b(no|nope|not|don'?t|never|wait|stop|cancel|but)\b", re.I)
 NUDGE = ("If the user's request is not finished, call act or do for the next step now (unless it needs "
          "their confirmation). If it is finished, say so in a few words.")
 
@@ -138,12 +140,17 @@ class Controller:
         self.acting, self.result = False, (0.0, "")  # (time, status) of the last model act
         self.said = (0.0, "")  # (start, text) of the model's last utterance
         self.nudged_at = 0.0
-        self.asked_at = 0.0  # when the model last asked the user a question
-        self.heard = (0.0, "")  # (time, text) of the user's final transcripts since that question
         self.fast: FastExecutor | None = None
         self.doing: asyncio.Task | None = None  # the executor's run for the latest do
+        self.held_at = 0.0  # when the user took over the mouse/keyboard; 0 once they spoke again
+        # A step the computer held back for the user's OK: {ok_id, lines, ask, source, frame_ts, at, asked}
+        self.pending: dict | None = None
+        self.ok_done = (0.0, [], "")  # (time, lines, result) of the last step run on the user's yes
 
-    async def send(self, lines: list[str], source: str, confirmed: bool = False, frame_ts: float | None = None) -> dict:
+    async def send(self, lines: list[str], source: str, frame_ts: float | None = None, ok_id: str | None = None) -> dict:
+        if self.held_at and source != "instant":  # a decision made before the takeover reached us
+            self.log("cmd_held", lines=lines, source=source)
+            return {"status": "nack", "results": ["not run: " + TAKEN_OVER], "timing": {}}
         ready = time.time()
         cid = uuid.uuid4().hex[:8]
         self.pump.last_act = ready
@@ -151,28 +158,47 @@ class Controller:
         # fast executor knows exactly which frame it decided on.
         if frame_ts is None:
             frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
-        self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts)
-        payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source,
-                   "confirmed": confirmed}
+        self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts, ok_id=ok_id)
+        payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source}
+        if ok_id is not None:
+            payload |= {"ok_id": ok_id, "confirmed": True}  # "confirmed" until every computer knows ok_id
         resp = await self.ctx.room.local_participant.perform_rpc(
             destination_identity=COMPUTER, method=RPC_ACT, payload=json.dumps(payload), response_timeout=60
         )
         out = json.loads(resp)
         self.log("cmd_result", cmd_id=cid, status=out["status"], results=out["results"], timing=out["timing"])
+        if out["status"] == "needs_ok":
+            self.pending = {"ok_id": out.get("ok_id", ""), "lines": lines, "ask": out.get("ask") or out["results"][-1],
+                            "source": source, "frame_ts": frame_ts, "at": time.time(), "asked": 0.0}
+            self.log("ok_pending", ok_id=self.pending["ok_id"], ask=self.pending["ask"])
         return out
 
-    def user_said_yes(self) -> bool:
-        at, text = self.heard
-        return at > self.asked_at > 0 and bool(YES.search(text)) and not NO.search(text)
+    def ask_user(self) -> str:
+        return (f"Not run yet: it needs the user's OK. Ask them exactly: \"Should I {self.pending['ask']}?\" and wait. "
+                "If they say yes, it runs by itself and you will be told; do not call act or do for it.")
 
-    async def act(self, lines: list[str], confirmed: bool = False) -> str:
+    def take_over(self) -> None:
+        """The user moved the mouse or typed: everything the agent started on the screen stops, and
+        no model or executor command runs until the user speaks again."""
+        self.input_at = time.time()
+        if self.held_at:
+            return
+        self.held_at = self.input_at
+        was_doing = bool(self.fast and self.fast.busy)
+        self.log("held", was_doing=was_doing, acting=self.acting)
+        self.doing = None  # its result must not tell Gemini to go on
+        if self.fast:
+            self.fast.stop()
+        # A model act in flight returns TAKEN_OVER itself; Gemini thinking between steps hears it on its next call.
+        if was_doing and self.session:
+            self.session.generate_reply(instructions=TAKEN_OVER + " Tell the user in a few words that you will wait.")
+
+    async def act(self, lines: list[str]) -> str:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
-        # The flag is the model's word; only the user's own yes counts.
-        if confirmed and not self.user_said_yes():
-            self.log("confirm_dropped", heard=self.heard[1])
-            confirmed = False
+        if self.held_at:
+            return TAKEN_OVER
         try:
             keys = {_key(line) for line in lines}
         except ValueError as e:
@@ -180,16 +206,24 @@ class Controller:
         done, at = self.instant
         if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
+        if self.pending and lines == self.pending["lines"]:
+            return self.ask_user()
+        if lines == self.ok_done[1] and time.time() - self.ok_done[0] < 10:
+            return f"Already done on the user's yes: {self.ok_done[2]}"
         if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
             self.log("do_replaced_by_act")
             self.fast.stop()
         self.acting = True
         try:
-            out = await self.send(lines, "model", confirmed=confirmed)
+            out = await self.send(lines, "model")
         finally:
             self.acting = False
         self.result = (time.time(), out["status"])
         result = f"{out['status']}: " + "; ".join(out["results"])
+        if self.held_at:
+            return result + ". Then " + TAKEN_OVER
+        if out["status"] == "needs_ok":
+            return self.ask_user()
         # The model sometimes took a step's result as the end of the request (opened the site,
         # never searched).
         return result + (". Check the new screen and do the next step until the request is done."
@@ -199,8 +233,8 @@ class Controller:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
-        if not self.fast:
-            return "The fast executor is not running; use act."
+        if self.held_at:
+            return TAKEN_OVER
         self.log("do", goal=goal, until_stopped=until_stopped)
         # In the background, not blocking the tool call: blocked, Gemini stayed silent until the
         # executor was done (first words 6.3 s after the user, p50 of 6 runs, and none during T7)
@@ -212,17 +246,34 @@ class Controller:
         result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
-        if result.startswith("failed"):
-            result += "; do it with act instead"
-        if self.doing is not asyncio.current_task() or self.paused:
-            return  # replaced by a newer goal, or the user said stop: nobody waits for this result
-        self.session.generate_reply(instructions=f"The executor's result for \"{goal}\": {result}. Go on with the "
-                                    "user's request, or tell them in a few words that it is done.")
+        if self.doing is not asyncio.current_task() or self.paused or self.held_at:
+            return  # replaced by a newer goal, or the user said stop or took over: nobody waits for this result
+        if result.startswith("needs") and self.pending:
+            news = f"The executor did part of \"{goal}\" ({result.split('; done so far: ')[-1]}). " + self.ask_user()
+        else:
+            news = (f"The executor's result for \"{goal}\": {result}"
+                    + ("; do it with act instead" if result.startswith("failed") else "")
+                    + ". Go on with the user's request, or tell them in a few words that it is done.")
+        self.session.generate_reply(instructions=news)
+
+    async def _run_on_yes(self, p: dict) -> None:
+        self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"])
+        out = await self.send(p["lines"], p["source"], frame_ts=p["frame_ts"], ok_id=p["ok_id"])
+        result = f"{out['status']}: " + "; ".join(out["results"])
+        if out["status"] == "needs_ok":
+            news = "The step was refused again. " + self.ask_user()
+        else:
+            self.ok_done = (time.time(), p["lines"], result)
+            news = (f"The user said yes, so this ran: {p['ask']} → {result}. Tell them in a few words, then go on "
+                    "with their request if anything is left.")
+        self.session.generate_reply(instructions=news)
 
     def on_state(self, state: str) -> None:
         self.state, self.state_at = state, time.time()
         if state == "speaking":
             self.speaking_at = self.state_at
+            if self.pending and not self.pending["asked"]:
+                self.pending["asked"] = self.state_at  # the first thing Gemini says after the refusal: its question
         elif state == "listening":
             asyncio.create_task(self._nudge_if_announced(self.state_at))
         elif state == "thinking":
@@ -278,13 +329,18 @@ class Controller:
 
     async def _handed_back(self, st: dict) -> None:
         self.log("delegate_done", **{k: st[k] for k in ("id", "state", "seconds", "summary", "files", "dir")})
-        news = (f"Claude Code finished the task \"{st['task']}\" and reports: {st['summary']}" if st["state"] == "done"
+        # Its summary once put the script "on your desktop"; it is only ever in its own folder.
+        where = os.path.relpath(st["dir"], os.path.dirname(os.path.dirname(__file__)))
+        news = (f"Claude Code finished the task \"{st['task']}\" and reports: {st['summary']} The files "
+                f"({', '.join(st['files']) or 'none'}) are in the folder {where} of the Sky demo, not on the desktop: "
+                "say they are in Sky's delegate folder." if st["state"] == "done"
                 else f"Claude Code could not finish the task \"{st['task']}\": {st['summary']}")
         self.nudged_at = time.time()  # the report is no request: "let me know if..." must not draw a nudge
         self.session.generate_reply(instructions=news + " Tell the user now, in one or two short sentences of your own.")
 
     async def stop(self, why: str) -> None:
         self.paused, self.stopped_at = True, time.time()
+        self.pending = None
         self.log("stop", why=why)
         if self.fast:
             self.fast.stop()
@@ -311,6 +367,15 @@ class Controller:
             return  # a late transcript of words said before the stop must not undo it
         if final and grammar.normalize(text):
             self.paused = False
+        if self.held_at and self.speech_onset > self.held_at and grammar.normalize(text):
+            self.log("hold_released", text=text)
+            self.held_at = 0.0
+        if final and self.pending and self.speech_onset > self.pending["at"]:
+            p, self.pending = self.pending, None
+            if self.speech_onset > p["asked"] > 0 and YES.search(text) and not NO.search(text):
+                asyncio.create_task(self._run_on_yes(p))
+            else:
+                self.log("ok_dropped", ok_id=p["ok_id"], heard=text)
         # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
         # final. If the final turns out longer, the extra scroll is harmless, and the model's
         # own action is not swallowed because instant_confirmed stays False.
@@ -320,8 +385,6 @@ class Controller:
             self.log("instant", text=text, action=action, final=final)
             asyncio.create_task(self._send_logged(action))
         if final:
-            at, said = self.heard
-            self.heard = (time.time(), (said + " " if at > self.asked_at else "") + text)
             self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
 
     async def _send_logged(self, lines: list[str]) -> None:
@@ -338,30 +401,31 @@ def _key(line: str) -> str:
 
 class Sky(Agent):
     def __init__(self, ctrl: Controller) -> None:
-        super().__init__(instructions=INSTRUCTIONS + (DO_INSTRUCTIONS if ctrl.fast else ""))
+        # Offered without an executor, `do` could be picked over act and only answer "not running".
+        @function_tool
+        async def do(goal: str, until_stopped: bool = False) -> str:
+            """Hand on-screen steps to the fast executor, which looks at every new frame and clicks or
+            types one step at a time until they are done. Spell the steps out, e.g. 'Click the
+            "Search Wikipedia" box, type "WebRTC" and press enter'.
+
+            Args:
+                goal: one or two sentences naming the site, fields, buttons and text to use
+                until_stopped: true for something to keep doing until the user says stop, e.g. 'Click the blue button every time it appears'
+            """
+            return await ctrl.do(goal, until_stopped)
+
+        super().__init__(instructions=INSTRUCTIONS + (DO_INSTRUCTIONS if ctrl.fast else ""),
+                         tools=[do] if ctrl.fast else [])
         self.ctrl = ctrl
 
     @function_tool
-    async def act(self, lines: list[str], confirmed: bool = False) -> str:
+    async def act(self, lines: list[str]) -> str:
         """Run command lines on the user's computer, in order, and return what happened.
 
         Args:
             lines: one command per item, e.g. ['click "Search"', 'type "WebRTC"', 'press enter']
-            confirmed: true only right after the user said yes to this submit, send, buy or delete step
         """
-        return await self.ctrl.act(lines, confirmed)
-
-    @function_tool
-    async def do(self, goal: str, until_stopped: bool = False) -> str:
-        """Hand on-screen steps to the fast executor, which looks at every new frame and clicks or
-        types one step at a time until they are done. Spell the steps out, e.g. 'Click the
-        "Search Wikipedia" box, type "WebRTC" and press enter'.
-
-        Args:
-            goal: one or two sentences naming the site, fields, buttons and text to use
-            until_stopped: true for something to keep doing until the user says stop, e.g. 'Click the blue button every time it appears'
-        """
-        return await self.ctrl.do(goal, until_stopped)
+        return await self.ctrl.act(lines)
 
     @function_tool
     async def delegate(self, task: str) -> str:
@@ -467,9 +531,7 @@ async def entrypoint(ctx: JobContext) -> None:
         if ev["type"] == "stop":
             asyncio.create_task(ctrl.stop("esc twice"))
         elif ev["type"] == "user_input":
-            ctrl.input_at = time.time()
-            if ctrl.fast:
-                ctrl.fast.stop()  # the computer would refuse its next command anyway; this saves a model call
+            ctrl.take_over()
 
     ctx.room.on("data_received", on_data)
 
@@ -517,8 +579,6 @@ async def entrypoint(ctx: JobContext) -> None:
             log("say_" + item.role, text=getattr(item, "text_content", ""))
             if item.role == "assistant":
                 ctrl.said = (ctrl.speaking_at, item.text_content or "")
-                if "?" in ctrl.said[1]:
-                    ctrl.asked_at = ctrl.speaking_at
             else:
                 ctrl.on_user_turn()
 

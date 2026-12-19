@@ -27,7 +27,7 @@ OUT = Path(__file__).resolve().parent.parent / "out" / "delegate"
 TIMEOUT_S = 300
 MODEL = "sonnet"
 
-SYSTEM = """You work for Sky, a voice assistant, on a task the user asked for out loud. Work only in the current folder and create the files the task needs here. You cannot run commands, so do not try to test anything. When done, reply with one or two short plain sentences that Sky will read aloud: what you made, its file name, and how to use it. No markdown, no code, no paths."""
+SYSTEM = """You work for Sky, a voice assistant, on a task the user asked for out loud. Work only in the current folder and create the files the task needs here. You cannot run commands, so do not try to test anything. When done, reply with one or two short plain sentences that Sky will read aloud: what you made, its file name, and how to use it. Do not say where it is saved (Sky tells the user). No markdown, no code, no paths."""
 
 _jobs: dict[str, dict] = {}
 _tasks: set[asyncio.Task] = set()
