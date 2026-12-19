@@ -31,26 +31,32 @@ KEYS = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "option": "Alt", "shift": "Shift",
 }
 
-# Reports every mouse and key event to Python, which tells the agent's own (announced in
-# _expect) from the user's. Runs in every frame; points are given in top-page coordinates, or
-# none when a frame from another site is in the way. Moves with zero movement are Chrome's
-# synthetic hover updates after a scroll, not a person.
+# Reports every real (trusted) mouse and key event to Python, which tells the agent's own
+# (announced in _expect) from the user's. Runs in every frame; points are given in top-page
+# coordinates, or none when a frame from another site is in the way. Moves with zero movement
+# are Chrome's synthetic hover updates after a scroll, not a person.
 SPY_JS = """
 (() => {
   if (window.__skySpy) return; window.__skySpy = true;
+  const send = window.__skyUserInput || (ev => window.__skyUserInput(ev));  // kept: a page may overwrite it
   const toTop = (x, y) => { let w = window;
     try { while (w !== w.top) { const fe = w.frameElement; if (!fe) return null;
       const r = fe.getBoundingClientRect(), s = fe.ownerDocument.defaultView.getComputedStyle(fe);
       x += r.left + fe.clientLeft + parseFloat(s.paddingLeft); y += r.top + fe.clientTop + parseFloat(s.paddingTop); w = w.parent; }
     } catch (_) { return null; }
     return [x, y]; };
-  const report = e => { const p = e.clientX === undefined ? null : toTop(e.clientX, e.clientY);
-    window.__skyUserInput && window.__skyUserInput({type: e.type, key: e.key || '', code: e.code || '',
-      x: p && p[0], y: p && p[1], top: window === window.top, ts: Date.now() / 1000}); };
+  const report = e => { if (!e.isTrusted) return; const p = e.clientX === undefined ? null : toTop(e.clientX, e.clientY);
+    send({type: e.type, key: e.key || '', code: e.code || '', x: p && p[0], y: p && p[1], top: window === window.top}); };
   let lastMove = 0;
-  addEventListener('mousemove', e => { if (!e.movementX && !e.movementY) return;
-    const t = performance.now(); if (t - lastMove < 50) return; lastMove = t; report(e); }, {capture: true, passive: true});
-  for (const t of ['mousedown', 'wheel', 'keydown']) addEventListener(t, report, {capture: true, passive: true});
+  const move = e => { if (!e.movementX && !e.movementY) return;
+    const t = performance.now(); if (t - lastMove < 50) return; lastMove = t; report(e); };
+  const listen = () => { addEventListener('mousemove', move, {capture: true, passive: true});
+    for (const t of ['mousedown', 'wheel', 'keydown']) addEventListener(t, report, {capture: true, passive: true}); };
+  listen();
+  // document.open() (and a write after load) drops this window's listeners; TinyMCE and CKEditor
+  // build their editor frames that way. Adding the same listener twice is a no-op.
+  for (const m of ['open', 'write', 'writeln']) { const f = Document.prototype[m];
+    Document.prototype[m] = function (...a) { const r = f.apply(this, a); if (this === document) listen(); return r; }; }
 })();
 """
 
@@ -62,7 +68,7 @@ const EMBED = 'inside an embedded page from another site, which this computer ca
 const WIDGET = /^(button|link|menuitem|menuitemcheckbox|menuitemradio|tab|option|switch|checkbox|radio|treeitem)$/;
 const FIELD_ROLE = /^(textbox|searchbox|combobox|checkbox|radio|switch|option|listbox|spinbutton|slider)$/;
 const TEXT = /^(text|email|password|search|tel|url|number|date|datetime-local|month|week|time)$/;
-const squash = s => (s || '').replace(/\\s+/g, ' ').trim();
+const squash = s => (s || '').replace(/[\\u00ad\\u200b-\\u200d\\u2060\\ufeff]/g, '').replace(/\\s+/g, ' ').trim();
 const role = e => (e.getAttribute('role') || '').toLowerCase();
 const up = e => e.parentElement || (e.parentNode && e.parentNode.host) || null;
 const pointer = e => e.ownerDocument.defaultView.getComputedStyle(e).cursor === 'pointer';
@@ -80,8 +86,11 @@ const names = e => {
   for (const id of (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean))
     out.push(root.getElementById && root.getElementById(id) && root.getElementById(id).textContent);
   if (e.tagName === 'INPUT' && /^(submit|button|reset|image)$/.test(e.type)) out.push(e.value);
+  if (e.labels) for (const l of e.labels) out.push(l.innerText);
   if (/^(A|BUTTON|SUMMARY|OPTION)$/.test(e.tagName) || WIDGET.test(role(e)) || e.hasAttribute('onclick') || pointerOrigin(e)) {
     out.push(e.tagName === 'OPTION' ? e.text : e.innerText);
+    for (const p of ['::before', '::after']) { const c = e.ownerDocument.defaultView.getComputedStyle(e, p).content;
+      if (/^".*"$/.test(c)) out.push(c.slice(1, -1)); }
     for (const d of e.querySelectorAll('img[alt],[aria-label],[title],svg title'))
       out.push(d.tagName.toLowerCase() === 'title' ? d.textContent : d.getAttribute('alt') || d.getAttribute('aria-label') || d.getAttribute('title'));
   }
@@ -114,9 +123,19 @@ const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on 
   const hit = n.find(t => RISKY.test(t));
   return hit ? `click "${hit.slice(0, 80)}"` : null;
 };
-const clickRisk = node => {
-  const el = node.nodeType === 1 ? node : node.parentElement || (node.parentNode && node.parentNode.host);
-  if (!el) return null;
+// A click handler added by script leaves no mark on the element, so the plain element under the
+// point (and up to three ancestors below the first clickable one) counts by its short own text.
+const plainRisk = (e, hit) => {
+  const svg = e.namespaceURI === 'http://www.w3.org/2000/svg';
+  const own = hit ? (svg ? e.textContent : e.innerText)
+    : [...e.childNodes].filter(n => n.nodeType === 3 || (svg && n.nodeName === 'title')).map(n => n.textContent).join(' ');
+  const t = [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'), squash(own).length <= 40 && own]
+    .map(squash).find(t => t && RISKY.test(t));
+  return t ? `click "${t.slice(0, 80)}"` : null;
+};
+const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::before box (CSSPseudoElement)
+  const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
+  if (!el) return 'click on something this computer cannot identify';
   const chain = [];
   for (let e = el; e;) {
     chain.push(e);
@@ -128,7 +147,12 @@ const clickRisk = node => {
     e = fe;
   }
   if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
-  for (const e of chain) if (clickable(e)) { const r = elRisk(e); if (r) return r; }
+  let plain = true, r = null;
+  for (const [i, e] of chain.entries()) {
+    if (clickable(e)) { plain = false; r = elRisk(e); }
+    else if (plain && i < 4 && !/^(BODY|HTML)$/.test(e.tagName)) r = plainRisk(e, i === 0);
+    if (r) return r;
+  }
   return null;
 };
 // The focused element, looking into open shadow roots and frames of this site.
@@ -139,26 +163,29 @@ const focused = () => { let a = document.activeElement;
       if (!d) return {embedded: true}; a = d.activeElement; continue; }
     return {el: a && a !== a.ownerDocument.body ? a : null};
   } };
-// Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons.
-const keyRisk = (what, enter) => {
+// Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons (a
+// custom element may hide one in a closed shadow root); Delete outside a text field deletes the selection.
+const keyRisk = (what, kind) => {
   const f = focused(), e = f.el;
   if (f.embedded) return `${what} ${EMBED}`;
-  if (enter) return e && isSearchInput(e) ? null
+  if (kind === 'enter') return e && isSearchInput(e) ? null
     : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
-  return e && clickable(e) && !textEntry(e) ? `${what} on "${fieldName(e)}", which presses it` : null;
+  if (textEntry(e)) return null;
+  if (kind === 'space') return e && (clickable(e) || e.tagName.includes('-')) ? `${what} on "${fieldName(e)}", which presses it` : null;
+  return `${what} ${e ? `on "${fieldName(e)}"` : 'on the page'}, which may delete what is selected`;
 };
 """
 
 CLICK_RISK_FN = "function() {" + GATE_JS + " return clickRisk(this); }"
-KEY_RISK_JS = "([what, enter]) => {" + GATE_JS + " return keyRisk(what, enter); }"
+KEY_RISK_JS = "([what, kind]) => {" + GATE_JS + " return keyRisk(what, kind); }"
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
 # it counts), selects its text so typing replaces it, and what a line break in the text would do.
-TYPE_JS = "(newline) => {" + GATE_JS + """
+TYPE_JS = "(breaks) => {" + GATE_JS + """
   const f = focused(), e = f.el;
   const ok = !!f.embedded || textEntry(e);
   if (ok && e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select();
-  return {ok, risk: ok && newline ? keyRisk('type a line break', true) : null};
+  return {ok, risk: ok && breaks ? keyRisk(breaks > 1 ? `type ${breaks} line breaks` : 'type a line break', 'enter') : null};
 }"""
 
 # Finds the visible element that best matches a spoken label, scrolls it into view and
@@ -351,6 +378,7 @@ class BrowserBackend:
         await self._on_frame(Frame(frame, self._last_emit))
 
     async def _dom_input(self, _source, ev: dict) -> None:
+        ev["ts"] = time.time()  # not the page's clock, which a page can change
         if self._ours(ev):
             return
         self.last_input_what = f"{ev['type']} {ev['key']} {ev['x']},{ev['y']}"
@@ -397,11 +425,14 @@ class BrowserBackend:
     async def _click(self, x: int, y: int, count: int, allow: str | None) -> None:
         with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
             await self.page.evaluate(CURSOR_JS, [x, y])
-        # Judged after the move: a menu that opens on hover is what the click would hit.
+        # Judged after the move, as a menu that opens on hover is what the click would hit, and again
+        # before a double click's second press, which hits whatever the first one put there. The
+        # user's yes covers one press.
         await self._move(x, y)
-        if (risk := await self._risk_at(x, y)) and risk != allow:
-            raise NeedsOK(risk)
         for n in range(1, count + 1):
+            if (risk := await self._risk_at(x, y)) and risk != allow:
+                raise NeedsOK(risk)
+            allow = None if risk else allow
             self._expect("mousedown", (x, y))
             await self.page.mouse.down(click_count=n)
             await self.page.mouse.up(click_count=n)
@@ -455,7 +486,7 @@ class BrowserBackend:
         if cmd.verb == "type":
             # Replace, not append: a query left in a search box after a stop became
             # "Raspberry PiOpus audio format".
-            r = await p.evaluate(TYPE_JS, bool(re.search(r"[\r\n]", cmd.text)))
+            r = await p.evaluate(TYPE_JS, len(re.findall(r"\r\n|\r|\n", cmd.text)))
             if not r["ok"]:
                 raise ValueError("nothing editable has focus; click the field first")
             if r["risk"] and r["risk"] != allow:
@@ -470,9 +501,9 @@ class BrowserBackend:
         if cmd.verb == "press":
             keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
             chord = "+".join(keys)
-            enter = any(k.lower() in ("enter", "numpadenter", "\n", "\r") for k in keys)
-            if (enter or keys[-1] in ("Space", " ")) and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", enter])) \
-                    and risk != allow:
+            kind = next((kind for kind, names in (("enter", ("enter", "numpadenter", "\n", "\r")), ("space", ("space", " ")),
+                                                  ("delete", ("delete", "backspace"))) if any(k.lower() in names for k in keys)), None)
+            if kind and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", kind])) and risk != allow:
                 raise NeedsOK(risk)
             for k in keys:
                 self._expect("keydown", keys=("Enter",) if k in ("\n", "\r") else (k,))

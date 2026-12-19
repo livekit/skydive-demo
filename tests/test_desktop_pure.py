@@ -522,6 +522,8 @@ LANDMARK = {"role": "AXGroup", "subrole": "AXLandmarkSearch"}
     ("cmd+backspace", [{"role": "AXRow"}], True),  # Finder: Move to Trash
     ("cmd+backspace", [FIELD], False),  # in a field it deletes to the line start
     ("cmd+delete", [], True),
+    ("delete", [{"role": "AXRow"}], True),  # Mail: deletes the selected message
+    ("backspace", [FIELD], False),
     ("tab", None, False),
     ("cmd+l", None, False),
     ("escape", None, False),
@@ -531,8 +533,8 @@ def test_key_risk(chord, focus, risky):
 
 
 def test_key_needs_focus_only_for_gated_keys():
-    assert [c for c in ("enter", "cmd+enter", "space", "cmd+backspace", "tab", "cmd+l", "a", "cmd+q") if d.key_needs_focus(c)] \
-        == ["enter", "cmd+enter", "space", "cmd+backspace"]
+    assert [c for c in ("enter", "cmd+enter", "space", "cmd+backspace", "delete", "tab", "cmd+l", "a", "cmd+q")
+            if d.key_needs_focus(c)] == ["enter", "cmd+enter", "space", "cmd+backspace", "delete"]
 
 
 def test_type_needs_a_focused_text_field_and_asks_before_a_line_break():
@@ -543,7 +545,8 @@ def test_type_needs_a_focused_text_field_and_asks_before_a_line_break():
     with pytest.raises(ValueError, match="nothing editable"):
         d.type_risk("hi", [])
     assert d.type_risk("hi", [FIELD]) is None
-    assert "line break" in d.type_risk("hi\n", [FIELD])
+    assert "a line break" in d.type_risk("hi\n", [FIELD])
+    assert "3 line breaks" in d.type_risk("a\nb\nc\nd", [FIELD])  # the yes is for all three
     assert d.type_risk("webrtc\n", [SEARCH]) is None
 
 
@@ -556,7 +559,7 @@ def quiet(backend, monkeypatch):
         backend.moved = (x, y)
 
     monkeypatch.setattr(backend, "_move", move)
-    monkeypatch.setattr(backend, "_buttons", lambda *a: pytest.fail("clicked"))
+    monkeypatch.setattr(backend, "_button", lambda *a: pytest.fail("clicked"))
     monkeypatch.setattr(backend, "_press", lambda *a: pytest.fail("pressed a key"))
     monkeypatch.setattr(backend, "_type", lambda *a: pytest.fail("typed"))
     backend.frame_size, backend.display = (1280, 800), (0, 0, 1280, 800)
@@ -581,11 +584,14 @@ def test_click_on_risky_element_needs_ok_and_runs_once_allowed(quiet, monkeypatc
     with pytest.raises(NeedsOK) as e:
         asyncio.run(quiet.execute(parse_line("click 100 100")))
     clicked = []
-    monkeypatch.setattr(quiet, "_buttons", lambda *a: clicked.append(a))
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
     asyncio.run(quiet.execute(parse_line("click 100 100"), allow=str(e.value)))
     assert clicked == [(100.0, 100.0, 1)]
     with pytest.raises(NeedsOK):  # another risk than the one allowed
         asyncio.run(quiet.execute(parse_line("click 100 100"), allow='click "Send"'))
+    with pytest.raises(NeedsOK):  # the yes covers one press, not a double click's second
+        asyncio.run(quiet.execute(parse_line("double 100 100"), allow=str(e.value)))
+    assert clicked == [(100.0, 100.0, 1), (100.0, 100.0, 1)]
 
 
 @pytest.mark.parametrize("line,focus", [

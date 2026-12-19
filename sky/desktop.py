@@ -141,7 +141,7 @@ def node_labels(node: dict) -> list[str]:
 
 
 # The desktop adds what quits apps or throws away unsaved work.
-RISKY_DESKTOP = RISKY_WORDS.removesuffix(r")\b") + r"|quit|don['’]t save)\b"
+RISKY_DESKTOP = RISKY_WORDS + r"|\b(quit|don['’]t save)\b|終了|保存しない|退出|不保存"
 CLICKABLE = {"AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton", "AXMenuButton", "AXCheckBox",
              "AXRadioButton", "AXDisclosureTriangle"}
 # A chain walks up from an element only this far, and stops below these.
@@ -178,8 +178,7 @@ def _focus_label(chain: list[dict]) -> str:
 
 
 def key_needs_focus(chord: str) -> bool:
-    mods, key, _ = parse_chord(chord)
-    return key in (KEYCODES["enter"], KEYCODES["space"]) or (_CMD[0] in mods and key in (KEYCODES["backspace"], KEYCODES["delete"]))
+    return parse_chord(chord)[1] in (KEYCODES["enter"], KEYCODES["space"], KEYCODES["backspace"], KEYCODES["delete"])
 
 
 def key_risk(chord: str, focus: list[dict] | None) -> str | None:
@@ -203,7 +202,7 @@ def key_risk(chord: str, focus: list[dict] | None) -> str | None:
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
         return f'{what} on "{_focus_label(focus)}", which presses it' if focus and not text and clickable(focus[0]) else None
-    return None if text else f"{what}, which may move the selection to the Trash"
+    return None if text else f"{what}, which may delete the selection or move it to the Trash"
 
 
 def type_risk(text: str, focus: list[dict] | None) -> str | None:
@@ -212,8 +211,9 @@ def type_risk(text: str, focus: list[dict] | None) -> str | None:
         raise ValueError("accessibility cannot tell what has focus; click the field first")
     if not focus or focus[0].get("role") not in EDITABLE:
         raise ValueError("nothing editable has focus; click the field first")
-    if re.search(r"[\r\n]", text) and not is_search_field(focus):
-        return f'type a line break in "{_focus_label(focus)}", which may submit or send it'
+    if (breaks := text.count("\n")) and not is_search_field(focus):
+        what = f"type {breaks} line breaks" if breaks > 1 else "type a line break"
+        return f'{what} in "{_focus_label(focus)}", which may submit or send it'
     return None
 
 
@@ -574,10 +574,9 @@ class DesktopBackend:
             self._mouse(Q.kCGEventMouseMoved, x0 + (x - x0) * i / 8, y0 + (y - y0) * i / 8)
             await asyncio.sleep(0.01)
 
-    def _buttons(self, x: float, y: float, count: int) -> None:
-        for n in range(1, count + 1):
-            self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
-            self._mouse(Q.kCGEventLeftMouseUp, x, y, n)
+    def _button(self, x: float, y: float, n: int) -> None:
+        self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
+        self._mouse(Q.kCGEventLeftMouseUp, x, y, n)
 
     def _press(self, chord: str) -> None:
         mods, key, flags = parse_chord(chord)
@@ -633,13 +632,16 @@ class DesktopBackend:
                     fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
                     what = f'{node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
                 # Judged on what is under the point once the pointer is there (hover menus open on
-                # the move), whatever label the model gave.
+                # the move), whatever label the model gave, and again before a double click's second
+                # press. The user's yes covers one press.
                 await self._move(x, y)
-                chain = await _ax_lookup(_chain_at, x, y)
-                risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
-                if risk and risk != allow:
-                    raise NeedsOK(risk)
-                self._buttons(x, y, count)
+                for n in range(1, count + 1):
+                    chain = await _ax_lookup(_chain_at, x, y)
+                    risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
+                    if risk and risk != allow:
+                        raise NeedsOK(risk)
+                    allow = None if risk else allow
+                    self._button(x, y, n)
                 return f"{done} {what}"
             case "type":
                 if (risk := type_risk(cmd.text, await _ax_lookup(_focus_chain))) and risk != allow:

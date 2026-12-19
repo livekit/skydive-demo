@@ -21,9 +21,12 @@ OnFrame = Callable[[Frame], Awaitable[None]]
 OnUserInput = Callable[[str, float], Awaitable[None]]  # (kind, ts); kind "input" or "stop"
 
 # Words in a control's name that make pressing it hard to undo. Any length of name counts:
-# "Confirm and pay now" is as much a payment as "Pay". Same syntax in Python and JavaScript.
+# "Confirm and pay now" is as much a payment as "Pay". Japanese and Chinese ones too (pages here
+# often come in Japanese), which have no word boundaries. Same syntax in Python and JavaScript.
 RISKY_WORDS = (r"\b(send|post|publish|submit|confirm|pay|purchase|buy|order|checkout|check out|transfer|delete"
-               r"|remove|erase|trash|unsubscribe|cancel subscription|sign[- ]?out|log[- ]?out)\b")
+               r"|remove|erase|trash|unsubscribe|cancel subscription|sign[- ]?out|log[- ]?out)\b"
+               r"|送信|发送|發送|投稿|发布|發佈|发表|發表|提交|提出|確定|確認|确认|支払|支付|付款|購入|购买|購買|注文|下单|下單"
+               r"|订购|訂購|送金|振込|转账|轉帳|削除|删除|刪除|消去|ゴミ箱|退会|解約|退订|ログアウト|サインアウト|退出登录|登出")
 
 
 class NeedsOK(Exception):
