@@ -147,9 +147,17 @@ CURSOR_JS = """
     document.documentElement.appendChild(c); }
   c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
   clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);
-  return riskOf(document.elementFromPoint(x, y), false);
+  const el = document.elementFromPoint(x, y);
+  return el && el.tagName === 'IFRAME' ? 'iframe' : riskOf(el, false);
 }
 """
+
+# The same inside an iframe, where payment buttons often live. One more frame down is not looked
+# into and counts as risky.
+FRAME_RISK_JS = """([x, y]) => {""" + RISK_FN + """
+  const el = document.elementFromPoint(x, y);
+  return el && el.tagName === 'IFRAME' ? 'click inside a nested frame' : riskOf(el, false);
+}"""
 
 ENTER_RISK_JS = "() => {" + RISK_FN + " return riskOf(document.activeElement, true); }"
 
@@ -280,7 +288,14 @@ class BrowserBackend:
 
     async def _cursor(self, x: float, y: float, guard: bool) -> str | None:
         try:
-            return await self.page.evaluate(CURSOR_JS, [x, y])
+            risk = await self.page.evaluate(CURSOR_JS, [x, y])
+            if risk != "iframe":
+                return risk
+            for f in self.page.main_frame.child_frames:
+                box = await (await f.frame_element()).bounding_box()
+                if box and box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"]:
+                    return await f.evaluate(FRAME_RISK_JS, [x - box["x"], y - box["y"]])
+            return None
         except Exception:
             if guard:  # page mid-navigation: what is under the point can't be told
                 raise ValueError("the page is changing; look at the new screen first") from None

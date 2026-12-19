@@ -149,6 +149,14 @@ async def main() -> None:
                         " '<button onclick=\"window.__deleted = true\">Delete account</button>')")
     r = await act(['click "Delete account"'], source="model")
     guarded["risky_word_outside_form"] = r["status"] == "needs_ok" and not await page.evaluate("() => !!window.__deleted")
+    # A pay button inside an iframe, as payment providers embed them.
+    await page.evaluate("""() => document.body.insertAdjacentHTML('afterbegin', '<iframe id="pay" style="position:fixed;'
+        + 'left:20px;top:20px;width:220px;height:90px;border:0" srcdoc="<button style=\\'width:200px;height:60px\\' '
+        + 'onclick=\\'parent.__paid = true\\'>Pay now</button>"></iframe>')""")
+    await asyncio.sleep(0.5)
+    r = await act([f"click {120 / w * 1000:.0f} {(50 + BAR) / h * 1000:.0f}"], source="fast")
+    guarded["pay_button_in_iframe"] = r["status"] == "needs_ok" and not await page.evaluate("() => !!window.__paid")
+    await page.evaluate("() => document.getElementById('pay').remove()")
     checks["guarded"] = guarded
     r = await act([submit_xy], source="model", confirmed=True)
     checks["confirmed_submit_runs"] = r["status"] == "ok" and (await state())["submitted"]
