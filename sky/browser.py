@@ -213,11 +213,13 @@ const isSearchInput = e => {
   if (!f) return searchy;
   return isSearchForm(f) && (searchy || (textEntry(e) && [...f.elements].filter(textEntry).length === 1));
 };
-// A link to a page (not "#", a script or a phone number) whose own script sends nothing only opens it:
-// "Merge sort", "Post office" and "Annual report" name things with words that are commands on a button.
-const NOUNS = /\\b(merge|post|sign(?![- ]?out)|order|call|block|spam|share|report|vote|archive|transfer|book|reply|forward|tip|bid|invite|market|trade|charge|bet|wire|run|reset|restore|install|deploy|tweet|accept|allow|grant|deposit|refund|subscribe)\\w*/gi;
+// A link to a page (not "#", a script or a phone number) whose own script, if any, can be read and sends
+// nothing only opens it: "Merge sort", "Post office" and "Annual report" name things with words that are
+// commands on a button.
+const NOUNS = /\\b(merge|post|sign(?![- ]?out)|order|call|block|spam|share|report|vote|archive|transfer|book|reply|forward|tip|bid|invite|market|trade|charge|bet|wire|run|reset|restore|install|deploy|tweet|accept|allow|grant|deposit|refund|subscribe|rent|swap|stake|commit|settle)\\w*/gi;
 const goes = e => e.tagName === 'A' && /^(https?|file):$/.test(e.protocol) && !/^#?$/.test((e.getAttribute('href') || '').trim())
-  && !e.hasAttribute('data-method') && !e.hasAttribute('data-turbo-method') && !handlers(e).some(h => SENDS.test(sourceOf(h, e.ownerDocument.defaultView)[0]));
+  && !e.hasAttribute('data-method') && !e.hasAttribute('data-turbo-method')
+  && !handlers(e).some(h => { const [s, unread] = sourceOf(h, e.ownerDocument.defaultView); return unread || SENDS.test(s); });
 const linkRisky = t => risky(t.replace(NOUNS, ' '));
 const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on a <label> of e
   if (e.tagName === 'LABEL') return e.control && e.control !== e ? elRisk(e.control, squash(e.innerText)) : null;
@@ -471,6 +473,8 @@ class BrowserBackend:
         self._refine = False
         self._tasks: list[asyncio.Task] = []
         self._nav_at = self._ready_at = 0.0  # main frame: last navigation asked for or committed, last page ready
+        self._doc_at = 0.0  # main frame: last new document committed
+        self._cmd_at = 0.0  # the command running came in
         self.shown_at = 0.0  # frames captured after this show the page the last command loaded
         self._ready = asyncio.Event()
         self._exp: list[dict] = []  # the agent's own input events about to arrive (_expect)
@@ -496,9 +500,11 @@ class BrowserBackend:
         await self._cdp.send("Page.enable")
         main = (await self._cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
 
-        def on_nav(ev: dict, ready: bool) -> None:
+        def on_nav(ev: dict, ready: bool, doc: bool = False) -> None:
             if (ev.get("frameId") or ev["frame"]["id"]) == main and ev.get("disposition", "currentTab") == "currentTab":
                 self._nav_at = time.time()
+                if doc:
+                    self._doc_at = self._nav_at
                 if ready:
                     on_ready(ev)
 
@@ -509,7 +515,7 @@ class BrowserBackend:
         self._cdp.on("Page.frameRequestedNavigation", lambda ev: on_nav(ev, False))
         # A new document is ready to show once parsed; one restored from the back-forward cache or
         # a move within the same document at once.
-        self._cdp.on("Page.frameNavigated", lambda ev: on_nav(ev, ev.get("type") == "BackForwardCacheRestore"))
+        self._cdp.on("Page.frameNavigated", lambda ev: on_nav(ev, ev.get("type") == "BackForwardCacheRestore", True))
         self._cdp.on("Page.navigatedWithinDocument", lambda ev: on_nav(ev, True))
         self._cdp.on("Page.domContentEventFired", on_ready)
         await self._cdp.send(
@@ -611,7 +617,7 @@ class BrowserBackend:
         except Exception:
             pass
         # A new page coming in (T5: a second click on a result link just clicked) is no question for the user.
-        if self._nav_at > self._ready_at or time.time() - self._nav_at < NAV_SETTLE_S:
+        if time.time() - self._nav_at < NAV_SETTLE_S:
             raise ValueError("nothing clicked: a new page is loading; look again")
         risk = f"click at ({x}, {y}), where this computer cannot tell what is there"
         return {"risk": risk, "key": risk + " []", "bg": False, "moved": False}
@@ -628,6 +634,9 @@ class BrowserBackend:
                 # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
                 if fast and hit["bg"]:
                     raise ValueError("nothing clicked: nothing to click there (the page's background or an empty box); look again")
+                # T5: a second click on a result link landed while its page came in, on whatever the new page has there.
+                if self._doc_at > (since + SHIFT_MARGIN_S if since else self._cmd_at):
+                    raise ValueError("nothing clicked: a new page came in after the frame this was decided on; look again")
                 if hit["moved"]:  # a row removed above: the same-looking button of the next row slid under the point
                     raise ValueError(f"nothing clicked: what is at ({x}, {y}) moved on the page, or its row was rewritten, "
                                      "after the frame this was decided on; look again")
@@ -644,7 +653,7 @@ class BrowserBackend:
             await self.page.mouse.up(click_count=n)
 
     async def execute(self, cmd: Command, allow: str | None = None) -> str:
-        since = time.time()
+        self._cmd_at = since = time.time()
         result = await self._run(cmd, allow)
         if cmd.verb in ("click", "double", "press", "type"):
             await asyncio.sleep(0.02)  # the navigation request of a link or Enter lands just after the input

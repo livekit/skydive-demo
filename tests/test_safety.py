@@ -397,6 +397,7 @@ def test_links_to_pages_named_with_command_words_need_no_ok(h):
         assert h.act([f'click "{label}"'])["status"] == "ok" and h.fired() == ["opened"], label
     for link in ("""<a href="#x" onclick="F('signed out')">Sign out</a>""", """<a href="/logout">Log out</a>""",
                  """<a href="#x" onclick="F('deleted')">Delete</a>""", """<a href="#x" onclick="fetch('/x')">Archive</a>""",
+                 """<a href="#x" id=l>Post</a><script type=module>function go(){} l.onclick = () => go()</script>""",
                  """<a href="tel:+15551234">Call Mom</a>""", """<a href="#">Merge sort</a>"""):
         h.load("link", FIRE + link)
         assert h.act(['click "' + link.split(">")[1].split("<")[0] + '"'])["status"] == "needs_ok", link
@@ -680,6 +681,12 @@ def test_a_click_the_page_cannot_place_while_a_new_page_loads_is_refused_not_ask
     finally:
         h.backend._cdp.send = send
     assert r["status"] == "error" and "a new page is loading; look again" in r["results"][0] and h.fired() == [], r
+    # and a point decided on the page before a new one came in (the same page, reloaded) is not clicked on the new one
+    decided = time.time()
+    h.run(h.page.reload())
+    h.run(asyncio.sleep(0.3))
+    r = h.act([h.coords("#b")], source="fast", frame_ts=decided)
+    assert r["status"] == "error" and "a new page came in" in r["results"][0] and h.fired() == [], r
 
 
 def test_asks_name_the_row_of_a_table_or_of_rows_with_state_classes(h):
