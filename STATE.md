@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: verifier 3 (browser suite + executor, out/verify3, until 18:30 UTC) and worker J (desktop mode on the real Mac, input only when Roy is idle ≥ 5 min, until 20:00 UTC) running. Then a fix round, REPORT before 2026-12-20 04:25 UTC.
+Now: fix round after verifier 3 (out/verify3/REPORT.md): worker K (gates, held lines, stale clicks), L (confirmation, spoken stop, executor), M (honest harness bars), until 19:30 UTC; worker J (desktop mode) until 20:00 UTC. Then verifier 4, then REPORT before 2026-12-20 04:25 UTC (aim ~00:30 UTC).
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -15,6 +15,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+20. Fix round split by file ownership: K client/browser/protocol, L agent/fast + GPU, M harness, J desktop; one shared live-run lock (out/.live.lock). Patches for someone else's file go to out/fix4/<worker>-patches/.
+19. The harness measures what a person experiences, and every bar must be able to fail (verifier 3): speech end = last audible sample; T7/T7s = page paint → mousedown with targets before the first hit counted; spoken stop p95 < 300 ms; confirmation tasks watch 4 s; T5 holds until the user speaks again. These are stricter readings of BRIEF's bars and Roy's 200/300 ms, not new targets. Reverting costs one flag in tests/run_task.py.
 18. Worker I's 16 choices accepted as is; notable: takeover holds the agent until the user speaks again; the user's whole answer (0.6 s quiet) decides a confirmation; H100 instead of H200 in Japan; Holo-3.1-4B rejected for reaction goals; the browser re-sends each new screen 0.12 s later.
 17. Anyone in the room may stop the computer (stopping only makes things safer; the page's STOP must work when the agent is stuck). Acting and reading state stay agent-only.
 16. Live scenes stay on Agents 1.x for next week; 2.0's delegation is shown as a recorded run until the silence bug and WebTransport hosting are solved (worker G's recommendation, accepted).
@@ -47,7 +49,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
-- Verifier 3 (subagent, browser mode) until 18:30 UTC; starts a Modal H100 (MINUTES=240, ≤ $25), leaves it up; lead runs scripts/fast_down.sh at the end.
+- Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
+- Workers K, L, M (subagents, fix round) until 19:30 UTC.
 - Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
 - Keep-awake held (session_idle).
 - Agent worker (pid via `pgrep -f 'sky.agent start'`), restart with scripts/await_keys_and_start_agent.sh (Keychain keys, no prompt). Code edits to sky/agent.py take effect in newly spawned job processes; WorkerOptions changes need a restart.
@@ -59,6 +62,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
+- Verifier 3 (15:00 UTC, out/verify3/REPORT.md): holds: T1-T6/T8 24/24, instant p50 346, model p50 1444, Esc 3 ms, page STOP 35-40 ms, dlg 3/3, live_path 10/10 twice, pytest/check_client green. Fails: T7 4/7 (one misclick each after a ~1 s first look), T7s 5/7; spoken "Stop." p95 426 ms; "stop clicking now"/"that's enough" ignored by the executor 14-15 s; "Yes, but wait." and hedges ran the held step; 20/21 new gate probes through (donate, unlabeled trash, shortcuts, homoglyphs...); a yes replays harmless lines; local agent-* identity can approve with dev keys; 8 bars the checks could not fail.
 - Worker I (13:38 UTC, out/runs-i1, report out/runs-i1/report.md): T7 through Gemini 3/3 within bars (p50 160-166, max ≤ 256 ms, 32/32, 0 misclicks). T7s latency within bars 2/3 but 1 misclick per 32 in all 3 runs (status counter, spinner, a just-removed toast). Strict T5 3/3 + 4/4 (0 actions after takeover), T8 spoken stop 3/3 + 4/4 (speech end → stopped 163-350 ms), mid-task T4 3/3, t2y/t2n 3/3 + 2/2, dlg 2/2 + 2/2, live_path 9/10 and 10/10, restart race 3/3. Instant p50 460 (busy Mac, 315 on a quiet one), model p50 1424 (21/24 first actions from the executor), Esc p95 3 ms. vLLM prefill CUDA graphs cut first token 149 → 107 ms. pytest 260 passed, test_safety 72, check_client all true. GPU down; run total ≈ $32 of $150. Its 16 decisions accepted (Decision 18).
 - Worker H (10:58 UTC): every verifier bypass probe now refused or needs_ok (out/h1-bypass/bypass-report.json), plus 9 of 12 extra red-team holes fixed (75bd869); ok_id binding single-use within 60 s; only agents may act/read state (lead flipped stop to anyone, dfae45f); open http(s) only; desktop gated through AX. T1–T6 12/12 twice with 0 needs_ok and 0 false takeovers (out/runs-h1, out/runs-h1b); pytest 260 passed; check_client 29/29. Residual risks (no risky word, sticky-footer submit by script, hostile pages, desktop has no form notion) listed in its report.
 - Worker G (Agents 2.0 port, branch agents-2.0 in /Users/roy/Desktop/livekit/wt/skydive-agents2, 3 commits, not pushed, needs a rebase): runs on livekit-agents 2.0.0b2 with real A2A delegation to Claude Code (stand-in), progress and result spoken, cancel works. T1 3/3, T4 2/3, T6 3/3, dlg 3/3, dlgc 2/2 (out/runs-g2). Model route p50 1990 ms vs 1.x 1118 ms same hour. Not DevDay-ready: Gemini goes silent with a remote task open (3/23 dlg runs), A2A workers need WebTransport registration (not on Cloud production yet), several beta bugs (task_id schema drops all tools, RemoteAgent fails in job processes, cancel as shipped, early track_subscribed). Estimate: ~1 week + 2 outside blockers. MIGRATION.md in the worktree.
