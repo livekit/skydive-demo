@@ -33,6 +33,10 @@ done                 the goal is reached. Never submit or send anything the goal
 
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
+# Irreversible clicks go back to Gemini, which asks the user: the 4B clicked "Submit registration"
+# in 3 of 4 runs whose goal said "Do not submit". A click by coordinates is not caught here.
+_RISKY = re.compile(r'^(click|double) ".*\b(submit|send|buy|pay|purchase|order|checkout|delete|remove|confirm)\b',
+                    re.IGNORECASE | re.MULTILINE)
 _QUOTED = re.compile(r'(click|double|type)\s+"([^"]*)"(?:\s+(?:into|in)\s+(?:the\s+)?"([^"]+)")?', re.IGNORECASE)
 _WORDS = re.compile(r"(press)\s+([\w+]+)|(scroll)\s+(up|down)", re.IGNORECASE)
 _CLICK = re.compile(r"(click|double)\W*\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -187,6 +191,8 @@ class FastExecutor:
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")
+            if _RISKY.search(s.line):
+                return f"needs the user's OK before: {s.line}; done so far: " + ("; ".join(history) or "nothing")
             ready = time.time()
             out = await self.send(s.line.splitlines(), ts)
             if out["status"] == "nack":
