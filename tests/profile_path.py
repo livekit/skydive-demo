@@ -222,7 +222,7 @@ def analyze(run: Path) -> dict:
     shown = sorted(m["t"] / 1000 for m in marks if m["kind"] == "shown")
 
     seg: dict[str, list[float]] = {k: [] for k in (
-        "change_to_swap", "swap_to_cdp_event", "cdp_event_to_capture_ts", "capture_ts_to_published",
+        "change_to_capture_ts", "change_to_swap", "swap_to_cdp_event", "cdp_event_to_capture_ts", "capture_ts_to_published",
         "published_to_agent_recv", "agent_recv_to_jpeg_ready", "rpc_sent_to_client_recv", "client_recv_to_action_start",
         "action_start_to_page_mousedown", "capture_ts_to_action_start", "capture_ts_to_action_start_minus_jpeg",
         "change_to_page_mousedown", "rpc_round_trip")}
@@ -254,6 +254,7 @@ def analyze(run: Path) -> dict:
             change = max((s for s in shown if s <= f["cdp_ts"]), default=None)
             if change is not None and f["cdp_ts"] - change < 1:
                 seg["change_to_swap"].append(ms(change, f["cdp_ts"]))
+                seg["change_to_capture_ts"].append(ms(change, f["capture"]))
                 if down is not None and down - e["start"] < 1:
                     seg["change_to_page_mousedown"].append(ms(change, down))
     n_cap = sum(1 for e in client if e["kind"] == "frame")
