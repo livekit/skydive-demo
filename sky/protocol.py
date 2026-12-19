@@ -10,7 +10,11 @@ Agent -> computer RPC `computer.act`, payload:
   (needs_ok) any click or key that would submit, send, buy, pay or delete, judged by the element
   it would actually hit: the reply then also carries "ok_id" and "ask", what exactly would happen,
   and results ends with "needs the user's OK: <ask>". The same lines sent again with that ok_id,
-  within 60 s and once, may do exactly that; anything else is refused again with a fresh ok_id.
+  within 60 s and once, run from the held line on (the lines before it ran already) and may do
+  exactly that; the same lines with that ok_id spent or late hold that line again with a fresh
+  ok_id, and anything else runs as a new command.
+  A click by coordinates is not run (status "error") when the screen around the point changed after
+  frame_ts, or, from the fast executor, when it would land on the page's background: look again.
   "instant" commands may only be INSTANT_LINES.
   Only participants whose identity starts with "agent" may call computer.act, .stop or .state.
 
@@ -54,6 +58,7 @@ class Command:
     y: float | None = None
     text: str | None = None
     amount: float | None = None
+    source: str | None = None  # who decided it: "model", "fast" or "instant"
 
     def __str__(self) -> str:
         if self.x is not None:

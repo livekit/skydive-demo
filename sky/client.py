@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,15 @@ SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
 FPS = 30
 OK_TTL_S = 60
+OK_KEEP_S = 1800  # a spent or late ok_id is still known, so the lines it covered never run again unasked
+# A click by coordinates is refused when the screen within SPOT px of the point changed after the frame
+# it was decided on: SPOT_SHARE of the pixels moved by over SPOT_DIFF (0-255). A T7s link, checkbox
+# or toast going away moves most of them; a blinking caret about 1 in 8. SPOT stays inside the agent's
+# own cursor ring (radius 11-14 px, sky/browser.py), which a click at the same point leaves behind.
+SPOT = 8
+SPOT_DIFF = 32
+SPOT_SHARE = 0.2
+FRAMES_KEEP_S = 5.0  # the model decides on frames up to a few seconds old
 
 
 def token(identity: str, room: str) -> str:
@@ -69,7 +79,10 @@ class Computer:
         self._last_push = 0.0
         self._pending: Frame | None = None
         self.mic: rtc.AudioSource | None = None
-        self._oks: dict[str, dict] = {}  # ok_id -> the lines and the one risky step the user is asked about
+        # ok_id -> the lines, the held one (i; those before it already ran) and what the user is asked
+        self._oks: dict[str, dict] = {}
+        self._latest: Frame | None = None
+        self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
 
     async def start(self, url: str, with_mic: bool) -> None:
         await self.room.connect(url, token("computer", self.room_name))
@@ -113,6 +126,7 @@ class Computer:
         # Two frames closer than 1/FPS also make the encoder drop the second, the newest state of
         # the screen (a button that just appeared waited for the 1 s heartbeat). Hold it for the
         # next slot instead, replaced by any newer frame meanwhile.
+        self._latest = f
         wait = self._last_push + 1 / FPS - time.time()
         if wait <= 0 and self._pending is None:
             return self._push(f)
@@ -131,6 +145,28 @@ class Computer:
         self.video.capture_frame(rtc.VideoFrame(img.width, img.height, rtc.VideoBufferType.RGBA, img.tobytes()),
                                  metadata=rtc.FrameMetadata(user_timestamp=int(f.capture_ts * 1e6)))
         self.frames += 1
+        self._remember(f)
+
+    def _remember(self, f: Frame) -> None:
+        """Keeps what each frame sent showed, to tell later whether a click's spot still looks the same."""
+        self._sent.append((f.capture_ts, np.asarray(f.image.convert("L").reduce(2))))
+        while self._sent[0][0] < f.capture_ts - FRAMES_KEEP_S:
+            self._sent.popleft()
+
+    def _spot_changed(self, x: float, y: float, frame_ts: float) -> bool:
+        """Whether the screen around (x, y), in frame pixels, changed between the frame sent at frame_ts
+        (the one a command was decided on) and the newest one."""
+        seen = next((small for ts, small in reversed(self._sent) if ts <= frame_ts + 1e-3), None)
+        if seen is None or self._latest is None:
+            return False  # decided on a frame too old to compare
+        c, r = int(x) // 2, int(y) // 2  # in the half-size frames
+        r0, r1 = max(r - SPOT // 2, 0), min(r + SPOT // 2, seen.shape[0])
+        c0, c1 = max(c - SPOT // 2, 0), min(c + SPOT // 2, seen.shape[1])
+        now = np.asarray(self._latest.image.crop((2 * c0, 2 * r0, 2 * c1, 2 * r1)).convert("L").reduce(2))
+        before = seen[r0:r1, c0:c1]
+        if now.shape != before.shape:  # the screen changed size
+            return True
+        return bool(now.size) and (np.abs(now.astype(np.int16) - before) > SPOT_DIFF).mean() > SPOT_SHARE
 
     async def _on_user_input(self, kind: str, ts: float) -> None:
         self.last_input_ts = max(self.last_input_ts, ts)
@@ -161,12 +197,18 @@ class Computer:
         return checked
 
     def _approval(self, ok_id: str | None, lines: list[str]) -> dict | None:
-        ok = self._oks.pop(ok_id, None) if ok_id else None
-        if ok and ok["lines"] == lines and time.time() < ok["until"]:
-            return ok
-        if ok_id:
-            self.log("ok_refused", ok_id=ok_id, known=bool(ok))
-        return None
+        """The held step a resend with an ok_id refers to, marked spent. Its lines before the held one
+        already ran; "valid" says whether the user's yes still covers the held one."""
+        ok = self._oks.get(ok_id) if ok_id else None
+        if not ok or ok["lines"] != lines:
+            if ok_id:
+                self.log("ok_refused", ok_id=ok_id, known=bool(ok))
+            return None
+        valid = not ok["spent"] and time.time() < ok["until"]
+        if not valid:
+            self.log("ok_refused", ok_id=ok_id, known=True, spent=ok["spent"])
+        ok["spent"] = True
+        return {**ok, "valid": valid}
 
     async def _rpc_act(self, data: rtc.RpcInvocationData) -> str:
         recv = time.time()
@@ -185,19 +227,36 @@ class Computer:
                 results.append("not run: a spoken instant command may only scroll, page up or down, or go back or forward")
                 self.log("cmd_refused", cmd_id=cid, reason="not an instant line")
                 lines = []
-            for i, line in enumerate(lines):
+            # On the user's yes only the held line and those after it run: the ones before it ran when
+            # it was held (a replay unticked a checkbox and sent "hello Bobhello Bob").
+            for i, line in enumerate(lines[ok["i"]:] if ok else lines, ok["i"] if ok else 0):
                 if reason := self._refusal(frame_ts):
                     status = "nack"
                     results.append(f"not run: {reason}")
                     self.log("cmd_nack", cmd_id=cid, line=line, reason=reason)
                     break
+                spot: dict = {}
                 try:
                     t0 = time.time()
                     cmd = parse_line(line)
+                    cmd.source = req.get("source")
+                    approved = bool(ok) and i == ok["i"]
+                    if approved and not ok["valid"]:  # an ok_id spent or too late: the held line waits for a new yes
+                        e = NeedsOK(ok["ask"])
+                        e.allow = ok["allow"]
+                        raise e
+                    allow = ok["allow"] if approved else None
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
-                    allow = ok["ask"] if ok and ok["i"] == i else None
+                        # The user's yes was checked against the very element when it was held (sky/browser.py).
+                        if not approved:
+                            g0 = time.perf_counter()
+                            moved = self._spot_changed(cmd.x, cmd.y, frame_ts)
+                            spot = {"spot_ms": round(1000 * (time.perf_counter() - g0), 2)}
+                            if moved:
+                                raise ValueError(f"nothing clicked: the screen at ({cmd.x:.0f}, {cmd.y:.0f}) changed "
+                                                 "after the frame this was decided on; look again")
                     self.running = asyncio.create_task(self.backend.execute(cmd, allow))
                     await asyncio.wait([self.running])
                     if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
@@ -207,13 +266,14 @@ class Computer:
                         break
                     res = self.running.result()
                     self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res,
-                             allowed=allow)
+                             allowed=allow, **spot)
                     results.append(res)
                 except NeedsOK as e:
                     status, ask, ok_id = "needs_ok", str(e), secrets.token_hex(4)
                     now = time.time()
-                    self._oks = {k: v for k, v in self._oks.items() if v["until"] > now}
-                    self._oks[ok_id] = {"lines": lines, "i": i, "ask": ask, "until": now + OK_TTL_S}
+                    self._oks = {k: v for k, v in self._oks.items() if v["at"] > now - OK_KEEP_S}
+                    self._oks[ok_id] = {"lines": lines, "i": i, "ask": ask, "allow": getattr(e, "allow", ask),
+                                        "at": now, "until": now + OK_TTL_S, "spent": False}
                     reply = {"ok_id": ok_id, "ask": ask}
                     results.append(f"needs the user's OK: {ask}")
                     self.log("cmd_needs_ok", cmd_id=cid, i=i, line=line, ok_id=ok_id, ask=ask)
@@ -221,7 +281,7 @@ class Computer:
                 except Exception as e:
                     status = "error"
                     results.append(f"failed: {e}")
-                    self.log("action_error", cmd_id=cid, i=i, line=line, error=str(e))
+                    self.log("action_error", cmd_id=cid, i=i, line=line, error=str(e), **spot)
                     break
             end = time.time()
         timing = {
