@@ -491,8 +491,9 @@ class Controller:
         while time.time() < end and not (self.state == "listening" and self.said[0] > onset
                                          and time.time() - self.state_at > 0.5):
             await asyncio.sleep(0.1)
+        asked = self.said[0] > onset and re.search(r"\?|\bshould i\b", self.said[1], re.I)
         if (self.pending is p and not p["heard"] and self.speech_onset == onset and self.last_act_at < onset
-                and self.state == "listening" and not (self.said[0] > onset and "?" in self.said[1])):
+                and self.state == "listening" and not asked):
             p["asked"] = 0.0
             self.log("ok_ask_again", ok_id=p["ok_id"], said=self.said[1])
             self.session.generate_reply(instructions=(
