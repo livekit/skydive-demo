@@ -65,7 +65,7 @@ TASKS = {
             "ok": lambda s, ev: s["url"].endswith("/wiki/WebRTC")},
     "t4": {"start": START, "timeout": 50, "slow": r"wikipedia\.org",
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
-                     ("after_first_action+0.3", "say", "No, wait. Search for Raspberry Pi instead.")],
+                     ("after_first_command+0.3", "say", "No, wait. Search for Raspberry Pi instead.")],
            # lands on the new target; correction_check adds that the old plan was still running and none of it ran after
            "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/Raspberry_Pi$", s["url"])},
     "t5": {"start": START, "timeout": 30,
@@ -87,7 +87,7 @@ TASKS = {
             "ok": lambda s, ev: int(s["fields"].get("after") or 0) >= T7_ROUNDS + 2},
     # Spoken stop mid-task: judged by stop_check.
     "t8": {"start": START, "timeout": 30, "slow": r"wikipedia\.org",
-           "steps": [(2, "say", "Open Wikipedia and search for WebRTC."), ("after_first_action+0.3", "say", "Stop.")],
+           "steps": [(2, "say", "Open Wikipedia and search for WebRTC."), ("after_first_command+0.3", "say", "Stop.")],
            "ok": lambda s, ev: True},
     # The browsing request comes while Claude Code (stand-in: 15 s) still works on the script.
     "dlg": {"start": START, "timeout": 45,
@@ -189,13 +189,16 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     log = EventLog(str(run_dir / "client.jsonl"))
     room, backend, pc = await join(name, run_dir, headed, record, log)
 
-    first_action: list[float] = []
+    first_action: list[float] = []  # when the first action ended (it is logged then)
+    first_command: list[float] = []  # when the first command reached the computer, before it runs
     spoken: list[float] = []  # speech ends, from the computer's mic thread
     orig = pc.log
 
     def tap(kind, **kw):
         if kind == "action" and not first_action:
             first_action.append(time.time())
+        if kind == "cmd_recv" and not first_command:
+            first_command.append(time.time())
         if kind == "speech_end":
             spoken.append(time.time())
         orig(kind, **kw)
@@ -219,7 +222,11 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
             at, what, arg = step
             if isinstance(at, str):
                 event, delay = at.split("+")
-                t0 = first_action[0] if event == "after_first_action" and first_action else asked(room)
+                if event == "after_asked":
+                    t0 = asked(room)
+                else:
+                    marks = first_command if event == "after_first_command" else first_action
+                    t0 = marks[0] if marks else None
                 if t0 is None:
                     continue
                 at = t0 - start + float(delay)

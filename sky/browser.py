@@ -285,6 +285,9 @@ class BrowserBackend:
         self._font = _font(18)
         self._last_page: Image.Image | None = None
         self._last_emit = 0.0
+        # The first encoded frame after a change can be too blurred for the executor's model (it
+        # said wait to a visible button, and the 1 s heartbeat brought the next frame): send it twice.
+        self._refine = False
         self._tasks: list[asyncio.Task] = []
         self._nav_at = self._ready_at = 0.0  # main frame: last navigation asked for or committed, last page ready
         self.shown_at = 0.0  # frames captured after this show the page the last command loaded
@@ -347,6 +350,7 @@ class BrowserBackend:
     def _on_screencast(self, ev: dict) -> None:
         asyncio.create_task(self._ack(ev["sessionId"]))
         self._set_page(ev["data"])
+        self._refine = True
         asyncio.create_task(self._emit())
 
     def _set_page(self, jpeg_b64: str) -> None:
@@ -363,8 +367,9 @@ class BrowserBackend:
 
     async def _heartbeat(self) -> None:
         while True:
-            await asyncio.sleep(0.25)
-            if self._last_page is not None and time.time() - self._last_emit >= 1.0:
+            await asyncio.sleep(0.05)
+            if self._last_page is not None and time.time() - self._last_emit >= (0.12 if self._refine else 1.0):
+                self._refine = False
                 await self._emit()
 
     async def _emit(self) -> None:
