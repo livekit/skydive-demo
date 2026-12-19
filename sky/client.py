@@ -10,8 +10,10 @@ import argparse
 import asyncio
 import json
 import os
+import queue
 import subprocess
 import tempfile
+import threading
 import time
 import wave
 from pathlib import Path
@@ -76,13 +78,18 @@ class Computer:
         opts.frame_metadata_features.append(rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP)
         await self.room.local_participant.publish_track(track, opts)
         if with_mic:
-            self.mic = rtc.AudioSource(SAMPLE_RATE, 1, queue_size_ms=100)
+            # The mic runs on its own thread and loop: screen work on the main loop stalled it by
+            # up to 350 ms on a busy Mac, cutting gaps into the test speech ("web r t").
+            self._mic_thread_loop = asyncio.new_event_loop()
+            threading.Thread(target=self._mic_thread_loop.run_forever, daemon=True).start()
+            self.mic = rtc.AudioSource(SAMPLE_RATE, 1, queue_size_ms=100, loop=self._mic_thread_loop)
             mic = rtc.LocalAudioTrack.create_audio_track("mic", self.mic)
             await self.room.local_participant.publish_track(
                 mic, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
             )
-            self._mic_queue: asyncio.Queue[np.ndarray] = asyncio.Queue()
-            self._mic_task = asyncio.create_task(self._mic_loop())
+            self._utterances: queue.SimpleQueue[np.ndarray] = queue.SimpleQueue()
+            self._main_loop = asyncio.get_running_loop()
+            self._mic_task = asyncio.run_coroutine_threadsafe(self._mic_loop(), self._mic_thread_loop)
 
         lp = self.room.local_participant
         lp.register_rpc_method(RPC_ACT, self._rpc_act)
@@ -188,8 +195,8 @@ class Computer:
         pending: np.ndarray | None = None
         t_next = time.perf_counter()
         while True:
-            if pending is None and not self._mic_queue.empty():
-                pending = self._mic_queue.get_nowait()
+            if pending is None and not self._utterances.empty():
+                pending = self._utterances.get()
                 self.log("speech_start")
             if pending is not None:
                 chunk, pending = pending[:n], pending[n:]
@@ -198,8 +205,9 @@ class Computer:
                 if not len(pending):
                     pending = None
                     self.log("speech_end")
-                    asyncio.create_task(self.room.local_participant.publish_data(
-                        json.dumps({"type": "speech_end", "ts": time.time()}), reliable=True, topic=TOPIC_EVENTS))
+                    asyncio.run_coroutine_threadsafe(self.room.local_participant.publish_data(
+                        json.dumps({"type": "speech_end", "ts": time.time()}), reliable=True, topic=TOPIC_EVENTS),
+                        self._main_loop)
             else:
                 chunk = silence
             await self.mic.capture_frame(rtc.AudioFrame(chunk.tobytes(), SAMPLE_RATE, 1, n))
@@ -209,10 +217,13 @@ class Computer:
     async def say(self, text: str) -> float:
         pcm = await asyncio.to_thread(synth, text)
         self.log("say", text=text, seconds=len(pcm) / SAMPLE_RATE)
-        await self._mic_queue.put(pcm)
+        self._utterances.put(pcm)
         return len(pcm) / SAMPLE_RATE
 
     async def close(self) -> None:
+        if self.mic:
+            self._mic_task.cancel()
+            self._mic_thread_loop.call_soon_threadsafe(self._mic_thread_loop.stop)
         await self.backend.close()
         await self.room.disconnect()
 

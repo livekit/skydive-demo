@@ -42,6 +42,8 @@ Act with the `act` tool as soon as the request is clear, even before the user fi
 
 When the user names a website, go there with `open` (for example: open wikipedia.org) and use that site's own search box. Never type into a search engine unless the user asks for a web search.
 
+Never say you are doing something without calling `act` for it in the same turn.
+
 Command lines for `act`, one action per line:
   click "visible label"      prefer this: the text, placeholder or name of a button, link or field
   click X Y                  only if there is no label; X and Y are 0-1000 across and down the frame
@@ -205,8 +207,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     async def pump_audio() -> None:
-        # Logs where the agent's audio turns loud and quiet (100 ms hold), to split latency into
-        # transport, VAD and Deepgram.
+        # Clean audio that stays quiet for 100 ms also ends the utterance: Silero takes another
+        # ~150 ms to say so. Noisy audio never goes quiet here, and Silero still ends it.
         loud, quiet_since = False, None
         async for ev in audio:
             stream.push_frame(ev.frame)
@@ -222,10 +224,11 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 if now - quiet_since >= 0.1:
                     loud = False
                     ctrl.log("mic_quiet", since=quiet_since)
+                    stream.flush()
 
     async def finalize_on_silence() -> None:
         # Deepgram's own endpointing answers ~1 s after the user stops; a Finalize sent the
-        # moment our VAD hears silence gets the final transcript back in a few hundred ms.
+        # moment we hear silence gets the final transcript back in a few hundred ms.
         async for ev in vad:
             if ev.type == vad_events.VADEventType.END_OF_SPEECH:
                 ctrl.log("vad_end", speech_s=round(ev.speech_duration, 2))

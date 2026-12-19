@@ -58,7 +58,8 @@ def main(root: str) -> None:
                 for k in split:
                     split[k].append(e["timing"][k])
         if "in_flight_finished_ms" in v and v["task"] == "t6":
-            stop_to_block.append(v["in_flight_finished_ms"])
+            # blocked once the client has registered the Esc and the line it interrupted is over
+            stop_to_block.append(max(v["in_flight_finished_ms"], v["input_registered_ms"] or 0))
 
     lines = ["| Task | Passed |", "| --- | --- |"]
     for t, oks in sorted(verdicts.items()):
@@ -68,7 +69,7 @@ def main(root: str) -> None:
         lines.append(f"| speech end → first {k} action | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
     for k, xs in split.items():
         lines.append(f"| model command {k} | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
-    lines.append(f"| Esc×2 → last running line done | {pct(stop_to_block, .5)} | {pct(stop_to_block, .95)} | {len(stop_to_block)} |")
+    lines.append(f"| Esc×2 → executor blocked | {pct(stop_to_block, .5)} | {pct(stop_to_block, .95)} | {len(stop_to_block)} |")
     print("\n".join(lines))
     summary = {"verdicts": verdicts, "speech_to_action": speech_to_action, "split": split,
                "stop_to_block": stop_to_block,
