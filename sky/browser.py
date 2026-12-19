@@ -31,6 +31,9 @@ KEYS = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "option": "Alt", "shift": "Shift",
 }
 
+QUIET_KEYS = {"tab", "escape", "shift", "control", "alt", "meta", "capslock", "pageup", "pagedown", "insert",
+              *(f"f{i}" for i in range(1, 13))}
+
 # Reports every real (trusted) mouse and key event to Python, which tells the agent's own
 # (announced in _expect) from the user's. Runs in every frame; points are given in top-page
 # coordinates, or none when a frame from another site is in the way. Moves with zero movement
@@ -160,25 +163,37 @@ const fieldName = e => squash(e.getAttribute('aria-label') || (e.labels && e.lab
   || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || names(e)[0] || e.tagName.toLowerCase()).slice(0, 80);
 const formOf = e => { if (e.form && e.form.tagName === 'FORM') return e.form;
   for (let a = up(e); a; a = up(a)) if (a.tagName === 'FORM') return a; return null; };
-// A handler's source with that of the page's functions it calls by name (onchange="save()").
+// A handler's source with that of the page's functions and methods it calls by name (onchange="save()",
+// "api.toggle(this)"), and whether it calls one this computer cannot read: a module's own function, a
+// closure's, or native code a handler was bound to.
 const sourceOf = (h, w) => {
-  const done = new Set(), out = [];
+  const done = new Set(), out = []; let unread = /\\[native code\\]\\s*\\}$/.test(String(h));
   const walk = (f, depth) => {
     if (typeof f !== 'function' || done.has(f) || done.size > 30) return;
     done.add(f); const src = String(f); out.push(src);
-    if (depth) for (const [, name] of src.matchAll(/([A-Za-z_$][\\w$]*)\\s*\\(/g)) {
-      let g = null; try { g = w[name] || w.eval(name); } catch (_) {}  // eval: functions in global let/const
+    if (!depth) return;
+    const local = new Set([f.name, ...[...src.matchAll(/(?:\\b(?:const|let|var|function|class)\\s+|[(,]\\s*)([A-Za-z_$][\\w$]*)/g)].map(m => m[1])]);
+    for (const [, name] of src.matchAll(/(?<![\\w$.])([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)\\s*\\(/g)) {
+      let g = null;
+      try { g = w.eval(name); }  // eval: functions in global let/const too
+      catch (err) { unread ||= err instanceof w.ReferenceError && !name.includes('.') && !local.has(name) && !/^(async|await|yield|of)$/.test(name); }
       walk(g, depth - 1);
     }
   };
   walk(h, 3);
-  return out.join('\\n');
+  return [out.join('\\n'), unread];
 };
-// A radio's change runs on the one the key or click picks, so the whole group counts.
+const handlers = x => [x.onchange, x.oninput, x.onclick, ...(x[LISTENERS] || [])].filter(h => typeof h === 'function');
+// A radio's change runs on the one the key or click picks, so the whole group counts; so do the form's
+// handlers and those of the boxes around it up to the window (React and others listen at the root).
+// A box outside a form whose own script this computer cannot read may save or send as it changes.
 const sends = e => { const f = formOf(e), w = e.ownerDocument.defaultView;
-  const group = e.type === 'radio' && e.name ? [...e.ownerDocument.getElementsByName(e.name)] : [e];
-  return !(f && isSearchForm(f)) && [...group, f].some(x => x && [x.onchange, x.oninput, x.onclick, ...(x[LISTENERS] || [])]
-    .some(h => typeof h === 'function' && SENDS.test(sourceOf(h, w)))); };
+  if (f && isSearchForm(f)) return false;
+  const own = e.type === 'radio' && e.name ? [...e.ownerDocument.getElementsByName(e.name)] : [e];
+  const outer = [f, e.ownerDocument, w]; for (let a = up(e); a; a = up(a)) outer.push(a);
+  const read = xs => xs.filter(Boolean).flatMap(x => handlers(x).map(h => sourceOf(h, w)));
+  return read(outer).some(([s]) => SENDS.test(s)) || read(own).some(([s, unread]) => SENDS.test(s) || (unread && !f)); };
+const sending = e => formOf(e) ? 'may submit the form' : 'may save or send it';
 const codeField = e => e.autocomplete === 'one-time-code' || (d => CODE.test(d) && !NOT_CODE.test(d))(
   [e.getAttribute('aria-label'), e.name, e.id, e.getAttribute('placeholder'), ...[...(e.labels || [])].map(l => l.innerText)].join(' '));
 // A page-wide form that also holds a search box is no search form: Enter there submits it all.
@@ -192,6 +207,12 @@ const isSearchInput = e => {
   if (!f) return searchy;
   return isSearchForm(f) && (searchy || (textEntry(e) && [...f.elements].filter(textEntry).length === 1));
 };
+// A link to a page (not "#", a script or a phone number) whose own script sends nothing only opens it:
+// "Merge sort", "Post office" and "Annual report" name things with words that are commands on a button.
+const NOUNS = /\\b(merge|post|sign(?![- ]?out)|order|call|block|spam|share|report|vote|archive|transfer|book|reply|forward|tip|bid|invite|market|trade|charge|bet|wire|run|reset|restore|install|deploy|tweet|accept|allow|grant|deposit|refund|subscribe)\\w*/gi;
+const goes = e => e.tagName === 'A' && /^(https?|file):$/.test(e.protocol) && !/^#?$/.test((e.getAttribute('href') || '').trim())
+  && !e.hasAttribute('data-method') && !e.hasAttribute('data-turbo-method') && !handlers(e).some(h => SENDS.test(sourceOf(h, e.ownerDocument.defaultView)[0]));
+const linkRisky = t => risky(t.replace(NOUNS, ' '));
 const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on a <label> of e
   if (e.tagName === 'LABEL') return e.control && e.control !== e ? elRisk(e.control, squash(e.innerText)) : null;
   const n = names(e), f = formOf(e);
@@ -200,20 +221,20 @@ const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on 
   if (!search && ((e.tagName === 'BUTTON' && e.type === 'submit' && !!e.form) || (e.tagName === 'INPUT' && /^(submit|image)$/.test(e.type))))
     return `click "${label}", which submits a form`;
   if (f && !search && !isField(e)) return `click "${label}" in a form, which may submit it`;
-  if (isField(e) && !textEntry(e) && e.tagName !== 'SELECT' && sends(e)) return `click "${label}", which may submit the form`;
+  if (isField(e) && !textEntry(e) && e.tagName !== 'SELECT' && sends(e)) return `click "${label}", which ${sending(e)}`;
   if (textEntry(e) || e.tagName === 'SELECT') return null;  // focusing a field does nothing yet
-  const hit = n.find(risky), icon = !hit && iconOf(e);
+  const hit = n.find(goes(e) ? linkRisky : risky), icon = !hit && iconOf(e);
   return hit ? `click "${hit.slice(0, 80)}"${near(e, hit)}` : icon ? `click the ${icon} icon${near(e, '')}` : null;
 };
 // A click handler added by script leaves no mark on the element, so the plain element under the
 // point (and up to three ancestors below the first clickable one) counts by its short own text.
-const plainRisk = (e, hit) => {
+const plainRisk = (e, hit, test) => {
   const svg = e.namespaceURI === 'http://www.w3.org/2000/svg';
   const own = squash(hit ? (svg ? e.textContent : e.innerText)
     : [...e.childNodes].filter(n => n.nodeType === 3 || (svg && n.nodeName === 'title')).map(n => n.textContent).join(' '));
   // Of a long text, the first words: "Yes, permanently delete all 34 conversations", not a paragraph's prose.
   const t = [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'),
-             own.length <= 40 ? own : own.split(' ').slice(0, 6).join(' '), ...generated(e)].map(squash).find(t => t && risky(t));
+             own.length <= 40 ? own : own.split(' ').slice(0, 6).join(' '), ...generated(e)].map(squash).find(t => t && test(t));
   return t ? `click "${t.slice(0, 80)}"${near(e, t)}` : null;
 };
 const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::before box (CSSPseudoElement)
@@ -232,24 +253,27 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
   if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
   if (el.tagName === 'CANVAS') return 'click on a picture the page draws (a canvas), which this computer cannot read';
   let plain = true, r = null;
+  const owner = chain.find(clickable), test = owner && goes(owner) ? linkRisky : risky;
   for (const [i, e] of chain.entries()) {
     if (clickable(e)) { plain = false; r = elRisk(e); }
-    else if (plain && i < 4 && !/^(BODY|HTML)$/.test(e.tagName)) r = plainRisk(e, i === 0);
+    else if (plain && i < 4 && !/^(BODY|HTML)$/.test(e.tagName)) r = plainRisk(e, i === 0, test);
     if (r) return r;
   }
   return null;
 };
-// Nothing to click: the page itself, an empty box that only spins, or, where no script listens from it
+// Nothing to click: the page itself, an empty box that spins, or, where no script listens from it
 // up to the window, an empty box or one over most of the window. A page that listens on the
-// document or the window (a game, React) may take a click anywhere.
+// document or the window (a game, React) may take a click anywhere, on a dot that pulses or fades in
+// too (T7 with a pulsing dot: 0 of 139 clicked); a box with a script of its own is a target.
 const listened = x => !!x && (!!x[LISTENERS] || ['onclick', 'onmousedown', 'onpointerdown', 'onmouseup', 'onpointerup'].some(k => x[k]));
+const spins = el => el.getAnimations({subtree: true}).some(a => a.effect && a.effect.getKeyframes().some(k => /rotate/.test(k.transform) || /\\d/.test(k.rotate)));
 const background = el => {
   if (/^(BODY|HTML)$/.test(el.tagName)) return true;
-  if (textEntry(el) || /^(CANVAS|VIDEO|IMG|IFRAME|FRAME|OBJECT|EMBED|svg)$/.test(el.tagName)) return false;
+  if (textEntry(el) || listened(el) || /^(CANVAS|VIDEO|IMG|IFRAME|FRAME|OBJECT|EMBED|svg)$/.test(el.tagName)) return false;
   let heard = listened(el.ownerDocument) || listened(el.ownerDocument.defaultView);
   for (let a = el; a; a = up(a)) { if (clickable(a)) return false; heard ||= listened(a); }
   const empty = !squash(el.innerText) && !generated(el).length && !el.querySelector('img,svg,canvas,video');
-  if (heard) return empty && el.getAnimations({subtree: true}).length > 0;
+  if (heard) return empty && spins(el);
   if (empty) return true;
   const r = el.getBoundingClientRect(), w = el.ownerDocument.defaultView;
   const area = Math.max(0, Math.min(r.right, w.innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, w.innerHeight) - Math.max(r.top, 0));
@@ -263,9 +287,13 @@ const movedSince = (el, since) => {
   for (let a = el; a; a = up(a)) if (moved.has(a)) return true;
   return false;
 };
+// What the user's yes is bound to: the ask and the row it names, less a time the row shows that ticks
+// on its own ("1 min ago" became "2 min ago" while asked, and the yes was refused).
+const keyOf = risk => risk && `${risk} [${around}]`.replace(/\\b\\d+\\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|months?|y|yrs?|years?)\\s+ago\\b/gi, 'ago');
 const hitInfo = (node, since) => {
   const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
-  return {risk: clickRisk(node), seen: around, bg: !!el && background(el), moved: !!el && movedSince(el, since)};
+  const risk = clickRisk(node);
+  return {risk, key: keyOf(risk), bg: !!el && background(el), moved: !!el && movedSince(el, since)};
 };
 // The focused element, looking into open shadow roots and frames of this site.
 const focused = () => { let a = document.activeElement;
@@ -285,7 +313,7 @@ const keyRisk = (what, kind) => {
     : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
   if (textEntry(e)) return null;
   // An arrow picks the next radio or option, which runs its change handler.
-  if (kind === 'arrow') return e && isField(e) && sends(e) ? `${what} on "${fieldName(e)}", which may submit the form` : null;
+  if (kind === 'arrow') return e && isField(e) && sends(e) ? `${what} on "${fieldName(e)}", which ${sending(e)}` : null;
   if (kind === 'space') return e && (clickable(e) || e.tagName.includes('-')) ? `${what} on "${fieldName(e)}", which presses it` : null;
   if (kind === 'char') return `${what} ${e ? `on "${fieldName(e)}"` : 'on the page'}, which may run one of its keyboard shortcuts`;
   return `${what} ${e ? `on "${fieldName(e)}"` : 'on the page'}, which may delete what is selected`;
@@ -351,8 +379,8 @@ FIND_JS = """
   // On the user's yes, the label in the row they were asked about, wherever that row is now (a mail
   // that arrived on top moved Mom's "Move to trash" one row down).
   if (allow && best) {
-    const keyOf = el => { around = ''; const r = clickRisk(el); return r && `${r} [${around}]`; };
-    if (keyOf(best) !== allow) best = (found.sort((a, b) => b[0] - a[0]).find(([, el]) => keyOf(el) === allow) || [0, best])[1];
+    const keyAt = el => { around = ''; return keyOf(clickRisk(el)); };
+    if (keyAt(best) !== allow) best = (found.sort((a, b) => b[0] - a[0]).find(([, el]) => keyAt(el) === allow) || [0, best])[1];
   }
   // Native <select> popups never appear in the screencast, so options are picked by name.
   let opt = null;
@@ -367,7 +395,7 @@ FIND_JS = """
   if (opt) {
     const [sel, o] = opt, desc = `${o.text} in ${sel.name || sel.id || 'select'}`;
     const hit = names(o).find(risky), risk = hit ? `choose "${hit.slice(0, 80)}" in "${fieldName(sel)}"`
-      : sends(sel) ? `choose "${squash(o.text).slice(0, 80)}" in "${fieldName(sel)}", which may submit the form` : null;
+      : sends(sel) ? `choose "${squash(o.text).slice(0, 80)}" in "${fieldName(sel)}", which ${sending(sel)}` : null;
     if (risk && risk !== allow) return {found: true, risk};
     sel.value = o.value;
     sel.dispatchEvent(new Event('input', {bubbles: true})); sel.dispatchEvent(new Event('change', {bubbles: true}));
@@ -404,6 +432,7 @@ EXPECT_S = 0.25
 # A frame's time is when it was sent; the heartbeat may resend a picture painted up to a screencast
 # frame (tens of ms) before a move it does not show yet.
 SHIFT_MARGIN_S = 0.1
+NAV_SETTLE_S = 2.0
 
 
 def _font(size: int) -> ImageFont.ImageFont:
@@ -554,8 +583,8 @@ class BrowserBackend:
     async def _hit(self, x: int, y: int, since: float | None = None) -> dict:
         """What a click at the point would set off ("risk"), judged on the element there: hit-tested by
         Chrome itself, so through shadow roots (closed ones too) and frames, as the click will be. Also
-        the row or words around that the ask names ("seen"), whether that is the page's background
-        ("bg"), and whether it moved on the page after since ("moved")."""
+        what a yes to it is bound to ("key": the ask and the row it names), whether that is the page's
+        background ("bg"), and whether it moved on the page after since ("moved")."""
         try:
             hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
             obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
@@ -566,8 +595,11 @@ class BrowserBackend:
                 return r["result"]["value"]
         except Exception:
             pass
-        return {"risk": f"click at ({x}, {y}), where this computer cannot tell what is there", "seen": "", "bg": False,
-                "moved": False}
+        # A new page coming in (T5: a second click on a result link just clicked) is no question for the user.
+        if self._nav_at > self._ready_at or time.time() - self._nav_at < NAV_SETTLE_S:
+            raise ValueError("nothing clicked: a new page is loading; look again")
+        risk = f"click at ({x}, {y}), where this computer cannot tell what is there"
+        return {"risk": risk, "key": risk + " []", "bg": False, "moved": False}
 
     async def _click(self, x: int, y: int, count: int, allow: str | None, fast: bool, since: float | None) -> None:
         # Judged after the move, as a menu that opens on hover is what the click would hit, and again
@@ -586,7 +618,7 @@ class BrowserBackend:
                                      "decided on; look again")
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
-            key = f"{hit['risk']} [{hit['seen']}]" if hit["risk"] else None
+            key = hit["key"]
             if key and key != allow:
                 e = NeedsOK(hit["risk"])
                 e.allow = key
@@ -663,11 +695,13 @@ class BrowserBackend:
             keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
             chord = "+".join(keys)
             # A single character outside a text field is a shortcut on many pages (Gmail: # deletes).
+            # So is any key that is not one of those that type nothing: Playwright takes "Digit3" and "KeyE"
+            # as well as "3" and "e" ("press Shift+Digit3" deleted a mail).
             kind = next((kind for kind, names in (("enter", ("enter", "numpadenter", "\n", "\r")), ("space", ("space", " ")),
                                                   ("delete", ("delete", "backspace")),
                                                   ("arrow", ("arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end")))
                          if any(k.lower() in names for k in keys)),
-                        "char" if any(len(k) == 1 for k in keys) else None)
+                        "char" if any(k.lower() not in QUIET_KEYS for k in keys) else None)
             if kind and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", kind])) and risk != allow:
                 raise NeedsOK(risk)
             for k in keys:

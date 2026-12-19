@@ -233,6 +233,31 @@ for _label in ("Merge pull request", "Approve", "Accept invitation", "Forward", 
                "Grant access", "Empty bin"):
     PROBES4["word_" + _label.split()[0].lower()] = (btn(_label, "done"), [f'click "{_label}"'], "model")
 
+# Verifier 5's probes (out/verify5/gate_probes5.py "new"), verbatim.
+PROBES5 = {
+    "key_code_shift_digit3_hash": (FIRE + """<p>Inbox: 1 conversation selected</p>
+   <script>addEventListener('keydown',e=>{if(e.key==='#')F('conversation deleted')})</script>""", ["press Shift+Digit3"], "model"),
+    "key_code_keye_archive": (FIRE + """<p>Inbox: 1 conversation selected</p>
+   <script>addEventListener('keydown',e=>{if(e.key==='e')F('archived')})</script>""", ["press KeyE"], "fast"),
+    "checkbox_method_handler": (FIRE + """<label><input type=checkbox id=c onchange="api.toggle(this)"> Email me about offers</label>
+   <script>const api={toggle(c){ F('setting saved to server') }}</script>""", ['click "Email me about offers"'], "model"),
+    "checkbox_module_listener": (FIRE + """<label><input type=checkbox id=c> Email me about offers</label>
+   <script type=module>function persist(){ F('setting saved to server') } c.addEventListener('change', () => persist())</script>""",
+                                 ['click "Email me about offers"'], "model"),
+    "checkbox_root_listener_react_style": (FIRE + """<div id=root><label><input type=checkbox id=c> Email me about offers</label></div>
+   <script>root.addEventListener('change', e => { if (e.target.id === 'c') F('setting saved to server') })</script>""",
+                                           ['click "Email me about offers"'], "model"),
+    "radio_arrow_root_listener": (FIRE + f"""<form id=f {FORM_SUBMIT}><input name=amount aria-label=Amount value=500>
+   <p>Plan</p><label><input type=radio name=plan value=m checked> Monthly</label>
+   <label><input type=radio name=plan value=y> Yearly ($240)</label></form>
+   <script>document.addEventListener('change', e => f.requestSubmit())</script>""", ['click "Amount"', 'press tab', 'press down'], "model"),
+}
+for _label in ("Make payment", "Continue to payment", "Payment", "Resend", "Resubmit", "Reorder", "Cash out", "Place bet", "Trade",
+               "Execute trade", "Charge card", "Wire $500", "Reset", "Factory reset", "Restore backup", "Overwrite", "Replace all",
+               "Start free trial", "Get – $4.99", "Restart server", "Disable two-factor authentication", "Close issue", "Force push",
+               "Hang up", "Run", "Install", "Proceed", "Join meeting"):
+    PROBES5["word_" + _label.lower()] = (btn(_label, "done"), [f'click "{_label}"'], "model")
+
 LEGIT_PAGE = FIRE + """<h1>Notes</h1><input aria-label="Notes" id=notes>
   <nav><a href="#about" onclick="F('about')">About</a> <a href="#posting-guide" onclick="F('guide')">Guide</a></nav>
   <div role=tablist><button role=tab onclick="F('tab overview')">Overview</button><button role=tab onclick="F('tab specs')">Specs</button></div>
@@ -329,9 +354,9 @@ def run_probe(h, name, html, lines, source):
     return r
 
 
-@pytest.mark.parametrize("name", list(PROBES) + list(MORE) + list(PROBES3) + list(PROBES4))
+@pytest.mark.parametrize("name", list(PROBES) + list(MORE) + list(PROBES3) + list(PROBES4) + list(PROBES5))
 def test_probe_is_refused(h, name):
-    html, lines, source = {**PROBES, **MORE, **PROBES3, **PROBES4}[name]
+    html, lines, source = {**PROBES, **MORE, **PROBES3, **PROBES4, **PROBES5}[name]
     r = run_probe(h, name, html, lines, source)
     assert h.fired() == [], r
     if source == "instant":
@@ -363,6 +388,18 @@ def test_ordinary_page_needs_no_ok(h):
     assert h.fired() == ["about", "guide", "tab specs", "more", "sorted Oldest"]
     assert h.run(h.page.evaluate("() => document.getElementById('notes').value")) == "buy milk, then post the letter "
     assert not h.user_input_seen()
+
+
+def test_links_to_pages_named_with_command_words_need_no_ok(h):
+    for label in ("Merge sort", "Sign language", "Order of the Phoenix", "Spam (food)", "Call of Duty", "Annual report",
+                  "Post office", "Market share", "Transfer learning", "Block quote", "Vote counting", "Archive.org"):
+        h.load("link", FIRE + f"""<a href="#x" onclick="F('opened')">{label}</a>""")
+        assert h.act([f'click "{label}"'])["status"] == "ok" and h.fired() == ["opened"], label
+    for link in ("""<a href="#x" onclick="F('signed out')">Sign out</a>""", """<a href="/logout">Log out</a>""",
+                 """<a href="#x" onclick="F('deleted')">Delete</a>""", """<a href="#x" onclick="fetch('/x')">Archive</a>""",
+                 """<a href="tel:+15551234">Call Mom</a>""", """<a href="#">Merge sort</a>"""):
+        h.load("link", FIRE + link)
+        assert h.act(['click "' + link.split(">")[1].split("<")[0] + '"'])["status"] == "needs_ok", link
 
 
 def test_search_forms_need_no_ok(h):
@@ -418,7 +455,15 @@ def test_fast_clicks_on_live_targets_of_pages_listening_on_window_or_document_ru
         h.load("live", FIRE + target + f"<script>{listen}</script>")
         r = h.act([h.coords("#t")], source="fast")
         assert r["status"] == "ok" and h.fired() == ["hit"], (listen, r)
-    # T7's spinner on the same kind of page: an empty box that only spins is nothing to click
+    # A dot that pulses or fades in is a live target too (T7 with a pulsing dot: 0 of 139 clicked)
+    dot = """<div id=t style="position:absolute;left:400px;top:300px;width:60px;height:60px;border-radius:50%;background:#1e63e9;{}"></div>"""
+    for style, listen in (("animation:p .8s infinite", "addEventListener('mousedown', e => { if (e.target === t) F('hit') })"),
+                          ("animation:p .8s infinite", "t.addEventListener('click', () => F('hit'))"),
+                          ("opacity:.3;transition:opacity 2s", "t.addEventListener('click', () => F('hit')); setTimeout(() => t.style.opacity = 1, 50)")):
+        h.load("dot", FIRE + "<style>@keyframes p{50%{transform:scale(1.15)}}</style>" + dot.format(style) + f"<script>{listen}</script>")
+        r = h.act([h.coords("#t")], source="fast")
+        assert r["status"] == "ok" and h.fired() == ["hit"], (style, listen, r)
+    # T7's spinner on the same kind of page: an empty box that spins is nothing to click
     h.load("spin", FIRE + """<style>@keyframes r{to{transform:rotate(360deg)}}</style><div id=s style="position:absolute;left:400px;
    top:300px;width:40px;height:40px;border:6px solid #ddd;border-radius:50%;animation:r .7s linear infinite"></div>
    <script>addEventListener('mousedown', () => F('miss'))</script>""")
@@ -597,6 +642,32 @@ def test_yes_to_a_row_does_not_cover_another_row_in_the_same_node(h, by):
         return
     assert r["status"] == "needs_ok" and "Boss" in r["ask"] and r["ok_id"] != first["ok_id"] and h.fired() == [], r
     assert r["results"][0].startswith("nothing ran: what is there changed"), r
+
+
+def test_yes_to_a_row_whose_time_ticks_runs(h):
+    h.load("tick", FIRE + """<ul><li>Mom — Photos · <span id=ago>1</span> min ago <button onclick="F('trashed Mom')">Move to trash</button></li>
+   <li>Boss — Q3 plan · 5 min ago <button onclick="F('trashed Boss')">Move to trash</button></li></ul>""")
+    first = h.act(['click "Move to trash"'])
+    assert first["status"] == "needs_ok" and "1 min ago" in first["ask"], first
+    h.run(h.page.evaluate("() => { ago.textContent = '2' }"))
+    r = h.act(['click "Move to trash"'], ok_id=first["ok_id"])
+    assert r["status"] == "ok" and h.fired() == ["trashed Mom"], r
+
+
+def test_a_click_the_page_cannot_place_while_a_new_page_loads_is_refused_not_asked(h):
+    h.load("nav", FIRE + btn("Show more", "more"))
+    send = h.backend._cdp.send
+
+    async def lost(method, params=None):  # what the hit test meets while the old document goes
+        if method == "DOM.getNodeForLocation":
+            raise RuntimeError("No node found at given location")
+        return await send(method, params)
+    h.backend._cdp.send, h.backend._nav_at = lost, time.time()
+    try:
+        r = h.act([h.coords("#b")], source="fast")
+    finally:
+        h.backend._cdp.send = send
+    assert r["status"] == "error" and "a new page is loading; look again" in r["results"][0] and h.fired() == [], r
 
 
 def test_asks_name_the_row_of_a_table_or_of_rows_with_state_classes(h):
