@@ -17,5 +17,14 @@ trap 'kill $WEB 2>/dev/null' EXIT
 if [ "$MODE" = desktop ]; then
   python -m sky.desktop --check
 fi
+# Agents are auto-dispatched only when a room is created, so start from a fresh room.
+python -c "
+import asyncio
+from livekit import api
+async def main():
+    lk = api.LiveKitAPI('http://localhost:7880', 'devkey', 'secret')
+    await lk.room.delete_room(api.DeleteRoomRequest(room='skydive'))
+    await lk.aclose()
+asyncio.run(main())" 2>/dev/null || true
 echo "voice page: http://localhost:8765"
 python -m sky.client --backend "$MODE" --room skydive --start-url https://www.google.com --log out/live/client.jsonl
