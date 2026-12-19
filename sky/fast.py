@@ -295,7 +295,8 @@ class FastExecutor:
         if self.http is None:
             await self.warm()
         history: list[str] = []
-        # seen: (thumb, cells that had kept still for ANIM_S) of the frame the model last answered "wait" to
+        # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
+        # ANIM_S, whether it was a fresh change, and the cells the last click changed (own, until own_until)
         after, seen, recheck = self._settled, None, 0.0
         acted, own, own_until, decided_on = time.time(), False, 0.0, None
         while len(history) < max_steps:  # waiting on a loading page costs no step
@@ -333,9 +334,8 @@ class FastExecutor:
                 self.log("fast_own_mark", line=s.line)
                 s.line = "wait"
             if s.line in ("", "wait") or (repeat and s.line == "done"):
-                # The first frame of a new screen can reach the model half-encoded (it once said wait to a
-                # blurred button and, the screen then still, waited 5 s): look again 0.1 s later. Any
-                # other wait gets a look every RECHECK_S even if nothing changes.
+                # After a fresh change, any newer frame gets a look from 0.1 s on (see _next_frame);
+                # otherwise a small change gets one after RECHECK_S.
                 seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": changed, "own": own, "own_until": own_until}
                 recheck = ts + (0.1 if changed else RECHECK_S)
                 continue
