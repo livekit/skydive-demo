@@ -64,9 +64,9 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
 def test_repeating_goal_goes_on_after_done(monkeypatch):
     t0 = time.time()
 
-    def thumb(frame):  # a new target in a new place every 0.2 s
+    def thumb(frame):  # a new target in a new place every 0.55 s, after the click's own changes
         th = np.zeros((10, 10))
-        th.flat[int((time.time() - t0) / 0.2) % 100] = 100.0
+        th.flat[int((time.time() - t0) / 0.55) % 100] = 100.0
         return th
     out, sent = run(monkeypatch, ["click 1 1", "done", "click 2 2", "done", "click 3 3"], [], repeat=True, thumb=thumb)
     assert sent == [["click 1 1"], ["click 2 2"], ["click 3 3"]] and out.startswith("stopped: nothing to do")

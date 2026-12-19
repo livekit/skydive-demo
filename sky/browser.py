@@ -252,12 +252,14 @@ FIND_JS = """
 """
 
 # A ring where the agent acts, so both the person watching and the model see it. It has
-# pointer-events: none, so it is never what a click hits.
+# pointer-events: none, so it is never what a click hits. It jumps to the point: gliding there, it
+# was still on its way in the executor's first frame after a click (sky/fast.py masks what a
+# click changed), and the model then clicked it as a new target.
 CURSOR_JS = """
 ([x, y]) => {
   let c = document.getElementById('__skyCursor');
   if (!c) { c = document.createElement('div'); c.id = '__skyCursor';
-    c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:left .12s,top .12s,opacity .6s';
+    c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:opacity .6s';
     document.documentElement.appendChild(c); }
   c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
   clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);

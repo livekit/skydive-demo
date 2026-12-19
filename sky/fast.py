@@ -27,7 +27,7 @@ A red ring marks where you clicked last; it is not part of the page.
 Reply with exactly one command and nothing else. The commands, with examples:
 click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
 click "Training"     picks the option "Training" in a dropdown, without opening it
-click 500 300        click the point 500/1000 across and 300/1000 down the screenshot, for things without text
+click X Y            click the point X/1000 across and Y/1000 down the screenshot, for things without text
 type "Ada" into "Name"   click the field showing this text or placeholder, then type
 type "hello world"   type into the field that already has the cursor
 press enter          also: press tab, press escape, press backspace
@@ -55,11 +55,15 @@ ANIM_S = 1.0
 # Changes in cells that keep moving don't count: each look keeps the model busy ~160 ms, and a
 # target that comes meanwhile waits for it (T7: a spinner turns 0.3-0.8 s before each button).
 RECHECK_S = 0.5
-# A repeating goal's own click: the cells it changed (the target going away, the cursor ring)
-# are left out of the change test while the ring fades (sky/browser.py: it holds 1.5 s, then
-# fades over 0.6 s), seconds after the first frame after the click; left out for longer, a new
-# target in the same place went unseen (T7). A click there by coordinates is taken as wait until then.
-RING_FADE_S = (1.3, 2.3)
+# A repeating goal's own click: the cells it changes (the target going away, the cursor ring) are
+# gathered from the frames of its first OWN_GATHER_S, and until the ring is gone (sky/browser.py:
+# it holds 1.5 s, then fades over 0.6 s) a change there counts only above OWN_CHANGED: the ring
+# moves its cells by 24-32, a new T7 button by 150. Left out all along, a new button in the same
+# place went unseen (T7); left in, each look at them was a chance to click the ring as a new
+# target. A click on them by coordinates is taken as wait until then.
+OWN_GATHER_S = 0.4
+OWN_S = 2.3
+OWN_CHANGED = 60
 SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
@@ -283,10 +287,16 @@ class FastExecutor:
                 return frame, ts, th, True
             # Still at the look, or still since for ANIM_S (a spinner that stopped, with a button in its place).
             counts = seen["quiet"] | (self._moved < ts - ANIM_S)
-            if seen["own_from"] < ts < seen["own_until"] and seen["own"].shape == counts.shape:
-                counts &= ~seen["own"]
-            diff = np.abs(th - seen["th"])[counts]
-            changed = bool((diff > CHANGED).any())
+            diff = np.abs(th - seen["th"])
+            if (own := seen["own"]) and th.shape == own["cells"].shape and ts - own["t0"] < OWN_S:
+                if ts - own["t0"] < OWN_GATHER_S:  # the first frame after the click can come before all of it shows
+                    own["cells"] |= _grow(np.abs(th - own["ref"]) > MOVED)
+                changed = bool((diff[own["cells"]] > OWN_CHANGED).any())
+                counts &= ~own["cells"]
+            else:
+                changed = False
+            diff = diff[counts]
+            changed = changed or bool((diff > CHANGED).any())
             # The first frame of a new screen can reach the model half-encoded (it once said wait to a
             # blurred button and, the screen then still, waited 5 s): after a change, any newer frame.
             if changed or (ts > recheck and (seen["fresh"] or (diff > MOVED).any())):
@@ -300,7 +310,7 @@ class FastExecutor:
         # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
         # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
         after, seen, recheck = self._settled, None, 0.0
-        acted, own, own_from, own_until, decided_on = time.time(), False, 0.0, 0.0, None
+        acted, own, decided_on = time.time(), None, None
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
@@ -311,15 +321,14 @@ class FastExecutor:
                 return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
-                own, own_from, own_until = _grow(np.abs(th - decided_on) > MOVED), ts + RING_FADE_S[0], ts + RING_FADE_S[1]
-                if own.mean() > 0.1:  # a new page, not the click's own mark
-                    own = False
-                else:
+                cells = _grow(np.abs(th - decided_on) > MOVED)
+                own = {"cells": cells, "t0": ts, "ref": decided_on} if cells.mean() <= 0.1 else None  # else a new page
+                if own:
                     # What is new here is the click's own doing: asked about it, the model clicked its
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
                     # the next change is measured from; a missed target gets a look at the next frame.
                     decided_on, seen, after = None, {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": True,
-                                                     "own": own, "own_from": own_from, "own_until": own_until}, ts
+                                                     "own": own}, ts
                     recheck = ts + 0.1
                     continue
             decided_on = None
@@ -330,7 +339,7 @@ class FastExecutor:
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
-            if repeat and ts < own_until and _hits(s.line, own):
+            if repeat and own and ts - own["t0"] < OWN_S and _hits(s.line, own["cells"]):
                 # It took the red ring of its own last click for a new target and clicked it again
                 # and again (T7s: 53 misclicks in 30 targets).
                 self.log("fast_own_mark", line=s.line)
@@ -338,8 +347,7 @@ class FastExecutor:
             if s.line in ("", "wait") or (repeat and s.line == "done"):
                 # After a fresh change, any newer frame gets a look from 0.1 s on (see _next_frame);
                 # otherwise a small change gets one after RECHECK_S.
-                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": changed, "own": own, "own_from": own_from,
-                        "own_until": own_until}
+                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": changed, "own": own}
                 recheck = ts + (0.1 if changed else RECHECK_S)
                 continue
             if s.line == "done":
