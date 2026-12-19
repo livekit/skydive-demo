@@ -10,7 +10,7 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 - [x] Desktop backend: capture, CGEvent injection, event tap, permission self-check (worker) — 86 pure tests pass; live run needs your permissions
 - [x] Voice web page + run.sh (lead) — page joins the room and shows the computer's screen; mic untested (blocked in the built-in browser)
 - [ ] Test harness: say → WAV → mic track, T1–T4, takeover tests, latency table (lead)
-- [ ] Verifier pass, fixes, re-verify (verifier)
+- [~] Verifier pass, fixes, re-verify (verifier) — pass 1 done: 19 findings, all fixed or recorded (see Decisions 7–10); model-free check now covers takeover mid-command; re-verify after model runs
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
@@ -19,6 +19,11 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 3. Local `livekit-server --dev` instead of a LiveKit Cloud project. Switching costs a URL and key.
 4. Gemini 4 Live as the model (route A). Self-hosted route B is out of scope for this run.
 5. Click coordinates from the model are 0-1000 normalized (Gemini's native convention), mapped to frame pixels by the client. Switching to pixel coordinates is a one-line change in client.py.
+7. A model command counts as decided on the newest frame the model had for at least 0.5 s before the tool call (SKY_REACTION_S). Stricter than receive time; more nacks right after you take over, which is the point.
+8. Instant commands fire on final transcripts only (Deepgram endpointing 100 ms), so "scroll down to the comments" goes to the model. Costs about 100–300 ms on instant latency.
+9. Gemini tools set to BLOCKING: one act at a time. Switching back to NON_BLOCKING lets the model talk while acting but allows overlapping acts.
+10. T4 uses "Raspberry Pi" instead of BRIEF's "LiveKit": Wikipedia may have no LiveKit article. T1 also counts a direct `open en.wikipedia.org/wiki/WebRTC` as a pass. The smoke check for deliverable 1 is tests/check_client.py plus the agent-join wait in run_task.
+11. Known limit: in the headed browser, clicks on Chromium's own address bar or tabs are invisible to takeover detection; a `wait N` line runs to the end before the next line is refused.
 6. Desktop-mode worker's choices (16, listed in its report) accepted as is; notable: label clicks set AXManualAccessibility on the frontmost app (Chrome turns on its accessibility tree), scroll counts as user input, and the agent's cursor is drawn into frames.
 
 ## Waiting on you
@@ -32,8 +37,8 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 - Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
-- Model-free client check: fill by label ok, stale command nacked, Esc registered in 2 ms, scroll RPC round trip 32–49 ms → out/check/checks.json, `python -m tests.check_client`
-- Grammar/parser tests 4/4 → `pytest tests/test_grammar.py`
+- Model-free client check, 16/16 true after fixes: fill by label, select option by name, stale command nacked, input or Esc in the middle of a command stops its remaining lines, the agent's own clicks/keys/scrolls never count as the user, Esc registered in 2 ms, scroll RPC round trip 28–51 ms → out/check/checks.json, `python -m tests.check_client`
+- Unit tests 90/90 (grammar, parser, desktop pure logic) → `pytest tests`
 
 ## Surprises
 - The X article Roy sent (2026-12-15, static analysis of Skydive 26.1213) independently confirms LiveKitWebRTC activity in Skydive's system logs, and adds details used in this design: commands carry `inputVideoCaptureNTPMilliseconds` so the client can refuse clicks decided on stale frames; `ModelVideoCadence` with `fpsCap` and `forceNextFrame`; `CommandTiming` split into capture→ready, ready→start, execution.
