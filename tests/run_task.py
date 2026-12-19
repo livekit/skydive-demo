@@ -21,10 +21,13 @@ from sky.client import Computer
 from sky.log import EventLog
 
 FORM = "file://" + str(Path(__file__).parent / "pages" / "form.html")
+# A blank tab, not google.com: Google answers repeated automated searches with its bot check
+# (/sorry), which the agent must not solve, so runs failed on Google instead of on the agent.
+START = "file://" + str(Path(__file__).parent / "pages" / "start.html")
 WIKI = "https://en.wikipedia.org/wiki/"
 
 TASKS = {
-    "t1": {"start": "https://www.google.com/", "timeout": 45,
+    "t1": {"start": START, "timeout": 45,
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC.")],
            "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/WebRTC$", s["url"])},
     "t2": {"start": FORM, "timeout": 60,
@@ -44,16 +47,16 @@ TASKS = {
     "t3b": {"start": WIKI + "WebRTC", "timeout": 20,
             "steps": [(1, "open", WIKI + "Opus_(audio_format)"), (4, "say", "Go back.")],
             "ok": lambda s, ev: s["url"].endswith("/wiki/WebRTC")},
-    "t4": {"start": "https://www.google.com/", "timeout": 50,
+    "t4": {"start": START, "timeout": 50,
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+1.0", "say", "No, wait. Search for Raspberry Pi instead.")],
            # lands on the new target, and nothing from the old plan runs once the correction is heard
            "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/Raspberry_Pi$", s["url"]) and not old_plan_after(ev)},
-    "t5": {"start": "https://www.google.com/", "timeout": 30,
+    "t5": {"start": START, "timeout": 30,
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "user_input", None)],
            "ok": lambda s, ev: True},  # judged by the takeover check below
-    "t6": {"start": "https://www.google.com/", "timeout": 30,
+    "t6": {"start": START, "timeout": 30,
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "esc", None)],
            "ok": lambda s, ev: True},
@@ -72,23 +75,32 @@ def load(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.open()] if path.exists() else []
 
 
+async def join(name: str, run_dir: Path, headed: bool, record: bool, log: EventLog):
+    """The server dispatches the agent only when a room is created, and skips the dispatch when
+    the worker reports full CPU ("no servers available"), which happens on this busy Mac. So a
+    room the agent hasn't joined in 15 s is abandoned for a fresh one."""
+    for _ in range(4):
+        room = f"t-{name}-{int(time.time() * 1000) % 10_000_000}"
+        backend = BrowserBackend(headless=not headed, start_url=TASKS[name]["start"],
+                                 record_dir=str(run_dir / "video") if record else None)
+        pc = Computer(backend, room, log)
+        await pc.start(os.environ.get("LIVEKIT_URL", "ws://localhost:7880"), with_mic=True)
+        t0 = time.time()
+        while time.time() - t0 < 15:
+            if any(p.identity.startswith("agent") for p in pc.room.remote_participants.values()):
+                log("agent_joined")
+                return room, backend, pc
+            await asyncio.sleep(0.2)
+        log("agent_not_dispatched", room=room)
+        await pc.close()
+    raise RuntimeError("agent never joined")
+
+
 async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict:
     t = TASKS[name]
-    room = f"t-{name}-{int(time.time() * 1000) % 10_000_000}"
     run_dir.mkdir(parents=True, exist_ok=True)
     log = EventLog(str(run_dir / "client.jsonl"))
-    backend = BrowserBackend(headless=not headed, start_url=t["start"],
-                             record_dir=str(run_dir / "video") if record else None)
-    pc = Computer(backend, room, log)
-    await pc.start(os.environ.get("LIVEKIT_URL", "ws://localhost:7880"), with_mic=True)
-
-    # Give the agent time to join and receive frames before speaking.
-    t0 = time.time()
-    while not any(p.identity.startswith("agent") for p in pc.room.remote_participants.values()):
-        if time.time() - t0 > 20:
-            raise RuntimeError("agent never joined")
-        await asyncio.sleep(0.2)
-    log("agent_joined")
+    room, backend, pc = await join(name, run_dir, headed, record, log)
 
     first_action: list[float] = []
     orig = pc.log
@@ -131,7 +143,8 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     events = load(run_dir / "client.jsonl")
     ok = bool(t["ok"](state, events))
     verdict = {"task": name, "room": room, "ok": ok, "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
-               "fields": state.get("fields"), "seconds": round(time.time() - start, 1)}
+               "fields": state.get("fields"), "seconds": round(time.time() - start, 1),
+               "load": round(os.getloadavg()[0], 1)}  # other work on this Mac slows every latency
     if name in ("t5", "t6"):
         verdict.update(takeover_check(events, load(Path(os.environ.get("SKY_LOG_DIR", "out/agent")) / f"{room}.jsonl"),
                                       stop=name == "t6"))

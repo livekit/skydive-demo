@@ -13,13 +13,16 @@ import time
 import uuid
 from collections import deque
 
+import numpy as np
+
 from google.genai import types
 from livekit import rtc
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli, function_tool, stt
+from livekit.agents import vad as vad_events
 from livekit.agents.utils import images
 from livekit.agents.voice import io as vio
 from livekit.agents.voice import room_io
-from livekit.plugins import deepgram, google
+from livekit.plugins import deepgram, google, silero
 
 from . import grammar
 from .log import EventLog
@@ -30,10 +33,14 @@ BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
 BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
+VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
+CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
 
 Act with the `act` tool as soon as the request is clear, even before the user finishes speaking. Harmless steps need no permission. Put several steps in one call when you can (for example: click the search field, type, press enter). After acting, look at the next frames to check the result and continue until the task is done.
+
+When the user names a website, go there with `open` (for example: open wikipedia.org) and use that site's own search box. Never type into a search engine unless the user asks for a web search.
 
 Command lines for `act`, one action per line:
   click "visible label"      prefer this: the text, placeholder or name of a button, link or field
@@ -194,13 +201,46 @@ class Sky(Agent):
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
     stream = dg.stream()
+    vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     async def pump_audio() -> None:
+        # Logs where the agent's audio turns loud and quiet (100 ms hold), to split latency into
+        # transport, VAD and Deepgram.
+        loud, quiet_since = False, None
         async for ev in audio:
             stream.push_frame(ev.frame)
+            vad.push_frame(ev.frame)
+            now = time.time()
+            if np.abs(np.frombuffer(ev.frame.data, dtype=np.int16)).max() > 1000:
+                quiet_since = None
+                if not loud:
+                    loud = True
+                    ctrl.log("mic_loud")
+            elif loud:
+                quiet_since = quiet_since or now
+                if now - quiet_since >= 0.1:
+                    loud = False
+                    ctrl.log("mic_quiet", since=quiet_since)
+
+    async def finalize_on_silence() -> None:
+        # Deepgram's own endpointing answers ~1 s after the user stops; a Finalize sent the
+        # moment our VAD hears silence gets the final transcript back in a few hundred ms.
+        async for ev in vad:
+            if ev.type == vad_events.VADEventType.END_OF_SPEECH:
+                ctrl.log("vad_end", speech_s=round(ev.speech_duration, 2))
+                stream.flush()
+
+    async def loop_lag() -> None:
+        while True:
+            t = time.perf_counter()
+            await asyncio.sleep(0.02)
+            if (lag := time.perf_counter() - t - 0.02) > 0.05:
+                ctrl.log("loop_lag", ms=round(1000 * lag))
 
     task = asyncio.create_task(pump_audio())
+    vad_task = asyncio.create_task(finalize_on_silence())
+    lag_task = asyncio.create_task(loop_lag())
     try:
         async for ev in stream:
             if ev.type in (stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.FINAL_TRANSCRIPT):
@@ -216,6 +256,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 ctrl.log("stt_end_of_speech")
     finally:
         task.cancel()
+        vad_task.cancel()
+        lag_task.cancel()
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -272,10 +314,11 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(
         agent=Sky(ctrl),
         room=ctx.room,
-        room_options=room_io.RoomOptions(participant_identity=voice_from, video_input=False),
+        room_options=room_io.RoomOptions(participant_identity=voice_from, video_input=False,
+                                        close_on_disconnect=False),  # a page reload must not end the session
     )
     session.input.video = pump
-    log("agent_ready", room=ctx.room.name, voice_from=voice_from)
+    log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE)
 
 
 async def _read_screen(track: rtc.Track, pump: ScreenPump) -> None:
@@ -285,6 +328,7 @@ async def _read_screen(track: rtc.Track, pump: ScreenPump) -> None:
 
 
 if __name__ == "__main__":
-    # One local demo machine that is often busy: the default 0.7 CPU threshold made the worker
-    # refuse most test rooms while other work ran.
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, load_threshold=float("inf"), num_idle_processes=1))
+    # One local demo machine that other work keeps near 100% CPU: the server routes jobs by
+    # (1 - load), and slow imports blew the 10 s process-init timeout, so rooms got no agent.
+    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, load_fnc=lambda *_: 0.0, load_threshold=float("inf"),
+                              initialize_process_timeout=60, num_idle_processes=2))
