@@ -104,8 +104,10 @@ class ScreenPump(vio.VideoInput):
 
 
 # Gemini sometimes says it is about to act ("I'll select the training track", "Opening
-# Wikipedia") and ends its turn with no act call: ~1 in 15 model tasks.
-ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
+# Wikipedia") and ends its turn with no act call: ~1 in 15 model tasks. "Opening ..." is also
+# how it narrates steps it already took, so that form counts only before its first act.
+ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b", re.I)
+NARRATES = re.compile(r"(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
 NUDGE = ("You said you would do something but did not call act. If it still needs doing and needs no "
          "confirmation from the user, call act for it now. Otherwise say nothing.")
 
@@ -168,9 +170,12 @@ class Controller:
     async def _nudge_if_stalled(self) -> None:
         await asyncio.sleep(2.5)
         start, text = self.said
-        if (self.state == "listening" and not self.paused and ANNOUNCES.search(text.strip())
+        no_act_yet = self.last_act_at < self.speech_onset  # nothing done for the latest request
+        if (self.state == "listening" and not self.paused
+                and (ANNOUNCES.search(text) or (no_act_yet and NARRATES.match(text.strip())))
                 and self.last_act_at < start  # no act since it said it would act
-                and self.speech_onset < start and self.input_at < start  # the user hasn't moved on
+                and self.speech_onset < start  # the user hasn't spoken since
+                and self.input_at < self.speech_onset  # nor taken over during this request
                 and self.nudged_at < self.speech_onset  # once per request
                 and time.time() - self.instant[1] > 5):  # it was narrating an instant command
             self.nudged_at = time.time()
@@ -353,7 +358,10 @@ async def entrypoint(ctx: JobContext) -> None:
             trigger_tokens=100_000, sliding_window=types.SlidingWindow(target_tokens=60_000)
         ),
     )
-    session = AgentSession(llm=llm, video_sampler=None)
+    # No AEC warm-up: it feeds the model silence for the first 3 s the agent speaks, which
+    # swallowed "No, wait. Search for Raspberry Pi" (T4). The voice page's browser mic cancels
+    # echo itself, and the test mic is synthesized.
+    session = AgentSession(llm=llm, video_sampler=None, aec_warmup_duration=None)
     ctrl.session = session
 
     @session.on("agent_state_changed")
