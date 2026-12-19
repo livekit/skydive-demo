@@ -20,7 +20,24 @@ Open http://localhost:8765, press "Start talking", allow the mic, and say for ex
 
 `./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing. Run it from Terminal so the grant survives Claude Code updates.
 
-Keys come from 1Password at start (`env.sh`): the inference team's Gemini and Deepgram keys. The LiveKit server is a local `livekit-server --dev`.
+Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
+
+The page shows a latency panel once the computer runs commands: screen → action for each one, with the capture → ready, ready → start and execution split. To see the panel without running anything, open http://localhost:8765/?fake-timing=1.
+
+### Hand-offs to Claude Code
+
+Ask for something to be written or built ("write me a Python script that renames my screenshots by date") and Sky hands it to Claude Code, keeps talking and acting while it works, and tells you when it is done. Claude Code runs headless in `out/delegate/<id>/` with only Read, Write and Edit, for at most 5 minutes (`sky/delegate.py`).
+
+One-time setup, in Terminal: make a Claude Code token and keep it in the Keychain.
+
+```bash
+CLAUDE=$(ls -t "$HOME/Library/Application Support/Claude/claude-code/"*/*/claude.app/Contents/MacOS/claude | head -1)
+"$CLAUDE" setup-token                                          # log in, copy the token it prints
+security add-generic-password -U -a "$USER" -s sky-demo-claude -w   # paste the token
+SKY_DELEGATE_REAL=1 pytest tests/test_delegate.py -s            # one real task to confirm
+```
+
+Test rooms (`t-*`) never call Claude Code: they get the stand-in `tests/fake_claude.py`.
 
 ## Check it
 
@@ -28,14 +45,20 @@ Keys come from 1Password at start (`env.sh`): the inference team's Gemini and De
 source .venv/bin/activate
 pytest tests                       # unit tests, no keys
 python -m tests.check_client       # client + browser over a real room, no model
-python -m tests.run_task t1 t2 t3 t3b t4 t5 t6 --runs 3   # scripted voice tasks, needs the agent running
+python -m web.check_panel          # latency panel: one row per command that ran, no model
+python -m tests.run_task t1 t2 t3 t3b t4 t5 t6 --runs 3 --out out/runs   # scripted voice tasks
 python -m tests.report out/runs    # task verdicts and latency table
+python -m tests.run_task dlg --runs 3 --out out/dlg   # hand-off to the stand-in Claude Code
+python -m tests.live_path --room lp-1 --port 8797     # your path: run.sh, the voice page, a fake mic
 ```
+
+Everything after `check_panel` needs the agent worker running and talks to Gemini. `run_task` speaks with macOS `say` through the computer's mic and judges the page, not the words. `dlg` asks for a script, then for a Wikipedia search while the stand-in works (15 s), and passes when the script went to Claude Code, the search ran before it finished, and Sky spoke the result. `live_path` starts `./run.sh` three times on its own port and checks a task, STOP, Esc Esc, a reload, a denied mic and Ctrl-C; its report is in `out/live_path/<time>/report.json`.
 
 ## Files
 
-- `sky/agent.py` the LiveKit agent: Gemini Live, screen pump, `act` tool, instant commands, stop.
+- `sky/agent.py` the LiveKit agent: Gemini Live, screen pump, `act` and `delegate` tools, instant commands, stop.
 - `sky/client.py` the computer: publishes the screen, runs commands, refuses stale ones.
 - `sky/browser.py`, `sky/desktop.py` the two backends. `sky/protocol.py` the command lines.
+- `sky/delegate.py` runs Claude Code in the background for the `delegate` tool.
 - `web/` the voice page. `tests/` checks and scripted tasks.
 - `BRIEF.md`, `STATE.md`, `JOURNAL.md`, `REPORT.md` the long-run record.
