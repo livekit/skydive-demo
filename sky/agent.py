@@ -25,7 +25,7 @@ from livekit.agents.voice import io as vio
 from livekit.agents.voice import room_io
 from livekit.plugins import deepgram, google, silero
 
-from . import grammar
+from . import delegate, grammar
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_STOP, TOPIC_EVENTS, parse_line
 
@@ -44,6 +44,8 @@ Act with the `act` tool as soon as the request is clear, even before the user fi
 When the user names a website, go there with `open` (for example: open wikipedia.org) and use that site's own search box. Never type into a search engine unless the user asks for a web search.
 
 Never say you are doing something without calling `act` for it in the same turn.
+
+When the user asks you to write or build something, such as a script, a small program or a document, do not do it on the screen: hand it to Claude Code with the `delegate` tool, passing the request in the user's own words with every detail they gave. It works in the background: say in a few words that Claude Code is on it, then keep helping the user with anything else. You will be told when it is done; then tell the user in a sentence or two what it made.
 
 Command lines for `act`, one action per line:
   click "visible label"      prefer this: the text, placeholder or name of a button, link or field
@@ -181,10 +183,10 @@ class Controller:
                 and self.nudged_at < self.speech_onset  # once per request
                 and time.time() - self.instant[1] > 5)  # it was narrating an instant command
 
-    def _nudge(self, why: str) -> None:
+    def _nudge(self, why: str, instructions: str = NUDGE) -> None:
         self.nudged_at = time.time()
         self.log("nudge", why=why, said=self.said[1])
-        self.session.generate_reply(instructions=NUDGE)
+        self.session.generate_reply(instructions=instructions)
 
     async def _nudge_if_announced(self, at: float) -> None:
         await asyncio.sleep(2.5)
@@ -202,6 +204,32 @@ class Controller:
                     and time.time() - max(at, done_at) > 5 and self._may_nudge(at)):
                 self._nudge("no answer to a step's result")
                 return
+
+    def on_user_turn(self) -> None:
+        asyncio.create_task(self._nudge_if_unanswered(time.time()))
+
+    async def _nudge_if_unanswered(self, heard: float) -> None:
+        # Once, after the user cut into its reply, the model took their next request and stayed
+        # silent until something else woke it 6 s later.
+        await asyncio.sleep(2.5)
+        if (self.state == "listening" and self.state_at < heard
+                and max(self.speaking_at, self.last_act_at, self.instant[1]) < self.speech_onset
+                and self._may_nudge(heard)):
+            self._nudge("no answer to the user's turn", "Answer the user's last request now.")
+
+    def hand_off(self, task: str) -> str:
+        jid = delegate.start(task, on_done=self._handed_back)
+        self.nudged_at = time.time()  # handing off is acting: "I'll have Claude Code..." needs no nudge
+        self.log("delegate_start", job=jid, task=task)
+        return ("Claude Code is working on it in the background; you will be told when it is done. "
+                "If you have not told the user yet, tell them in a few words.")
+
+    async def _handed_back(self, st: dict) -> None:
+        self.log("delegate_done", **{k: st[k] for k in ("id", "state", "seconds", "summary", "files", "dir")})
+        news = (f"Claude Code finished the task \"{st['task']}\" and reports: {st['summary']}" if st["state"] == "done"
+                else f"Claude Code could not finish the task \"{st['task']}\": {st['summary']}")
+        self.nudged_at = time.time()  # the report is no request: "let me know if..." must not draw a nudge
+        self.session.generate_reply(instructions=news + " Tell the user now, in one or two short sentences of your own.")
 
     async def stop(self, why: str) -> None:
         self.paused, self.stopped_at = True, time.time()
@@ -265,6 +293,16 @@ class Sky(Agent):
             lines: one command per item, e.g. ['click "Search"', 'type "WebRTC"', 'press enter']
         """
         return await self.ctrl.act(lines)
+
+    @function_tool
+    async def delegate(self, task: str) -> str:
+        """Hand a writing or coding task (a script, a small program, a document) to Claude Code,
+        which works on it in the background and reports back when done.
+
+        Args:
+            task: the user's request in their own words, with every detail they gave
+        """
+        return self.ctrl.hand_off(task)
 
 
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
@@ -331,8 +369,11 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
 
 
 async def entrypoint(ctx: JobContext) -> None:
-    # Test rooms ("t-...") get their scripted voice from the computer client itself.
+    # Test rooms ("t-...") get their scripted voice from the computer client itself, and a
+    # stand-in for Claude Code so tests never spend on it (each job has its own process).
     voice_from = COMPUTER if ctx.room.name.startswith("t-") else "user"
+    if voice_from == COMPUTER:
+        os.environ["SKY_CLAUDE"] = os.path.join(os.path.dirname(__file__), "..", "tests", "fake_claude.py")
     log = EventLog(os.path.join(os.environ.get("SKY_LOG_DIR", "out/agent"), f"{ctx.room.name}.jsonl"))
     await ctx.connect()
     pump = ScreenPump(log)
@@ -392,6 +433,8 @@ async def entrypoint(ctx: JobContext) -> None:
             log("say_" + item.role, text=getattr(item, "text_content", ""))
             if item.role == "assistant":
                 ctrl.said = (ctrl.speaking_at, item.text_content or "")
+            else:
+                ctrl.on_user_turn()
 
     await session.start(
         agent=Sky(ctrl),

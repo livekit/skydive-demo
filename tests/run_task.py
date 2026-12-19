@@ -1,6 +1,7 @@
 """Run one scripted task against the running agent and judge it on page state.
 
     python -m tests.run_task t1 [--runs 3] [--headed] [--record]
+    python -m tests.run_task dlg      # hand-off to Claude Code (a stand-in in t-* rooms)
 
 Speech comes from macOS `say` published as the computer's mic, so every run is the same
 input. The verdict reads the page (URL, form fields), never what the agent says.
@@ -60,6 +61,11 @@ TASKS = {
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "esc", None)],
            "ok": lambda s, ev: True},
+    # The browsing request comes while Claude Code (stand-in: 15 s) still works on the script.
+    "dlg": {"start": START, "timeout": 45,
+            "steps": [(2, "say", "Write me a Python script that renames screenshots by date."),
+                      (12, "say", "Open Wikipedia and search for WebRTC.")],
+            "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/WebRTC$", s["url"])},  # and delegation_check
 }
 
 
@@ -132,7 +138,7 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
                     log("sim_" + what)
                     await backend.simulate_user_input("stop" if what == "esc" else "input")
         state = await pc.state()
-        if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6"):
+        if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6", "dlg"):
             stop_at = stop_at or time.time()
             if time.time() - stop_at > 2:  # let trailing actions land so the log is complete
                 break
@@ -145,10 +151,13 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     verdict = {"task": name, "room": room, "ok": ok, "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
                "fields": state.get("fields"), "seconds": round(time.time() - start, 1),
                "load": round(os.getloadavg()[0], 1)}  # other work on this Mac slows every latency
+    agent = load(Path(os.environ.get("SKY_LOG_DIR", "out/agent")) / f"{room}.jsonl")
     if name in ("t5", "t6"):
-        verdict.update(takeover_check(events, load(Path(os.environ.get("SKY_LOG_DIR", "out/agent")) / f"{room}.jsonl"),
-                                      stop=name == "t6"))
+        verdict.update(takeover_check(events, agent, stop=name == "t6"))
         ok = verdict["ok"] = verdict["violations"] == 0
+    elif name == "dlg":
+        verdict.update(delegation_check(agent))
+        ok = verdict["ok"] = ok and verdict["delegated"] and verdict["kept_helping"] and verdict["spoke_result"]
     (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
     await pc.close()
     return verdict
@@ -178,6 +187,23 @@ def takeover_check(client: list[dict], agent: list[dict], stop: bool) -> dict:
             "input_registered_ms": round(1000 * (registered[0] - t_in)) if registered else None,
             "in_flight_finished_ms": round(1000 * (in_flight_end - t_in)),
             "actions_after_input": sum(a["start"] > t_in for a in actions)}
+
+
+def delegation_check(agent: list[dict]) -> dict:
+    """One hand-off for the script and none for the browsing request, an act for the browsing
+    request while Claude Code works, and the result spoken once it is done."""
+    starts = [e for e in agent if e["kind"] == "delegate_start"]
+    done = next((e for e in agent if e["kind"] == "delegate_done"), None)
+    t0 = starts[0]["ts"] if starts else float("inf")
+    t1 = done["ts"] if done else float("inf")
+    said = [(e["ts"], e["text"]) for e in agent if e["kind"] == "say_assistant" and e["ts"] > t0]
+    return {"delegated": len(starts) == 1 and "screenshot" in starts[0]["task"].lower(),
+            "tasks": [e["task"] for e in starts],
+            "kept_helping": any(e["kind"] == "cmd_sent" and e["source"] == "model" and t0 < e["ts"] < t1 for e in agent),
+            "result": done and {k: done[k] for k in ("state", "seconds", "files")},
+            "spoke_result": bool(done) and done["state"] == "done"
+                            and any(ts > t1 and re.search(r"script|renam", text, re.I) for ts, text in said),
+            "said": [f"{ts - t0:+.1f}s {text}" for ts, text in said]}
 
 
 async def main() -> None:
