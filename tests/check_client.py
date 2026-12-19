@@ -165,16 +165,17 @@ async def main() -> None:
     checks["ok_is_spent_after_one_use"] = r["status"] == "needs_ok" and r["ok_id"] != asked["ok_id"]
 
     # Only the agent drives the computer: the person's voice page, or anyone else in the room, may not.
+    # Anyone may stop it, though (checked last below, since a stop refuses everything decided before it).
     other = rtc.Room()
     await other.connect(URL, token("user", room_name))
     refused = []
-    for method in (RPC_ACT, RPC_STOP, RPC_STATE):
+    for method in (RPC_ACT, RPC_STATE):
         try:
             await other.local_participant.perform_rpc(destination_identity="computer", method=method, payload=json.dumps(
                 {"cmd_id": "u", "lines": ["scroll down 1"], "frame_ts": time.time(), "source": "instant"}))
         except rtc.RpcError:
             refused.append(method)
-    checks["non_agent_refused"] = refused == [RPC_ACT, RPC_STOP, RPC_STATE]
+    checks["non_agent_refused"] = refused == [RPC_ACT, RPC_STATE]
     await other.disconnect()
     r = await act(['click "Submit registration"'], source="instant")
     checks["instant_carries_only_fixed_lines"] = r["status"] == "error"
@@ -209,6 +210,11 @@ async def main() -> None:
 
     stop = await agent.local_participant.perform_rpc(destination_identity="computer", method=RPC_STOP, payload="check")
     checks["stop_rpc"] = stop
+    person = rtc.Room()
+    await person.connect(URL, token("user", room_name))
+    checks["anyone_may_stop"] = await person.local_participant.perform_rpc(
+        destination_identity="computer", method=RPC_STOP, payload="page") == "stopped"
+    await person.disconnect()
     print(json.dumps(checks, indent=1))
     (out / "checks.json").write_text(json.dumps(checks, indent=1))
     await agent.disconnect()
