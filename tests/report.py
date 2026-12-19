@@ -68,9 +68,9 @@ def main(root: str) -> int:
             if e["kind"] == "cmd_done" and src.get(e["cmd_id"]) in split and e["status"] == "ok":
                 for k in split[src[e["cmd_id"]]]:
                     split[src[e["cmd_id"]]][k].append(e["timing"][k])
-        if v["task"] == "t6" and "in_flight_finished_ms" in v:
-            # blocked once the client has registered the Esc and the line it interrupted is over
-            esc_to_block.append(max(v["in_flight_finished_ms"], v["input_registered_ms"] or 0))
+        if v["task"] == "t6" and "bars" in v:
+            # blocked once the computer has its own stop (the second Esc) and the line it cut off is over
+            esc_to_block.append(math.inf if v.get("esc_blocked_ms") is None else v["esc_blocked_ms"])
         if v["task"] in ("t7", "t7s") and "reactions" in v:
             n = v["reactions"] + v["missed"]
             t7_rows.append(f"| {run.name} | {'yes' if v['ok'] else 'no'} | {v['p50_ms']} / {v['p95_ms']} / {v['max_ms']} | "
