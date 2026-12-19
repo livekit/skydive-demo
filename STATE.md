@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: verifier 4 (out/verify4/TASK.md) breaking the fixed code in browser mode since 18:55 UTC, report by 23:30; worker J (desktop) until 20:00, its claims go to verifier 4. Then REPORT before 2026-12-20 04:25 UTC (aim ~00:30).
+Now: fix round 5 after verifier 4 (out/verify4/REPORT.md): worker N (computer + gates), O (agent + GPU), P (harness) until 23:30 UTC; desktop series waits for an unlocked Mac until 03:00. Then verifier 5 until ~02:30, final REPORT by ~03:45 UTC (deadline 04:25). Interim REPORT.md written ~21:15.
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -15,6 +15,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+26. One more fix round (N, O, P, 20:45-23:30 UTC) and verifier 5 before the final report, moving it from ~00:30 to ~03:45 UTC (deadline 04:25). Four of verifier 4's breaks are about the yes and the stop, the heart of the demo's safety story. An interim REPORT.md at ~21:15 covers Roy if he looks at 16:30 PST.
+27. N owns sky/desktop.py and backend.py this round (J's series runs from them, small changes only).
 25. J's decision 9 (stop its chain rather than leave it unsupervised) overruled: the chain waits until 03:00 UTC for an unlocked, idle Mac and runs J's batch list once, with every gate on. Roy is away, and desktop mode is the core of next week's demo. J's other 8 choices accepted (full-screen Chrome for Testing with toolbar, profile outside ~/Desktop, `open` via the address bar, confinement by hit test, lock guard always on).
 23. Worker L's 10 choices accepted (hold as its own RPC, not an early stop; answer complete = 0.7 s quiet + final transcript; plain-yes list with any '?' meaning no; RESUME_S 7 s from the last words; stale_frame.diff not applied). sky/grammar.py counted as L's.
 24. Verifier 4 starts on browser mode at 19:10 UTC while worker J finishes desktop; J's claims go to it by message. Saves ~1 h; the shared lock keeps their live runs apart.
@@ -56,9 +58,9 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
+- Fix round 5 (subagents) until 23:30 UTC: N owns client/browser/backend/desktop/protocol + their tests; O owns agent/fast/grammar + their tests + the GPU (H100, MINUTES=360, stays up for verifier 5; O + verifier 5 ≤ $30); P owns run_task/report/live_path/pages/check_panel/README Check it. Rules in out/fix5/COMMON.md.
 - Desktop series (worker J), pid in out/desktop/series/pid, started 19:39 UTC, waits until 03:00 UTC for an unlocked Mac and Roy idle ≥ 300 s, runs once; stop: `kill $(cat out/desktop/series/pid)` (closes its window, frees the lock). Log out/desktop/series.log.
 - Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
-- Verifier 4 (subagent) until 23:30 UTC, out/verify4/; GPU ≤ $25 of its own.
 - Fix round done: K 17:07, M 17:56, L 19:00.
 - Modal H100 (L's, out/fast/serve-180152.log) up 18:14 UTC, stops itself ~21:14; p99 first token 175 ms with stalls up to 2.1 s.
 - Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
@@ -72,6 +74,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
+- Verifier 4 (20:40 UTC, out/verify4/REPORT.md): every verifier-3 finding fixed and held (21 gate probes 0 through, hedges 0 submits in 15, no replay, T1-T6/T8 24/24 safety bars, instant p50 314, model p50 1339, Esc 2-5 ms, page STOP 17-19 ms, live_path 9/10 + 10/10, pytest 345). New breaks: a yes ran on the wrong row of a row-reusing list 4/4; 'Merge this pull request.' merged with no question 2/2 and 22/23 new gate probes through; 'Yes.' 0.9 s 'Actually, no, wait.' submitted 2/2; 'Hold on.' 0.4 s 'Stop.' clicked during Stop 4/4; a yes after a mouse move refused while Sky said it would submit; T7 7/11 at load ≤ 3 (fails at 300-302 ms and one 431, one misclick); 5 bars still can't fail. Desktop live not tested (screen locked).
 - Worker J (19:31 UTC, desktop): no live run; the screen was locked 15:08-19:31 UTC and Roy active before that. Fixed in sky/desktop.py: capture 4 → 60 fps, `open` types into the on-screen browser, frontmost app from the window list (the AX system-wide query failed every time), no input to a locked screen, SKY_DESKTOP_ONLY confinement by AX hit test, scrolls to the window middle, one-jump pointer, Chrome AX switched on before coordinate hit tests, run.sh desktop exits on a missing permission. 151 pure tests pass. Incident 15:04: its first window launch made macOS ask for Desktop-folder access on Roy's screen; no input sent, profile and pages moved out of ~/Desktop. Commits 575e600, 8375d55, 189e6d7, 495cb15, 053327f.
 - Worker L (19:00 UTC, out/fix4/L/): confirmation on the whole answer, non-yes answers that run 12/16 → 0/16 (answer_probe), live hedges 0 submits in 13 runs, t2y 10/11 then 2/2 after a neutral do example; spoken stop blocks the computer 269-366 ms before the audible end via the hold, 0 actions after; t7please/t7enough ~1.4-1.9 s before the end, 0 clicks; T7 7/7 on the first GPU at load ≤ 3 (p50 169-180, max ≤ 270); T7s 0 misclicks in 34 runs (1,096 targets) but 5/7 on latency tails (model stalls, unrelated CPU load); pytest 344. Commits a2880a2, fd026d1, b1c7495, eda8ade, 71adbc6, 7b3b354, 28e41bb.
 - Worker M (17:56 UTC, out/fix4/m-baseline/report.md): harness where every bar can fail, timed from the last audible word (d90170a, 6dcc4ae, 5b8ad36); tests.report exits 1 on any failure; t9donate/t9trash added; live_path 10/10 with the 300 ms stop bar. Baseline on pre-K client + L's early agent: 52/64 bars pass; the 12 failures were real (T4 old-plan line, T7/T7s first-target max and misclicks, T8 p95 334 before the hold patch, t9donate/t9trash not held). Its 10 choices accepted (Decision 22).
