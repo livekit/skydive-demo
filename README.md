@@ -22,9 +22,11 @@ Open http://localhost:8765, press "Start talking", allow the mic, and say for ex
 
 Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
 
-Clicks and keys decided by a model never submit, send, buy, pay, donate, book, post, share, delete or confirm on their own. The computer judges what a click would actually hit (its name read as it looks, icons, CSS text, a canvas, a checkbox or option whose script submits) and what has focus for Enter, Space, Delete and single-letter shortcuts, and answers anything risky with an ok_id; on the user's spoken yes the same lines sent back with it run from the held line on (the ones before it already ran), once, within 60 s, and only on the element the user was asked about. A click by coordinates is refused, so the model looks again, when the screen around the point changed after the frame it was decided on, and an executor click on the page's empty background is refused too. Sky asks the computer's question word for word, and the user's whole answer decides: a yes with no "no", "not", "wait" or "but" in it. Only agent participants may act or read the screen state; anyone may stop. `type` fails when no field has focus.
+Clicks and keys decided by a model never submit, send, buy, pay, donate, book, post, share, delete or confirm on their own. The computer judges what a click would actually hit (its name read as it looks, icons, CSS text, a canvas, a checkbox or option whose script submits) and what has focus for Enter, Space, Delete and single-letter shortcuts, and answers anything risky with an ok_id; on the user's spoken yes the same lines sent back with it run from the held line on (the ones before it already ran), once, within 60 s, and only on the element the user was asked about. A click by coordinates is refused, so the model looks again, when the screen around the point changed after the frame it was decided on, and an executor click on the page's empty background is refused too. Sky asks the computer's question word for word, and the user's whole answer decides, once they have been quiet for 0.7 s and its last words are transcribed: only a plain yes ("Yes.", "Okay, go ahead.", "Sure, submit it.") runs it; a question or a hedge ("Okay, hold on.", "Do it later.", "Yes, but wait.") leaves it for one more answer, and a no or a second hedge drops it. Only agent participants may act or read the screen state; anyone may stop. `type` fails when no field has focus.
 
 When you move the mouse or type in the window, Sky stops what it was doing on the screen and does nothing there until you speak again.
+
+Say stop in everyday words ("Stop.", "Okay, stop clicking now.", "That's enough, thanks.", "Cancel that."; not "don't stop" or "pause the video") and everything on the screen stops, repeating goals too; Gemini has a `stop` tool for any other wording. While something runs on the screen, the computer is held (`computer.hold`) from your first word until your words are in, so a "Stop." never loses to the next click; if they were no stop, the work goes on. A request to click something every time it appears starts from your words as soon as Deepgram has them, before Gemini answers.
 
 The page shows a latency panel once the computer runs commands: screen → action for each one, with the capture → ready, ready → start and execution split. To see the panel without running anything, open http://localhost:8765/?fake-timing=1.
 
@@ -89,7 +91,7 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 
 ## Files
 
-- `sky/agent.py` the LiveKit agent: Gemini Live, screen pump, `act` and `delegate` tools, instant commands, stop.
+- `sky/agent.py` the LiveKit agent: Gemini Live, screen pump, `act`, `do`, `stop` and `delegate` tools, instant commands, stop and hold.
 - `sky/client.py` the computer: publishes the screen, runs commands, refuses stale ones.
 - `sky/browser.py`, `sky/desktop.py` the two backends. `sky/protocol.py` the command lines.
 - `sky/delegate.py` runs Claude Code in the background for the `delegate` tool.

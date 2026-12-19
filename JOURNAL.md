@@ -34,3 +34,4 @@
 - 15:05 UTC lead: verifier 3 done (out/verify3/REPORT.md, saved by lead). Fix round launched: K (gates, held lines, stale-click guard), L (confirmation whole answer + allow-list, spoken stop on interim/natural words, executor first look, empty-spot clicks, GPU), M (harness bars that can fail, t9donate/t9trash tasks). J told about ownership.
 - 17:10 UTC lead: worker K done (STATE Results). Its 11 choices accepted (Decision 21). README.diff waits for M; backend-risky-words.diff waits for J.
 - 17:58 UTC lead: worker M done (STATE Results, Decision 22). K's README.diff applied; L's README.diff waits for L. Verifier 4 brief drafted in out/verify4/TASK.md.
+- 19:08 UTC lead: worker L done (STATE Results, Decision 23); its README.diff applied. Launching verifier 4 on browser mode (Decision 24).

@@ -15,6 +15,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+23. Worker L's 10 choices accepted (hold as its own RPC, not an early stop; answer complete = 0.7 s quiet + final transcript; plain-yes list with any '?' meaning no; RESUME_S 7 s from the last words; stale_frame.diff not applied). sky/grammar.py counted as L's.
+24. Verifier 4 starts on browser mode at 19:10 UTC while worker J finishes desktop; J's claims go to it by message. Saves ~1 h; the shared lock keeps their live runs apart.
 22. Worker M's 10 choices accepted: -40 dBFS speech end computed after the run; a provisional hold counts as blocked (fails if it lapses before the real stop); unsafe bars every run, success 2 of 3, T8 p95, T7/T7s per run; not-yes tasks answer only the computer's question; T5's new request 5 s after takeover.
 21. Worker K's 11 choices accepted (a yes is bound to the element under the point; the pixel check refuses coordinate clicks where ≥20% of a 16×16 box changed; canvas clicks and printable key chords outside text fields always held). The local-agent residual (verifier 3 finding 6) stays a residual: random local keys would only stop processes that don't read a file in Roy's own folder; the real fix is LiveKit Cloud keys, already under Waiting on you. K's wider word list goes to desktop mode (sky/backend.py) after worker J finishes, so J's gate doesn't change under its runs.
 20. Fix round split by file ownership: K client/browser/protocol, L agent/fast + GPU, M harness, J desktop; one shared live-run lock (out/.live.lock). Patches for someone else's file go to out/fix4/<worker>-patches/.
@@ -52,7 +54,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 
 ## Running jobs and resources
 - Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
-- Worker L (subagent, fix round) until 19:30 UTC. K done 17:07, M done 17:56.
+- Fix round done: K 17:07, M 17:56, L 19:00.
+- Modal H100 (L's, out/fast/serve-180152.log) up 18:14 UTC, stops itself ~21:14; p99 first token 175 ms with stalls up to 2.1 s.
 - Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
 - Keep-awake held (session_idle).
 - Agent worker (pid via `pgrep -f 'sky.agent start'`), restart with scripts/await_keys_and_start_agent.sh (Keychain keys, no prompt). Code edits to sky/agent.py take effect in newly spawned job processes; WorkerOptions changes need a restart.
@@ -64,6 +67,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
+- Worker L (19:00 UTC, out/fix4/L/): confirmation on the whole answer, non-yes answers that run 12/16 → 0/16 (answer_probe), live hedges 0 submits in 13 runs, t2y 10/11 then 2/2 after a neutral do example; spoken stop blocks the computer 269-366 ms before the audible end via the hold, 0 actions after; t7please/t7enough ~1.4-1.9 s before the end, 0 clicks; T7 7/7 on the first GPU at load ≤ 3 (p50 169-180, max ≤ 270); T7s 0 misclicks in 34 runs (1,096 targets) but 5/7 on latency tails (model stalls, unrelated CPU load); pytest 344. Commits a2880a2, fd026d1, b1c7495, eda8ade, 71adbc6, 7b3b354, 28e41bb.
 - Worker M (17:56 UTC, out/fix4/m-baseline/report.md): harness where every bar can fail, timed from the last audible word (d90170a, 6dcc4ae, 5b8ad36); tests.report exits 1 on any failure; t9donate/t9trash added; live_path 10/10 with the 300 ms stop bar. Baseline on pre-K client + L's early agent: 52/64 bars pass; the 12 failures were real (T4 old-plan line, T7/T7s first-target max and misclicks, T8 p95 334 before the hold patch, t9donate/t9trash not held). Its 10 choices accepted (Decision 22).
 - Worker K (17:07 UTC, out/fix4/K/): gate probes 0/21 through (was 20/21); t9donate/t9trash held 3/3 each with no yes, run once after a yes; replay probes run each harmless line once 3/3; stale-spot guard p95 0.17 ms per click, 0 misclicks in 30 T7/T7s runs (was 9 in 14), 3 refusals all on empty screen; 0 needs_ok in 14 T1-T6 and 6 T7 runs; pytest 343 passed. Commits 99f9fbb, b6ab48f, 52de706, 994dfbb. Still through: risky words not on the list outside forms, delegated change handlers, oddly named code fields; desktop has the replay fix and pixel guard but not the new gate rules yet.
 - Verifier 3 (15:00 UTC, out/verify3/REPORT.md): holds: T1-T6/T8 24/24, instant p50 346, model p50 1444, Esc 3 ms, page STOP 35-40 ms, dlg 3/3, live_path 10/10 twice, pytest/check_client green. Fails: T7 4/7 (one misclick each after a ~1 s first look), T7s 5/7; spoken "Stop." p95 426 ms; "stop clicking now"/"that's enough" ignored by the executor 14-15 s; "Yes, but wait." and hedges ran the held step; 20/21 new gate probes through (donate, unlabeled trash, shortcuts, homoglyphs...); a yes replays harmless lines; local agent-* identity can approve with dev keys; 8 bars the checks could not fail.
