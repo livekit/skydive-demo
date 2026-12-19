@@ -295,7 +295,7 @@ def _find(label: str) -> dict:
     # Chromium and Electron build their web accessibility tree only after a client asks for it.
     AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
     roots = [r for r in (window, _ax(app, "AXMenuBar")) if r is not None]
-    rects = [f for f in (_ax_node(r)["frame"] for r in roots) if f]
+    rects = [f for f in (_ax_node(r).get("frame") for r in roots) if f]
     return match_element(bfs(roots, _ax_node), label, rects)
 
 
@@ -593,8 +593,8 @@ def check() -> int:
         print(f"  {step}. System Settings > Privacy & Security > {pane}: turn on \"{name}\".")
         print("     If it is not listed, click +, press Cmd+Shift+G, paste the path above and click Open.")
         print(f"     Shortcut: open \"{_SETTINGS}{anchor}\"")
-    print(f"  {step + 1}. Quit and reopen {name} (Screen Recording only takes effect after a restart),")
-    print("     then run again: python -m sky.desktop --check")
+    print(f"  {step + 1}. Quit and reopen the app you run this from ({name}); Screen Recording only takes effect after a restart.")
+    print("     Then run again: python -m sky.desktop --check")
     return 1
 
 

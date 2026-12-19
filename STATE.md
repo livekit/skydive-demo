@@ -1,5 +1,5 @@
-# #47 LiveKit Skydive demo: running
-Now: model-free parts built and checked; waiting for 1Password approval to start the Gemini agent
+# #47 LiveKit Skydive demo: waiting on you
+Now: everything that needs no model key is built and checked; desktop backend worker still running; the model route waits on 1Password
 Next for you: approve the 1Password prompt on screen (the op CLI reading the Gemini and Deepgram keys)
 
 ## Plan
@@ -8,7 +8,7 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 - [x] Computer client, browser backend: screen track, RPC executor, takeover, timings (lead) — tests/check_client.py passes
 - [~] Agent: Gemini Live + video sampler + tools + instant grammar + stale-frame guard (lead) — written, not yet run (needs keys)
 - [ ] Desktop backend: capture, CGEvent injection, event tap, permission self-check (worker)
-- [x] Voice web page + run.sh (lead) — not yet opened in a browser
+- [x] Voice web page + run.sh (lead) — page joins the room and shows the computer's screen; mic untested (blocked in the built-in browser)
 - [ ] Test harness: say → WAV → mic track, T1–T4, takeover tests, latency table (lead)
 - [ ] Verifier pass, fixes, re-verify (verifier)
 - [ ] Recording, REPORT.md, tracker (lead)
@@ -20,12 +20,13 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 4. Gemini 4 Live as the model (route A). Self-hosted route B is out of scope for this run.
 
 ## Waiting on you
-- 1Password approval for `op read 'op://staging environment/inference/gemini_api_key'` and `.../deepgram_api_key`. The first read at 02:23 UTC timed out; a retry loop (6 tries, 20 s apart) started 02:30 UTC. Without it the model route cannot run.
+- 1Password approval for `op read 'op://staging environment/inference/gemini_api_key'` and `.../deepgram_api_key`. The first read at 02:23 UTC timed out; the second retry loop also got no approval. Now `scripts/await_keys_and_start_agent.sh` retries once a minute for up to 7 hours and starts the agent the moment you approve; the tests start right after.
 
 ## Running jobs and resources
 - Keep-awake held for this session.
 - Local livekit-server --dev on :7880 (pkill -f 'livekit-server --dev' to stop).
-- 1Password retry loop → starts the agent worker (`pkill -f sky.agent` to stop).
+- scripts/await_keys_and_start_agent.sh: retries 1Password once a minute, then starts the agent worker (`pkill -f await_keys_and_start_agent; pkill -f sky.agent` to stop).
+- Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
 - Model-free client check: fill by label ok, stale command nacked, Esc registered in 2 ms, scroll RPC round trip 32–49 ms → out/check/checks.json, `python -m tests.check_client`

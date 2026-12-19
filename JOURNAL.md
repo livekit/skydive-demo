@@ -5,3 +5,4 @@
 - 02:16, lead: read the X article Roy sent (FishWoWaterA, 12-15) in the built-in browser; key design inputs recorded in STATE Surprises.
 - 02:20, lead: BRIEF written.
 - 02:45, lead: browser backend + computer client + agent + harness written. 1Password read timed out (needs Roy's approval); retry loop running in background. Model-free check (tests/check_client.py) passes: fill by label, 0-1000 coords, missing-label error, stale command nacked, fresh runs, Esc registered in 2 ms, after-stop nacked, scroll RPC round trip 32-49 ms. Committed.
+- 02:31, lead: 1Password retry loop ended without approval. Voice page checked in the built-in browser: joins the room, shows the computer's screen track (1280 wide, address bar drawn); mic blocked in the pane (expected) → page now reports it instead of throwing.

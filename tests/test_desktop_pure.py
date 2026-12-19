@@ -1,0 +1,457 @@
+"""Permission-free parts of the desktop backend. Nothing here posts events, captures the screen or reads AX."""
+
+import asyncio
+import threading
+import time
+
+import ApplicationServices as AS
+import CoreMedia as CM
+import pytest
+import Quartz as Q
+import ScreenCaptureKit as SCK
+from Foundation import NSArray
+from PIL import Image, ImageDraw
+
+from sky import desktop as d
+from sky.protocol import parse_line
+
+CMD, SHIFT, CTRL, ALT = Q.kCGEventFlagMaskCommand, Q.kCGEventFlagMaskShift, Q.kCGEventFlagMaskControl, Q.kCGEventFlagMaskAlternate
+
+
+# ---- keys ----
+
+@pytest.mark.parametrize("char,code", [("a", 0), ("s", 1), ("z", 6), ("b", 11), ("t", 17), ("1", 18), ("5", 23), ("0", 29),
+                                       ("]", 30), ("o", 31), ("[", 33), ("l", 37), ("k", 40), ("n", 45), ("m", 46), (".", 47), ("`", 50)])
+def test_ansi_keycodes(char, code):
+    assert d.KEYCODES[char] == code
+
+
+@pytest.mark.parametrize("chord,expected", [
+    ("enter", ([], 36, 0)),
+    ("Return", ([], 36, 0)),
+    ("cmd+l", ([55], 37, CMD)),
+    ("Command+L", ([55], 37, CMD)),
+    ("cmd+shift+t", ([55, 56], 17, CMD | SHIFT)),
+    ("ctrl+a", ([59], 0, CTRL)),
+    ("option+left", ([58], 123, ALT)),
+    ("alt+ArrowDown", ([58], 125, ALT)),
+    ("shift+tab", ([56], 48, SHIFT)),
+    ("meta+[", ([55], 33, CMD)),
+    ("cmd+]", ([55], 30, CMD)),
+    ("PageDown", ([], 121, 0)),
+    ("page_up", ([], 116, 0)),
+    ("F5", ([], 96, 0)),
+    ("f12", ([], 111, 0)),
+    ("esc", ([], 53, 0)),
+    ("Escape", ([], 53, 0)),
+    ("backspace", ([], 51, 0)),
+    ("delete", ([], 117, 0)),
+    ("space", ([], 49, 0)),
+    ("home", ([], 115, 0)),
+    ("end", ([], 119, 0)),
+    ("9", ([], 25, 0)),
+])
+def test_parse_chord(chord, expected):
+    assert d.parse_chord(chord) == expected
+
+
+@pytest.mark.parametrize("chord", ["hyper+a", "cmd+nope", "f13", "", "cmd+"])
+def test_parse_chord_rejects(chord):
+    with pytest.raises(ValueError):
+        d.parse_chord(chord)
+
+
+def test_type_segments():
+    assert d.type_segments("hello") == ["hello"]
+    assert [len(s) for s in d.type_segments("a" * 45)] == [20, 20, 5]
+    assert d.type_segments("a\nb\tc") == ["a", 36, "b", 48, "c"]
+    assert d.type_segments("\n") == [36]
+    # Astral characters take two UTF-16 units, so ten fit in a 20-unit chunk.
+    assert d.type_segments("😀" * 11) == ["😀" * 10, "😀"]
+    assert d.type_segments("a" + "😀" * 10) == ["a" + "😀" * 9, "😀"]
+    assert "".join(d.type_segments("Grüße, 世界!")) == "Grüße, 世界!"
+
+
+# ---- coordinates ----
+
+def test_capture_size():
+    assert d.capture_size(1312, 848, 2) == (1280, 827)  # this Mac: Retina, downscaled
+    assert d.capture_size(1920, 1080, 1) == (1280, 720)
+    assert d.capture_size(1024, 640, 1) == (1024, 640)  # never upscaled
+    assert d.capture_size(1024, 640, 2) == (1280, 800)  # Retina pixels > points
+    assert d.capture_size(800, 1280, 1) == (800, 1280)  # portrait
+
+
+def test_frame_to_screen_retina():
+    display, frame = (0, 0, 1312, 848), d.capture_size(1312, 848, 2)
+    assert d.frame_to_screen(0, 0, display, frame) == (0, 0)
+    x, y = d.frame_to_screen(640, 413.5, display, frame)
+    assert x == pytest.approx(656) and y == pytest.approx(424)
+    x, y = d.frame_to_screen(*frame, display, frame)
+    assert (x, y) == pytest.approx((1312, 848))
+
+
+def test_frame_to_screen_small_retina_display_upsamples_points():
+    # 1024x640 pt @2x gives a 1280x800 frame: frame pixels are smaller than points.
+    display, frame = (0, 0, 1024, 640), (1280, 800)
+    assert d.frame_to_screen(1280, 800, display, frame) == (1024, 640)
+    assert d.frame_to_screen(100, 100, display, frame) == (80, 80)
+
+
+def test_frame_to_screen_secondary_display_with_offset():
+    display = (-1920, -200, 1920, 1080)
+    frame = d.capture_size(1920, 1080, 1)
+    assert d.frame_to_screen(640, 360, display, frame) == (-960, 340)
+
+
+def test_screen_frame_roundtrip():
+    display, frame = (1312, -100, 2560, 1440), d.capture_size(2560, 1440, 2)
+    for fx, fy in [(0, 0), (17, 900), (1279, 719), (640.5, 360.25)]:
+        sx, sy = d.frame_to_screen(fx, fy, display, frame)
+        assert d.screen_to_frame(sx, sy, display, frame) == pytest.approx((fx, fy))
+
+
+# ---- change gating ----
+
+def _page(text_at=None):
+    img = Image.new("RGB", (1280, 827), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((100, 100, 600, 130), fill=(30, 30, 30))
+    if text_at:
+        x, y = text_at
+        draw.rectangle((x, y, x + 6, y + 9), fill="black")  # roughly one typed glyph
+    return img
+
+
+def test_first_frame_counts_as_changed():
+    assert d.frame_changed(None, d.luma_thumb(_page()))
+
+
+def test_identical_frames_are_unchanged():
+    assert not d.frame_changed(d.luma_thumb(_page()), d.luma_thumb(_page()))
+
+
+def test_one_typed_glyph_is_a_change():
+    assert d.frame_changed(d.luma_thumb(_page()), d.luma_thumb(_page(text_at=(700, 400))))
+
+
+def test_faint_noise_is_not_a_change():
+    a = _page()
+    b = Image.eval(a, lambda v: max(0, v - 3))
+    assert not d.frame_changed(d.luma_thumb(a), d.luma_thumb(b))
+
+
+def test_page_switch_is_a_change():
+    assert d.frame_changed(d.luma_thumb(_page()), d.luma_thumb(Image.new("RGB", (1280, 827), "navy")))
+
+
+def test_pixel_buffer_to_image():
+    # A real CVPixelBuffer, as ScreenCaptureKit hands over, with row padding.
+    err, pb = Q.CVPixelBufferCreate(None, 7, 3, Q.kCVPixelFormatType_32BGRA, None, None)
+    assert err == 0
+    Q.CVPixelBufferLockBaseAddress(pb, 0)
+    stride = Q.CVPixelBufferGetBytesPerRow(pb)
+    buf = Q.CVPixelBufferGetBaseAddress(pb).as_buffer(stride * 3)
+    buf[0:4] = bytes([10, 20, 30, 255])  # B G R A at (0, 0)
+    buf[stride + 8:stride + 12] = bytes([200, 100, 50, 255])  # at (2, 1)
+    Q.CVPixelBufferUnlockBaseAddress(pb, 0)
+    img = d.pixel_buffer_to_image(pb)
+    assert img.mode == "RGB" and img.size == (7, 3)
+    assert img.getpixel((0, 0)) == (30, 20, 10)
+    assert img.getpixel((2, 1)) == (50, 100, 200)
+
+
+# ---- Esc twice ----
+
+def test_double_press():
+    esc = d.DoublePress(1.0)
+    assert not esc.press(10.0)
+    assert esc.press(10.6)
+    assert not esc.press(10.8)  # third press starts over
+    assert esc.press(11.5)
+    assert not esc.press(20.0)
+    assert not esc.press(21.2)  # too slow
+    assert esc.press(22.0)
+
+
+# ---- accessibility matching ----
+
+WINDOW = (0, 0, 1000, 800)
+MENUBAR = (0, 0, 1312, 24)
+
+
+def n(role, frame=(10, 10, 50, 20), children=(), **labels):
+    return {"role": role, "frame": frame, "children": list(children), **labels}
+
+
+def tree():
+    return n("AXWindow", WINDOW, title="WebRTC - Wikipedia", children=[
+        n("AXToolbar", children=[
+            n("AXButton", (10, 40, 30, 30), description="Back"),
+            n("AXTextField", (100, 40, 400, 30), placeholder="Search Wikipedia", value="WebRTC"),
+        ]),
+        n("AXGroup", children=[
+            n("AXStaticText", (50, 100, 80, 20), value="WebRTC"),
+            n("AXHeading", (50, 130, 200, 30), title="Search"),
+            n("AXGroup", children=[
+                n("AXLink", (50, 200, 80, 20), title="WebRTC"),
+                n("AXLink", (50, 2000, 80, 20), title="Footer link"),
+                n("AXLink", (50, 3000, 80, 20), title="Log in"),
+                n("AXButton", (900, 10, 60, 20), title="Log in"),
+                n("AXButton", (0, 0, 0, 0), title="Hidden"),
+                n("AXCheckBox", (50, 300, 20, 20), help="Remember me"),
+            ]),
+        ]),
+    ])
+
+
+def menubar():
+    return n("AXMenuBar", MENUBAR, children=[n("AXMenuBarItem", (40, 0, 30, 24), title="Edit")])
+
+
+def find(label, roots=None):
+    return d.match_element(d.bfs(roots or [tree()], lambda x: x), label, [WINDOW, MENUBAR])
+
+
+def test_match_placeholder_case_insensitive():
+    assert find("search wikipedia")["role"] == "AXTextField"
+
+
+def test_match_interactive_beats_shallower_static_text_and_field_value():
+    node = find("WebRTC")
+    assert node["role"] == "AXLink" and node["frame"][1] == 200
+
+
+def test_match_description():
+    assert find("back")["role"] == "AXButton"
+
+
+def test_match_help():
+    assert find("remember me")["role"] == "AXCheckBox"
+
+
+def test_match_exact_beats_substring():
+    assert find("Search")["role"] == "AXHeading"  # not the "Search Wikipedia" field
+
+
+def test_match_substring_when_no_exact():
+    assert find("wiki")["role"] == "AXTextField"
+
+
+def test_match_whitespace_insensitive():
+    assert find("  log   IN ")["frame"][0] == 900
+
+
+def test_visible_beats_offscreen_even_earlier_in_bfs():
+    assert find("Log in")["role"] == "AXButton"
+
+
+def test_offscreen_only_asks_to_scroll():
+    with pytest.raises(ValueError, match="scroll"):
+        find("Footer link")
+
+
+def test_zero_size_is_not_clickable():
+    with pytest.raises(ValueError, match="scroll"):
+        find("Hidden")
+
+
+def test_no_match_lists_close_visible_labels():
+    with pytest.raises(ValueError) as e:
+        find("Serch Wikipedia")
+    msg = str(e.value)
+    assert '"Search Wikipedia"' in msg and '"Footer link"' not in msg
+    assert msg.count('"') <= 2 * 11  # the label plus at most 10 candidates
+
+
+def test_menu_bar_searched_after_window():
+    assert find("edit", roots=[tree(), menubar()])["role"] == "AXMenuBarItem"
+
+
+def test_empty_tree_error_says_so():
+    with pytest.raises(ValueError, match="no labels"):
+        d.match_element(iter([]), "Search", [WINDOW])
+
+
+def test_bfs_order_and_limits():
+    t = tree()
+    roles = [x["role"] for x in d.bfs([t], lambda x: x)]
+    assert roles[:3] == ["AXWindow", "AXToolbar", "AXGroup"]
+    assert len(roles) == 14
+    assert len(list(d.bfs([t], lambda x: x, max_nodes=4))) == 4
+    assert list(d.bfs([t], lambda x: x, budget_s=0)) == []
+    # Roots are walked one after another, sharing the node budget.
+    both = [x["role"] for x in d.bfs([t, menubar()], lambda x: x, max_nodes=15)]
+    assert both[-1] == "AXMenuBar"
+
+
+# ---- takeover tap callback, fed synthetic (never posted) events ----
+
+class FakeLoop:
+    def __init__(self):
+        self.calls = []
+
+    def call_soon_threadsafe(self, fn, *args):
+        self.calls.append(args)
+
+
+@pytest.fixture
+def backend():
+    b = d.DesktopBackend()
+    b._loop = FakeLoop()
+    return b
+
+
+def key(code, ours=False):
+    ev = Q.CGEventCreateKeyboardEvent(None, code, True)
+    if ours:
+        Q.CGEventSetIntegerValueField(ev, Q.kCGEventSourceUserData, d.MAGIC)
+    return ev
+
+
+def move(ours=False):
+    ev = Q.CGEventCreateMouseEvent(None, Q.kCGEventMouseMoved, (5, 5), Q.kCGMouseButtonLeft)
+    if ours:
+        Q.CGEventSetIntegerValueField(ev, Q.kCGEventSourceUserData, d.MAGIC)
+    return ev
+
+
+def test_tap_ignores_our_own_events(backend):
+    backend._on_tap(None, Q.kCGEventKeyDown, key(53, ours=True), None)
+    backend._on_tap(None, Q.kCGEventMouseMoved, move(ours=True), None)
+    assert backend._loop.calls == []
+
+
+def test_tap_reports_user_input_and_esc_twice(backend):
+    backend._on_tap(None, Q.kCGEventKeyDown, key(0), None)
+    backend._on_tap(None, Q.kCGEventKeyDown, key(53), None)
+    backend._on_tap(None, Q.kCGEventKeyDown, key(53), None)
+    assert [k for k, _ in backend._loop.calls] == ["input", "input", "stop"]
+
+
+def test_tap_throttles_mouse_moves(backend):
+    for _ in range(50):
+        backend._on_tap(None, Q.kCGEventMouseMoved, move(), None)
+    backend._on_tap(None, Q.kCGEventLeftMouseDown, move(), None)
+    assert [k for k, _ in backend._loop.calls] == ["input", "input"]
+
+
+def test_tap_returns_event_unchanged(backend):
+    ev = key(0)
+    assert backend._on_tap(None, Q.kCGEventKeyDown, ev, None) is ev
+
+
+def test_tap_reenables_after_timeout(backend, monkeypatch):
+    enabled = []
+    monkeypatch.setattr(d.Q, "CGEventTapEnable", lambda tap, on: enabled.append(on))
+    backend._on_tap(None, Q.kCGEventTapDisabledByTimeout, None, None)
+    assert enabled == [True] and backend._loop.calls == []
+
+
+# ---- capture path, fed synthetic ScreenCaptureKit sample buffers ----
+
+def sample(status, size=(1280, 827)):
+    _, pb = Q.CVPixelBufferCreate(None, *size, Q.kCVPixelFormatType_32BGRA, None, None)
+    _, fmt = CM.CMVideoFormatDescriptionCreateForImageBuffer(None, pb, None)
+    timing = CM.CMSampleTimingInfo(CM.kCMTimeInvalid, CM.CMTimeMake(0, 1), CM.kCMTimeInvalid)
+    _, sb = CM.CMSampleBufferCreateForImageBuffer(None, pb, True, None, None, fmt, timing, None)
+    CM.CMSampleBufferGetSampleAttachmentsArray(sb, True)[0][SCK.SCStreamFrameInfoStatus] = status
+    return sb
+
+
+def test_on_sample_forwards_complete_frames_only(backend):
+    backend.frame_size = (1280, 827)
+    backend._on_sample(sample(SCK.SCFrameStatusIdle))
+    assert backend._loop.calls == []
+    backend._on_sample(sample(SCK.SCFrameStatusComplete))
+    (img, ts), = backend._loop.calls
+    assert img.mode == "RGB" and img.size == (1280, 827) and abs(ts - time.time()) < 1
+
+
+def test_on_sample_forces_frame_size(backend):
+    backend.frame_size = (1280, 827)
+    backend._on_sample(sample(SCK.SCFrameStatusComplete, size=(1282, 828)))
+    assert backend._loop.calls[0][0].size == (1280, 827)
+
+
+def test_pump_sends_changes_and_a_heartbeat(backend):
+    sent = []
+
+    async def on_frame(frame):
+        sent.append((frame.image.getpixel((0, 0)), frame.capture_ts))
+
+    async def run():
+        pump = asyncio.create_task(backend._pump(on_frame))
+        white, black = Image.new("RGB", (64, 64), "white"), Image.new("RGB", (64, 64), "black")
+        backend._on_capture(white, 1.0)
+        await asyncio.sleep(0.05)
+        backend._on_capture(white.copy(), 2.0)  # unchanged: not sent yet
+        await asyncio.sleep(0.05)
+        backend._on_capture(black, 3.0)  # changed: sent at once with its capture time
+        await asyncio.sleep(0.05)
+        assert [ts for _, ts in sent] == [1.0, 3.0]
+        await asyncio.sleep(1.1)  # quiet screen: resent with a fresh timestamp
+        pump.cancel()
+
+    asyncio.run(run())
+    assert len(sent) == 3 and sent[2][0] == (0, 0, 0) and sent[2][1] > 3.0
+
+
+def test_completion_bridges_objc_handlers():
+    def ok_method(arg, handler):
+        threading.Thread(target=handler, args=(arg * 2, None)).start()
+
+    class Err:
+        def localizedDescription(self):
+            return "denied"
+
+    def err_method(handler):
+        threading.Thread(target=handler, args=(Err(),)).start()
+
+    assert asyncio.run(d._completion(ok_method, 21)) == 42
+    with pytest.raises(RuntimeError, match="denied"):
+        asyncio.run(d._completion(err_method))
+
+
+# ---- AX node decoding, with the IPC call faked ----
+
+def test_ax_node_decodes_values(monkeypatch):
+    err_value = AS.AXValueCreate(AS.kAXValueAXErrorType, -25205)
+    values = ["AXButton", err_value, "Back", err_value, 1, err_value,
+              AS.AXValueCreate(AS.kAXValueCGPointType, Q.CGPoint(10, 20)),
+              AS.AXValueCreate(AS.kAXValueCGSizeType, Q.CGSize(30, 40)),
+              NSArray.arrayWithArray_(["kid1", "kid2"])]
+    monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (0, values))
+    node = d._ax_node("el")
+    assert node == {"role": "AXButton", "title": None, "description": "Back", "placeholder": None, "value": None,
+                    "help": None, "frame": (10, 20, 30, 40), "children": ["kid1", "kid2"]}
+
+
+def test_ax_node_missing_frame_and_closed_menus(monkeypatch):
+    err_value = AS.AXValueCreate(AS.kAXValueAXErrorType, -25205)
+    values = ["AXMenuBarItem", "Edit", err_value, err_value, err_value, err_value, err_value, err_value, NSArray.arrayWithArray_(["menu"])]
+    monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (0, values))
+    node = d._ax_node("el")
+    assert node["frame"] is None and node["children"] == [] and node["title"] == "Edit"
+    monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (-25202, None))
+    assert d._ax_node("gone") == {"children": []}
+
+
+# ---- execute paths that post nothing ----
+
+def test_click_outside_frame_is_refused_before_any_input(backend, monkeypatch):
+    monkeypatch.setattr(d.Q, "CGEventPost", lambda *a: pytest.fail("posted an event"))
+    backend.frame_size = (1280, 827)
+    with pytest.raises(ValueError, match="outside the 1280x827 frame"):
+        asyncio.run(backend.execute(parse_line("click 1400 10")))
+
+
+def test_wait(backend):
+    t = time.monotonic()
+    assert asyncio.run(backend.execute(parse_line("wait 50"))) == "waited 50 ms"
+    assert time.monotonic() - t >= 0.05
+
+
+def test_permissions_never_prompt_and_report_bools():
+    assert set(d.permissions()) == {"Screen Recording", "Accessibility"}
+    assert all(isinstance(v, bool) for v in d.permissions().values())
