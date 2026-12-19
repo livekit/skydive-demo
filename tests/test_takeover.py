@@ -369,7 +369,7 @@ def test_a_one_off_goal_waits_from_the_users_last_words(ctrl):
 
 
 def test_the_computer_stays_held_while_the_user_has_us_wait(ctrl, monkeypatch):
-    # It lets a hold go by itself after 3 s; t7holdon2 counts any gap before the stop as free.
+    # It lets a hold go by itself after 3 s; a spoken-stop run fails on any gap in the hold before the stop.
     monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
     monkeypatch.setattr(agent, "HOLD_RENEW_S", 0.05)
     comp, ctrl.fast = Rpcs(), Repeating()
@@ -386,3 +386,19 @@ def test_the_computer_stays_held_while_the_user_has_us_wait(ctrl, monkeypatch):
         return renewed
     renewed = asyncio.run(main())
     assert renewed >= 3 and comp.calls[-1] == ("computer.stop", "gemini stop")
+
+
+def test_the_computer_stays_held_while_the_user_talks_long(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_RENEW_S", 0.05)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        ctrl.on_voice(True, time.time())  # and goes on talking
+        await real_sleep(0.13)
+        ctrl.hearing = 0.0
+        await real_sleep(0.1)
+    asyncio.run(main())
+    assert 3 <= comp.calls.count(("computer.hold", "on")) <= 4

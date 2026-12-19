@@ -53,7 +53,9 @@ FINAL_WAIT_S = 1.0
 # bar (verify3), and a stop must win over the next click. Taken only after 0.5 s of quiet, it was not
 # taken again for "Stop." 0.4 s after "Hold on." (verify4: a click during "Stop.", 4 of 4).
 HOLD_QUIET_S = 0.2
-HOLD_RENEW_S = 2.0  # the computer lets a hold go after 3 s by itself, in case the agent died mid-sentence
+# The computer lets a hold go after 3 s by itself, in case the agent died mid-sentence: while the user talks
+# or has us wait, it is sent again this often.
+HOLD_RENEW_S = 2.0
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -250,6 +252,7 @@ class Controller:
             if self.fast:
                 self.fast.pause()
             self.log("hold", gap=round(gap, 2))
+            asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
             asyncio.create_task(self._hold_rpc("on"))
             asyncio.create_task(self._release_when_heard(at))
 
@@ -274,9 +277,7 @@ class Controller:
             # "Hold on." … "Stop.": let go after "Hold on.", the executor clicked during "Stop." (verify4, 4 of 4).
             # The computer stays held until their next words (a cough is none), Gemini's next step or a stop.
             self.log("hold_kept", heard=self.hold_heard)
-            if not self.waiting:
-                self.waiting = True
-                asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
+            self.waiting = True
             return
         self.waiting = False
         await self._hold_rpc("off")
@@ -291,7 +292,7 @@ class Controller:
             asyncio.create_task(self._resume_after(self.speech_onset, self.final_at))
 
     def _keep_held(self) -> None:
-        if self.waiting:
+        if self.hearing or self.waiting:
             asyncio.create_task(self._hold_rpc("on"))
             asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
 
