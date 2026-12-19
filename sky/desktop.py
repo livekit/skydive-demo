@@ -356,8 +356,9 @@ def _ax_node(el) -> dict:
 def _frontmost_pid() -> int | None:
     """The app with the keyboard: the owner of the frontmost ordinary window, when that app also
     says it is frontmost; None when they disagree (a system alert or a windowless app in front).
-    The system-wide AXFocusedApplication fails here every time (kAXErrorCannotComplete, macOS 26),
-    and NSWorkspace.frontmostApplication goes stale without a running Cocoa run loop."""
+    The system-wide AXFocusedApplication failed in every try on this Mac (kAXErrorCannotComplete,
+    with a system alert up and with the screen locked), and NSWorkspace.frontmostApplication goes
+    stale without a running Cocoa run loop."""
     opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
     for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:  # front to back
         if w["kCGWindowLayer"] == 0:
