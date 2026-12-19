@@ -485,6 +485,7 @@ BUTTON = {"role": "AXButton", "actions": ["AXPress"]}
     ([{"role": "AXButton", "title": "Erase"}], True),
     ([{"role": "AXButton", "title": "Sign Out"}], True),
     ([{"role": "AXButton", "title": "Unsubscribe"}], True),
+    ([{"role": "AXButton", "title": "Replace"}], True),  # Finder: overwrite the file already there
     ([{"role": "AXButton", "title": "Reply"}], False),
     ([{"role": "AXStaticText", "value": "Delete"}, {"role": "AXGroup"}], True),  # what is under the point counts
     ([{"role": "AXImage"}, {**BUTTON, "description": "Delete message"}], True),  # an icon in a delete button

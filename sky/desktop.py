@@ -140,8 +140,8 @@ def node_labels(node: dict) -> list[str]:
     return [node[k] for k in keys if node.get(k)]
 
 
-# The desktop adds what quits apps or throws away unsaved work.
-RISKY_DESKTOP = RISKY_WORDS + r"|\b(quit|don['’]t save)\b|終了|保存しない|退出|不保存"
+# The desktop adds what quits apps, overwrites files or throws away unsaved work.
+RISKY_DESKTOP = RISKY_WORDS + r"|\b(quit|replace|don['’]t save)\b|終了|置き換え|保存しない|退出|替换|不保存"
 CLICKABLE = {"AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton", "AXMenuButton", "AXCheckBox",
              "AXRadioButton", "AXDisclosureTriangle"}
 # A chain walks up from an element only this far, and stops below these.
