@@ -37,9 +37,12 @@ REPEATS = 3  # the same command with the same result this many times in a row is
 # in 3 of 4 runs whose goal said "Do not submit". A click by coordinates is not caught here.
 _RISKY = re.compile(r'^(click|double) ".*\b(submit|send|buy|pay|purchase|order|checkout|delete|remove|confirm)\b',
                     re.IGNORECASE | re.MULTILINE)
-_QUOTED = re.compile(r'(click|double|type)\s+"([^"]*)"(?:\s+(?:into|in)\s+(?:the\s+)?"([^"]+)")?', re.IGNORECASE)
-_WORDS = re.compile(r"(press)\s+([\w+]+)|(scroll)\s+(up|down)", re.IGNORECASE)
-_CLICK = re.compile(r"(click|double)\W*\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?(\d+(?:\.\d+)?)", re.IGNORECASE)
+FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
+_QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
+_INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
+_WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)', re.IGNORECASE)
+_CLICK = re.compile(r"(click|double)[\s(:]*(?:at\s+)?\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?"
+                    r"(\d+(?:\.\d+)?)", re.IGNORECASE)
 
 
 @dataclass
@@ -64,16 +67,23 @@ class Step:
 def normalize(raw: str) -> str:
     """The model's reply as sky/protocol.py lines (one per line), or 'done' / 'wait'. Anything the
     model adds after the command is dropped; 'type "x" into "Field"' becomes a click and a type."""
-    text = raw.strip().strip("`").strip()
+    text = raw.strip().strip("`*").strip().replace("\u201c", '"').replace("\u201d", '"')
     line = text.splitlines()[0].strip() if text else ""
     if m := _CLICK.match(line):
-        return f"{m.group(1).lower()} {float(m.group(2)):.0f} {float(m.group(3)):.0f}"
+        x, y = float(m.group(2)), float(m.group(3))
+        if x <= 1 and y <= 1 and "." in m.group(2) + m.group(3):  # answered in 0-1
+            x, y = x * 1000, y * 1000
+        return f"{m.group(1).lower()} {x:.0f} {y:.0f}" if x <= 1000 and y <= 1000 else ""
     if m := _QUOTED.match(line):
-        verb, text, field = m.group(1).lower(), m.group(2), m.group(3)
-        return f'click "{field}"\ntype "{text}"' if field else f'{verb} "{text}"'
+        verb, text, rest = m.group(1).lower(), m.group(2), m.group(3)
+        if verb != "type" or not re.match(r"\s*(into|in)\b", rest, re.IGNORECASE):
+            return f'{verb} "{text}"'
+        # A field that cannot be read back (cut off, say) must not turn into typing over whatever
+        # field has the cursor.
+        return f'click "{f.group(1).strip()}"\ntype "{text}"' if (f := _INTO.match(rest)) else ""
     if m := _WORDS.match(line):
         return " ".join(w for w in m.groups() if w).lower()
-    verb = line.split(" ", 1)[0].lower().strip(".:!")
+    verb = line.split(" ", 1)[0].lower().strip(".:!,*")
     return verb if verb in ("done", "wait") else ""
 
 
@@ -105,7 +115,9 @@ async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, hi
             if not chunk.startswith(b"data: ") or chunk.startswith(b"data: [DONE]"):
                 continue
             d = json.loads(chunk[6:])
-            if d.get("choices") and (delta := d["choices"][0]["delta"].get("content")):
+            if "error" in d:
+                raise RuntimeError(f"model server: {d['error']}")
+            if d.get("choices") and (delta := d["choices"][0].get("delta", {}).get("content")):
                 first = first or time.time()
                 raw += delta
             usage = d.get("usage") or usage
@@ -138,6 +150,7 @@ class FastExecutor:
         self._frame: tuple[object, float] | None = None
         self._new = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._settled = 0.0  # only frames captured after this can show the effect of our last command
         self.http: aiohttp.ClientSession | None = None
 
     def offer(self, frame, capture_ts: float) -> None:
@@ -160,8 +173,8 @@ class FastExecutor:
             if asyncio.current_task().cancelling():
                 raise
             return "stopped: a new goal or the user interrupted"
-        except (aiohttp.ClientError, TimeoutError, RuntimeError) as e:
-            return f"failed: the vision model is unreachable ({e})"
+        except Exception as e:  # noqa: BLE001 - the voice model's tool call must always get an answer
+            return f"failed: {e!r}"
 
     def stop(self) -> None:
         if self._task and not self._task.done():
@@ -177,9 +190,12 @@ class FastExecutor:
         if self.http is None:
             await self.warm()
         history: list[str] = []
-        after = 0.0
+        after = self._settled
         for _ in range(max_steps):
-            frame, ts = await self._next_frame(after)
+            try:
+                frame, ts = await asyncio.wait_for(self._next_frame(after), FRAME_WAIT_S)
+            except TimeoutError:
+                return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             s = await step(self.http, self.url, jpeg, goal, history, self.model)
@@ -194,7 +210,13 @@ class FastExecutor:
             if _RISKY.search(s.line):
                 return f"needs the user's OK before: {s.line}; done so far: " + ("; ".join(history) or "nothing")
             ready = time.time()
-            out = await self.send(s.line.splitlines(), ts)
+            try:
+                out = await self.send(s.line.splitlines(), ts)
+            except asyncio.CancelledError:
+                # The command may still run on the computer; the next goal must not decide on a
+                # frame from before it.
+                self._settled = time.time() + 0.5
+                raise
             if out["status"] == "nack":
                 return "stopped: " + out["results"][-1]
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
@@ -203,10 +225,11 @@ class FastExecutor:
             t = out["timing"]
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.
-            after = ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S
+            after = self._settled = ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S
         return f"gave up after {max_steps} steps: " + "; ".join(history)
 
     async def close(self) -> None:
         self.stop()
         if self.http:
             await self.http.close()
+            self.http = None
