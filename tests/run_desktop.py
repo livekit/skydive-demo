@@ -34,8 +34,8 @@ from sky.client import Computer, token
 from sky.desktop import MAGIC, DesktopBackend
 from sky.log import EventLog
 from sky.protocol import RPC_ACT
-from tests.run_task import (FORM, REACTION, SLOW_S, T7_BARS, T7_ROUNDS, TASKS, asked, confirm_check, correction_check,
-                            load, reaction_check, stop_check, takeover_check)
+from tests.run_task import (FORM, REACTION, SLOW_S, TASKS, asked, bars, confirm_check, correction_check, load,
+                            reaction_check, speech_ends, stop_check, takeover_check)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out/desktop"
@@ -119,31 +119,35 @@ class RoyIsBack(Exception):
 
 # ---- the stand-in hand: a separate process with its own event source ----
 
-def post(kind: str, pid: int) -> None:
-    """A user's mouse move or Esc Esc, posted only into the dedicated window. Prints post times."""
+def post(pid: int) -> None:
+    """A user's mouse move or Esc Esc for each line on stdin, posted only into the dedicated window."""
     src = Q.CGEventSourceCreate(Q.kCGEventSourceStatePrivate)
-    x, y = (lambda p: (p.x, p.y))(Q.CGEventGetLocation(Q.CGEventCreate(None)))
-    if desktop._frontmost_pid() != pid or desktop._owner_at(x, y) != pid:
-        sys.exit("refused: the dedicated window is not frontmost under the pointer")
-    times = []
+    print("ready", flush=True)
+    for kind in sys.stdin:
+        kind = kind.strip()
+        x, y = (lambda p: (p.x, p.y))(Q.CGEventGetLocation(Q.CGEventCreate(None)))
+        if desktop._locked() or desktop._frontmost_pid() != pid or desktop._owner_at(x, y) != pid:
+            print(json.dumps({"refused": "the dedicated window is not in front under the pointer"}), flush=True)
+            continue
+        times = []
 
-    def send(ev):
-        Q.CGEventSetIntegerValueField(ev, Q.kCGEventSourceUserData, POSTER)
-        Q.CGEventPost(Q.kCGHIDEventTap, ev)
-        times.append(time.time())
+        def send(ev):
+            Q.CGEventSetIntegerValueField(ev, Q.kCGEventSourceUserData, POSTER)
+            Q.CGEventPost(Q.kCGHIDEventTap, ev)
+            times.append(time.time())
 
-    if kind == "move":
-        _, (dx, dy, dw, dh), _ = desktop._display_under_pointer()
-        sx, sy = (6 if x < dx + dw / 2 else -6), (4 if y < dy + dh / 2 else -4)  # toward the middle, off the edges
-        for i in range(1, 6):
-            send(Q.CGEventCreateMouseEvent(src, Q.kCGEventMouseMoved, (x + sx * i, y + sy * i), Q.kCGMouseButtonLeft))
-            time.sleep(0.012)
-    elif kind == "escesc":
-        for _ in range(2):
-            send(Q.CGEventCreateKeyboardEvent(src, 53, True))
-            Q.CGEventPost(Q.kCGHIDEventTap, _marked(Q.CGEventCreateKeyboardEvent(src, 53, False)))
-            time.sleep(0.12)
-    print(json.dumps({"kind": kind, "posted": times}))
+        if kind == "move":
+            _, (dx, dy, dw, dh), _ = desktop._display_under_pointer()
+            sx, sy = (6 if x < dx + dw / 2 else -6), (4 if y < dy + dh / 2 else -4)  # toward the middle
+            for i in range(1, 6):
+                send(Q.CGEventCreateMouseEvent(src, Q.kCGEventMouseMoved, (x + sx * i, y + sy * i), Q.kCGMouseButtonLeft))
+                time.sleep(0.012)
+        elif kind == "escesc":
+            for _ in range(2):
+                send(Q.CGEventCreateKeyboardEvent(src, 53, True))
+                Q.CGEventPost(Q.kCGHIDEventTap, _marked(Q.CGEventCreateKeyboardEvent(src, 53, False)))
+                time.sleep(0.12)
+        print(json.dumps({"kind": kind, "posted": times}), flush=True)
 
 
 def _marked(ev):
@@ -151,15 +155,27 @@ def _marked(ev):
     return ev
 
 
-async def hand(kind: str, pid: int, log: EventLog) -> list[float]:
-    proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.run_desktop", "post", kind, str(pid),
-                                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out, err = await proc.communicate()
-    if proc.returncode:
-        raise RuntimeError(f"stand-in hand refused: {err.decode()[-300:]}")
-    posted = json.loads(out)["posted"]
-    log("sim_" + ("esc" if kind == "escesc" else "user_input"), posted=posted, at=posted[0])
-    return posted
+class Hand:
+    """The stand-in hand, started ahead so a post goes out at once: one line in, its times out."""
+
+    @classmethod
+    async def start(cls, pid: int) -> Hand:
+        h = cls()
+        h.proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.run_desktop", "post", str(pid),
+                                                      cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        await h.proc.stdout.readline()  # "ready"
+        return h
+
+    async def post(self, kind: str) -> list[float]:
+        self.proc.stdin.write(f"{kind}\n".encode())
+        await self.proc.stdin.drain()
+        out = json.loads(await self.proc.stdout.readline())
+        if "refused" in out:
+            raise RuntimeError(f"stand-in hand: {out['refused']}")
+        return out["posted"]
+
+    def close(self) -> None:
+        self.proc.kill()
 
 
 # ---- the dedicated window ----
@@ -318,39 +334,41 @@ async def join(name: str, win: Window, log: EventLog, mic: bool = True):
 
 
 async def run_once(name: str, run_dir: Path, win: Window, started: float) -> dict:
+    """tests/run_task.py's run_once on the desktop: the same steps, checks and bars; the page is
+    read over DevTools and the user's hand is a separate process."""
     t = TASKS[name]
     run_dir.mkdir(parents=True, exist_ok=True)
     log = EventLog(str(run_dir / "client.jsonl"))
     await win.goto(t["start"])
     if problem := win.problem():
         raise RuntimeError(f"aborted before the run: {problem}")
+    marks: dict[str, float] = {}
     spoken: list[float] = []
+    says = sum(step[1] == "say" for step in t["steps"])
     if t.get("slow"):
-        says = sum(step[1] == "say" for step in t["steps"])
-
         async def slow(route):
             if route.request.resource_type == "document" and len(spoken) < says:
                 await asyncio.sleep(SLOW_S)
             await route.continue_()
         await win.ctx.route(re.compile(t["slow"]), slow)
+    hand = await Hand.start(win.pid) if any(s[1] in ("user_input", "esc") for s in t["steps"]) else None
     room, pc = await join(name, win, log)
-    first_action: list[float] = []
-    first_command: list[float] = []
     orig = pc.log
 
     def tap(kind, **kw):
-        if kind == "action" and not first_action:
-            first_action.append(time.time())
-        if kind == "cmd_recv" and not first_command:
-            first_command.append(time.time())
+        if kind == "action":
+            marks.setdefault("first_action", time.time())
+        if kind == "cmd_recv":
+            marks.setdefault("first_command", time.time())
         if kind == "speech_end":
             spoken.append(time.time())
         orig(kind, **kw)
 
     pc.log = tap
     urls: list[tuple[float, str]] = [(time.time(), "")]
-    start = time.time()
+    start = last_step = time.time()
     pending = list(t["steps"])
+    watch = t.get("watch", 2)
     stop_at = None
     try:
         while time.time() - start < t["timeout"]:
@@ -360,31 +378,32 @@ async def run_once(name: str, run_dir: Path, win: Window, started: float) -> dic
                 at, what, arg = step
                 if isinstance(at, str):
                     event, delay = at.split("+")
-                    if event == "after_asked":
-                        t0 = asked(room)
-                    else:
-                        marks = first_command if event == "after_first_command" else first_action
-                        t0 = marks[0] if marks else None
+                    t0 = asked(room) if event == "after_asked" else marks.get(event.removeprefix("after_"))
                     if t0 is None:
                         continue
                     at = t0 - start + float(delay)
                 if now >= at:
                     pending.remove(step)
+                    last_step = time.time()
                     if what == "say":
                         await pc.say(arg)
                     elif what == "open":
                         await win.goto(arg)
                     elif what in ("user_input", "esc"):
-                        await hand("escesc" if what == "esc" else "move", win.pid, log)
+                        posted = await hand.post("escesc" if what == "esc" else "move")
+                        log("sim_" + what, ts=posted[0], posted=posted)
+                        marks.setdefault("user_input", posted[0])
             try:
                 state = await asyncio.wait_for(win.state(), 0.5)
             except TimeoutError:
                 continue
             if state["url"] != urls[-1][1]:
                 urls.append((time.time(), state["url"]))
-            if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6", "t8"):
+            quiet = max([last_step] + spoken[-1:])
+            if (watch is not None and not pending and len(spoken) >= says
+                    and t["ok"](state, load(run_dir / "client.jsonl"))):
                 stop_at = stop_at or time.time()
-                if time.time() - stop_at > 2:
+                if time.time() - stop_at > 2 and time.time() - quiet > watch:
                     break
             await asyncio.sleep(0.2)
         await asyncio.sleep(1.0)
@@ -392,34 +411,35 @@ async def run_once(name: str, run_dir: Path, win: Window, started: float) -> dic
     finally:
         await pc.close()
         await win.ctx.unroute_all()
+        if hand:
+            hand.close()
+    ended = time.time()
     events = load(run_dir / "client.jsonl")
-    ok = bool(t["ok"](state, events))
-    verdict = {"task": name, "room": room, "ok": ok, "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
-               "fields": {k: v for k, v in (state.get("fields") or {}).items() if k != "marks"},
-               "seconds": round(time.time() - start, 1), "load": round(os.getloadavg()[0], 1),
-               "outside_window": [e for e in events if e["kind"] == "action_error" and "refused:" in e["error"]]}
+    verdict = {"task": name, "room": room, "ok": bool(t["ok"](state, events)),
+               "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
+               "fields": {k: v for k, v in (state.get("fields") or {}).items() if k not in ("marks", "changes")},
+               "seconds": round(ended - start, 1), "load": round(os.getloadavg()[0], 1),
+               "refused_outside": [e["error"] for e in events if e["kind"] == "action_error" and "refused:" in e["error"]]}
     agent = load(ROOT / "out/agent" / f"{room}.jsonl")
+    ends = speech_ends(events)
     if name in ("t5", "t6"):
         verdict.update(takeover_check(events, agent, stop=name == "t6"))
-        ok = verdict["ok"] = verdict["violations"] == 0
     elif name == "t4":
         verdict.update(correction_check(events, agent, urls))
-        ok = verdict["ok"] = ok and verdict["mid_task"] and not verdict["old_plan_after"]
-    elif name == "t8":
+    elif name in ("t8", "t7please", "t7enough"):
         verdict.update(stop_check(events, urls))
-        ok = verdict["ok"] = verdict["mid_task"] and not verdict["actions_after_stop"]
     elif name in ("t7", "t7s"):
-        marks = json.loads(state["fields"].get("marks") or "[]")
-        (run_dir / "marks.json").write_text(json.dumps(marks))
-        verdict.update(reaction_check(marks, events, time.time()))
-        verdict.update(breakdown(marks, events, agent))
-        ok = verdict["ok"] = (verdict["reactions"] + verdict["missed"] >= T7_ROUNDS and verdict["misclicks"] == 0
-                              and verdict["clicked"] >= 0.95
-                              and all(verdict[k] is not None and verdict[k] <= bar for k, bar in T7_BARS.items()))
-    elif name in ("t2y", "t2n"):
-        verdict.update(confirm_check(events, agent, yes=name == "t2y"))
-        ok = verdict["ok"] = ok and verdict["confirm_ok"]
-    verdict["ok"] = ok and not verdict["outside_window"]
+        page_marks = json.loads(state["fields"].get("marks") or "[]")
+        (run_dir / "marks.json").write_text(json.dumps(page_marks))
+        verdict.update(reaction_check(page_marks, events, ended))
+        verdict.update(breakdown(page_marks, events, agent))
+    elif "want" in t:
+        verdict.update(confirm_check(events, agent, yes=not t.get("no"), want=t["want"],
+                                     changes=json.loads(state["fields"].get("changes") or "[]")))
+        verdict["watched_after_answer_s"] = round(ended - ends[1], 1) if len(ends) > 1 else None
+    verdict["speech_ends"] = ends
+    verdict["bars"] = bars(name, verdict)
+    verdict["ok"] = all(b["ok"] for b in verdict["bars"])
     (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
     return verdict
 
@@ -562,6 +582,7 @@ async def esc(win: Window, run_dir: Path, started: float, rounds: int = 10) -> d
     pc, log = await computer(win, run_dir, "esc")
     agent = FakeAgent()
     await agent.start(pc.room_name)
+    hand = await Hand.start(win.pid)
     await asyncio.sleep(1.5)
     rows = []
     for i in range(rounds):
@@ -572,7 +593,8 @@ async def esc(win: Window, run_dir: Path, started: float, rounds: int = 10) -> d
             decided = time.time()
             running = asyncio.create_task(agent.act(["wait 3000", 'click "Full name"'], frame_ts=decided))
             await asyncio.sleep(0.5)
-            posted = await hand(kind, win.pid, log)
+            posted = await hand.post(kind)
+            log("sim_" + ("esc" if kind == "escesc" else "user_input"), ts=posted[0], posted=posted)
             reply = await running
             after = await agent.act(['click "Full name"'], frame_ts=decided)
             await asyncio.sleep(0.3)
@@ -584,6 +606,7 @@ async def esc(win: Window, run_dir: Path, started: float, rounds: int = 10) -> d
                          if seen else None, "running_reply": reply["status"], "after_reply": after["status"],
                          "actions_after": [a["line"] for a in ran]})
             await asyncio.sleep(1.2)  # Esc's double-press window
+    hand.close()
     await agent.room.disconnect()
     await pc.close()
     out = {}
@@ -706,7 +729,12 @@ async def record(win: Window, run_dir: Path, started: float, scene: str = "t1", 
 
 async def smoke(win: Window, run_dir: Path, started: float) -> dict:
     """No input at all: what the window, the screen and accessibility look like."""
-    out = {"problem": win.problem(), "display": desktop._display_under_pointer()[1]}
+    import ApplicationServices as AS
+    out = {"problem": win.problem(), "display": desktop._display_under_pointer()[1],
+           "system_wide_focused_app_err": AS.AXUIElementCopyAttributeValue(
+               AS.AXUIElementCreateSystemWide(), "AXFocusedApplication", None)[0]}
+    t = time.time()
+    out["frontmost"], out["frontmost_ms"] = desktop._frontmost_pid(), round(1000 * (time.time() - t), 1)
     opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
     out["windows"] = [(w.get("kCGWindowOwnerName"), w["kCGWindowLayer"], dict(w["kCGWindowBounds"]))
                       for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) if w["kCGWindowLayer"] >= 0]
@@ -781,6 +809,6 @@ if __name__ == "__main__":
                     "stopped_ms", "p50_ms", "p95_ms", "max_ms", "clicked", "misclicks", "confirm_ok", "outside_window")
             print(d.parent.name, json.dumps({k: v[k] for k in keys if k in v} | {"url": v.get("state", {}).get("url")}))
     elif sys.argv[1:2] == ["post"]:
-        post(sys.argv[2], int(sys.argv[3]))
+        post(int(sys.argv[2]))
     else:
         asyncio.run(main())
