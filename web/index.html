@@ -17,6 +17,16 @@ video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1
 #placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#9aa0a6;text-align:center;padding:16px}
 #log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;height:180px;overflow:auto;font-size:14px}
 .u{color:var(--muted)}.a{color:var(--ink)}
+#lat{position:absolute;right:10px;bottom:10px;width:440px;max-width:calc(100% - 20px);box-sizing:border-box;padding:8px 10px;border-radius:10px;
+  background:rgba(17,19,22,.86);color:#e8eaed;font:12px ui-monospace,Menlo,monospace;pointer-events:none}
+#lat .head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px}
+#lat-p50{font-size:18px;font-weight:600}
+#lat table{width:100%;border-collapse:collapse;table-layout:fixed}
+#lat th,#lat td{padding:1px 3px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lat th{color:#9aa0a6;font-weight:400}
+#lat .src,#lat .act{text-align:left;padding-left:8px}
+.g{color:#4ade80}.y{color:#fbbf24}.r{color:#f87171}
+@media (max-width:640px){#lat{position:static;width:auto;max-width:none;margin-top:8px}}
 </style></head>
 <body><main>
 <div class="bar">
@@ -28,6 +38,12 @@ video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1
 <div class="screen">
   <video id="screen" autoplay playsinline muted></video>
   <div id="placeholder">Press "Start talking" to see the computer's screen</div>
+  <div id="lat" hidden>
+    <div class="head"><span>screen → action, ms</span><span>p50 of last <span id="lat-n"></span>: <span id="lat-p50"></span></span></div>
+    <table><colgroup><col style="width:8%"><col style="width:15%"><col><col style="width:17%"><col style="width:22%"><col style="width:9%"></colgroup>
+    <thead><tr><th>ms</th><th class="src">src</th><th class="act">action</th><th>cap→ready</th><th>ready→start</th><th>exec</th></tr></thead>
+    <tbody id="lat-rows"></tbody></table>
+  </div>
 </div>
 <div id="log"></div>
 </main>
@@ -52,6 +68,35 @@ function status() {
   $('placeholder').textContent = computer ? '' : 'no computer in the room yet';
 }
 
+// Latency panel: the computer reports each command it ran. Screen → action runs from the
+// capture of the frame the command was decided on to the start of its first action.
+const recent = [];
+const tone = ms => ms <= 200 ? 'g' : ms <= 300 ? 'y' : 'r';
+function addTiming(t) {
+  recent.push(t.screen_to_action_ms);
+  const last = recent.slice(-20).sort((a, b) => a - b), p50 = last[Math.ceil(last.length / 2) - 1];
+  $('lat').hidden = false;
+  $('lat-n').textContent = last.length;
+  $('lat-p50').textContent = p50; $('lat-p50').className = tone(p50);
+  const tr = $('lat-rows').insertRow(0);
+  for (const [v, cls] of [[t.screen_to_action_ms, tone(t.screen_to_action_ms)], [t.source, 'src'], [t.lines.join('; '), 'act'],
+                          [t.capture_to_ready_ms], [t.ready_to_start_ms], [t.execution_ms]]) {
+    const td = tr.insertCell(); td.textContent = v; td.className = cls || '';
+  }
+  while ($('lat-rows').rows.length > 8) $('lat-rows').deleteRow(-1);
+}
+if (new URLSearchParams(location.search).has('fake-timing')) {
+  // Stand-in events, so the panel can be checked before the computer sends real ones.
+  const r = (a, b) => Math.round(a + Math.random() * (b - a));
+  const kinds = [['model', ['click "Search Wikipedia"', 'type "WebRTC"', 'press enter']], ['instant', ['scroll down 1']],
+                 ['fast', ['click 512 300']]];
+  setInterval(() => {
+    const [source, lines] = kinds[r(0, 2)], cap = source === 'instant' ? 0 : r(60, 300), start = r(5, 60);
+    addTiming({type: 'timing', cmd_id: 'fake', source, lines, capture_to_ready_ms: cap, ready_to_start_ms: start,
+               execution_ms: r(10, 400), screen_to_action_ms: cap + start});
+  }, 1000);
+}
+
 async function stopAll() {
   if (!room) return;
   line('a', '■ stop');
@@ -73,6 +118,11 @@ $('join').onclick = async () => {
     if (track.kind === 'audio') document.body.appendChild(track.attach());
   });
   for (const ev of [LK.RoomEvent.ParticipantConnected, LK.RoomEvent.ParticipantDisconnected]) room.on(ev, status);
+  room.on(LK.RoomEvent.DataReceived, (payload, from, kind, topic) => {
+    if (topic !== 'computer.events') return;
+    const ev = JSON.parse(new TextDecoder().decode(payload));
+    if (ev.type === 'timing') addTiming(ev);
+  });
   room.on(LK.RoomEvent.Disconnected, () => {
     $('status').className = 'warn'; $('status').textContent = 'disconnected — press Start talking to rejoin';
     $('placeholder').textContent = 'disconnected';
