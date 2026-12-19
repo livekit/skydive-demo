@@ -59,7 +59,7 @@ EXPECT_JS = """([pt, keys]) => { const now = performance.now();
 
 # What clicking el (or pressing Enter on it) would set off, or null. Search forms are exempt:
 # a search is the commonest Enter there is and changes nothing. A label counts only when short,
-# so a link titled "Order of Malta" is not taken for an order button.
+# so a link titled "Order of the Garter" is not taken for an order button.
 RISK_FN = """
 const riskOf = (el, enter) => {
   if (!el) return null;

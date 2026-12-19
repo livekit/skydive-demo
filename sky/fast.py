@@ -39,9 +39,9 @@ SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
 IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
-# A frame is new to the model when a 64x64 cell's mean brightness moved this much (0-255): a
-# button or a line of text appearing moves it by 15 and more, a turning spinner or the agent's
-# fading cursor ring by 10 at most (measured on tests/pages/reaction.html).
+# A frame is new to the model when a 64x64 cell's mean brightness moved this much (0-255): the
+# T7 button appearing moved it by 47 or more, a turning spinner or the agent's fading cursor ring
+# by 10 at most (tests/pages/reaction.html). A short word of text appearing moves it by about 15.
 CHANGED = 12
 RECHECK_S = 3.0  # a look this often while waiting on a still screen, in case the model missed it
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
