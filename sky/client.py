@@ -102,7 +102,9 @@ class Computer:
 
         lp = self.room.local_participant
         lp.register_rpc_method(RPC_ACT, self._agent_only(self._rpc_act))
-        lp.register_rpc_method(RPC_STOP, self._agent_only(self._rpc_stop))
+        # Anyone in the room may stop: stopping can only make things safer, and the page's STOP
+        # button must work even when the agent is stuck.
+        lp.register_rpc_method(RPC_STOP, self._rpc_stop)
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
