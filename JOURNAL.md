@@ -35,3 +35,4 @@
 - 17:10 UTC lead: worker K done (STATE Results). Its 11 choices accepted (Decision 21). README.diff waits for M; backend-risky-words.diff waits for J.
 - 17:58 UTC lead: worker M done (STATE Results, Decision 22). K's README.diff applied; L's README.diff waits for L. Verifier 4 brief drafted in out/verify4/TASK.md.
 - 19:08 UTC lead: worker L done (STATE Results, Decision 23); its README.diff applied. Launching verifier 4 on browser mode (Decision 24).
+- 19:36 UTC lead: worker J done, no live desktop run (screen locked). Asked J to apply K's word list to backend.py and keep a gated batch chain waiting until 03:00 UTC (Decision 25). Desktop claims sent to verifier 4.
