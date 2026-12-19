@@ -299,3 +299,73 @@ def test_new_target_in_the_last_ones_place_is_clicked(monkeypatch):
         feeder.cancel()
     asyncio.run(main())
     assert len(sent) >= 2 and 0.7 < sent[1] < 0.8, sent
+
+
+def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
+    # T7: the target came while the model looked at an older frame, and waited ~110 ms for that answer.
+    sent: list[tuple[float, list[str]]] = []
+    t0 = time.time()
+
+    async def step(http, url, jpeg, goal, history, model):
+        target = jpeg == b"target"
+        await asyncio.sleep(0.02 if target else 0.15)
+        line = 'click "Go"' if target else "click 10 10"
+        return fast.Step(line, line, time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append((time.time() - t0, lines))
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
+
+    def thumb(frame):
+        return np.full((10, 10), 200.0 if frame == "target" else 0.0)
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: frame.encode())
+    monkeypatch.setattr(fast, "thumb", thumb)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer("target" if time.time() - t0 > 0.05 else "empty", time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
+        await asyncio.sleep(0.3)
+        ex.stop()
+        await task
+        feeder.cancel()
+    asyncio.run(main())
+    assert sent[0][1] == ['click "Go"'] and sent[0][0] < 0.12, sent
+    assert ["click 10 10"] not in [lines for _, lines in sent]
+
+
+def test_a_repeating_goal_does_not_click_from_an_old_frame(monkeypatch):
+    # T7: a still screen's newest frame was 1 s old; "Hello" from it was clicked just after it went.
+    sent: list[list[str]] = []
+    stamps = iter([time.time() - 1.0] + [time.time() + 0.1 * i for i in range(1, 10**4)])
+
+    async def step(http, url, jpeg, goal, history, model):
+        return fast.Step('click "Hello"', 'click "Hello"', time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append(frame_ts)
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
+
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", lambda frame: np.zeros((10, 10)))
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+        ex.offer(None, next(stamps))
+        task = asyncio.create_task(ex.run("Click Hello every time it appears", repeat=True))
+        await asyncio.sleep(0.05)
+        ex.offer(None, time.time())
+        await asyncio.sleep(0.05)
+        ex.stop()
+        await task
+    asyncio.run(main())
+    assert len(sent) == 1 and time.time() - sent[0] < 0.2

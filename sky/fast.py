@@ -64,6 +64,9 @@ RECHECK_S = 0.5
 OWN_GATHER_S = 0.4
 OWN_S = 2.3
 OWN_CHANGED = 60
+# A repeating goal's click decided on a frame older than this is not sent: on a still screen the newest
+# frame can be 1 s old, and "Hello" from one was clicked just after its 1.2 s life ended (T7).
+OLD_S = 0.6
 SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
@@ -227,9 +230,14 @@ class FastExecutor:
         self._new.set()
 
     async def warm(self) -> None:
-        """Open the connection to the model server ahead of the first step."""
+        """Open two connections to the model server ahead of the first step: a repeating goal's look at a
+        newer frame starts while the older one still streams."""
         if self.http is None:
-            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
+                                              connector=aiohttp.TCPConnector(keepalive_timeout=60))
+        await asyncio.gather(self._health(), self._health())
+
+    async def _health(self) -> None:
         async with self.http.get(f"{self.url}/health") as r:
             r.raise_for_status()  # a stopped GPU's tunnel still answers, with an error
 
@@ -319,14 +327,18 @@ class FastExecutor:
         # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
         after, seen, recheck = self._settled, None, 0.0
         acted, own, decided_on = time.time(), None, None
+        newer = None  # a frame that showed a change while the model looked at an older one
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
                 return f"stopped: nothing to do for {IDLE_S:.0f} s; done so far: " + ("; ".join(history) or "nothing")
-            try:
-                frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
-            except TimeoutError:
-                return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
+            if dropped := newer is not None:
+                (frame, ts, th, changed), newer = newer, None
+            else:
+                try:
+                    frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
+                except TimeoutError:
+                    return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
                 cells = _grow(np.abs(th - decided_on) > MOVED)
@@ -344,8 +356,25 @@ class FastExecutor:
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
             # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
-            s = await step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model)
-            why = "new" if seen is None else "change" if changed else "second" if seen["fresh"] else "recheck"
+            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model))
+            if repeat and not dropped:
+                # A target that came while the model looked at an older frame waited for its answer, ~110 ms
+                # (T7: the 300 ms runs). The look at a newer frame that shows a change starts at once; the
+                # older one's answer is dropped. Not again for that look, so a busy screen can't starve it.
+                watch = asyncio.create_task(self._next_frame(ts, {"th": th, "quiet": self._moved < ts - ANIM_S,
+                                                                  "fresh": False, "own": own}, float("inf")))
+                look.add_done_callback(lambda t: t.cancelled() or t.exception())
+                try:
+                    await asyncio.wait((look, watch), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    watch.cancel()
+                if not look.done():
+                    newer = watch.result()
+                    self.log("fast_dropped", frame_ts=ts, newer_ts=newer[1])
+                    continue
+            s = await look
+            why = ("newer" if dropped else "new" if seen is None else "change" if changed
+                   else "second" if seen["fresh"] else "recheck")
             self.log("fast_step", why=why, frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
@@ -364,6 +393,9 @@ class FastExecutor:
                 if now.shape == th.shape and _hits(s.line, np.abs(now - th) > CHANGED):
                     self.log("fast_moving", line=s.line)
                     s.line = "wait"
+            if repeat and s.line.startswith("click") and s.done - ts > OLD_S:
+                self.log("fast_old", line=s.line, age_ms=round(1000 * (s.done - ts)))
+                s.line, changed = "wait", True  # the next frame gets a look at once
             if s.line in ("", "wait") or (repeat and s.line == "done"):
                 # After a fresh change, any newer frame gets a look from 0.1 s on (see _next_frame);
                 # otherwise a small change gets one after RECHECK_S.
