@@ -19,6 +19,10 @@ Agent -> computer RPC `computer.act`, payload:
   Only participants whose identity starts with "agent" may call computer.act, .stop or .state.
 
 Agent -> computer RPC `computer.stop`: drop queued commands, release held input.
+Agent -> computer RPC `computer.hold`, payload "on" or "off": while the user talks over work in
+  progress, until their words are in. "on" cuts off the line running now and refuses every new line
+  but instant ones until "off", a stop, or HOLD_S; it is logged as stop_rpc (reason "hold") because
+  from then on the computer is as stopped as after a stop. Unlike a stop it refuses nothing after "off".
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.
 
 Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"|"speech_end", "ts": float, ...}
@@ -41,6 +45,7 @@ from dataclasses import dataclass
 
 RPC_ACT = "computer.act"
 RPC_STOP = "computer.stop"
+RPC_HOLD = "computer.hold"
 RPC_STATE = "computer.state"
 TOPIC_EVENTS = "computer.events"
 

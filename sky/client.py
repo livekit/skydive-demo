@@ -26,10 +26,11 @@ from livekit import api, rtc
 
 from .backend import Frame, NeedsOK
 from .log import EventLog
-from .protocol import INSTANT_LINES, RPC_ACT, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
+from .protocol import INSTANT_LINES, RPC_ACT, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
 
 SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
+HOLD_S = 3.0  # a hold the agent never lifts (it died mid-sentence) lapses by itself
 FPS = 30
 OK_TTL_S = 60
 OK_KEEP_S = 1800  # a spent or late ok_id is still known, so the lines it covered never run again unasked
@@ -73,6 +74,7 @@ class Computer:
         self.room = rtc.Room()
         self.last_input_ts = 0.0
         self.stop_ts = 0.0
+        self.hold_until = 0.0
         self.lock = asyncio.Lock()
         self.running: asyncio.Task | None = None
         self.frames = 0
@@ -118,6 +120,7 @@ class Computer:
         # Anyone in the room may stop: stopping can only make things safer, and the page's STOP
         # button must work even when the agent is stuck.
         lp.register_rpc_method(RPC_STOP, self._rpc_stop)
+        lp.register_rpc_method(RPC_HOLD, self._agent_only(self._rpc_hold))
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
@@ -230,7 +233,8 @@ class Computer:
             # On the user's yes only the held line and those after it run: the ones before it ran when
             # it was held (a replay unticked a checkbox and sent "hello Bobhello Bob").
             for i, line in enumerate(lines[ok["i"]:] if ok else lines, ok["i"] if ok else 0):
-                if reason := self._refusal(frame_ts):
+                held = req.get("source") != "instant" and time.time() < self.hold_until
+                if reason := ("held while the user speaks; wait for their words" if held else self._refusal(frame_ts)):
                     status = "nack"
                     results.append(f"not run: {reason}")
                     self.log("cmd_nack", cmd_id=cid, line=line, reason=reason)
@@ -301,11 +305,21 @@ class Computer:
                            "shown_ts": shown_ts})
 
     async def _rpc_stop(self, data: rtc.RpcInvocationData) -> str:
-        self.stop_ts = time.time()
+        self.stop_ts, self.hold_until = time.time(), 0.0
         if self.running:
             self.running.cancel()
         self.log("stop_rpc", reason=data.payload)
         return "stopped"
+
+    async def _rpc_hold(self, data: rtc.RpcInvocationData) -> str:
+        # Deepgram has "Stop." 0.2-0.4 s after its last word: the agent holds the computer from the
+        # first word the user says over running work until their words are in.
+        on = data.payload == "on"
+        self.hold_until = time.time() + HOLD_S if on else 0.0
+        if on and self.running:
+            self.running.cancel()
+        self.log("stop_rpc" if on else "hold_off", reason="hold")
+        return "held" if on else "released"
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
         return json.dumps(await self.state())

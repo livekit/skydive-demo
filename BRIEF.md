@@ -56,3 +56,7 @@ A working Skydive-style demo on LiveKit: you talk, an agent that watches the scr
 - (assumed) Gemini 4 Live is the model (route A in PLAN.md). OpenAI Realtime is out because our plugin sends it no video.
 - (assumed) Test commands are English, spoken by macOS `say`.
 - (assumed) Voice for Roy's live use comes from a small web page (browser mic), so the Python client needs no microphone permission.
+
+## Addendum (2026-12-19 04:25 UTC)
+
+Roy extended the budget to 24 hours (taken as 24 hours from now): new deadline **2026-12-20 04:25 UTC (12-19 20:25 PST)**. The scope grew with the grill decisions recorded in STATE.md (Decision 0b): next week's internal demo on the real Mac, plus the 200 ms screen change → action target (worst 300 ms) via a self-hosted fast executor. Modal GPU budget for the whole run: ≤ $150.
