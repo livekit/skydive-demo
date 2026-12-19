@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: fix round after verifier 3 (out/verify3/REPORT.md): worker K (gates, held lines, stale clicks), L (confirmation, spoken stop, executor), M (honest harness bars), until 19:30 UTC; worker J (desktop mode) until 20:00 UTC. Then verifier 4, then REPORT before 2026-12-20 04:25 UTC (aim ~00:30 UTC).
+Now: verifier 4 (out/verify4/TASK.md) breaking the fixed code in browser mode since 18:55 UTC, report by 23:30; worker J (desktop) until 20:00, its claims go to verifier 4. Then REPORT before 2026-12-20 04:25 UTC (aim ~00:30).
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -54,6 +54,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 
 ## Running jobs and resources
 - Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
+- Verifier 4 (subagent) until 23:30 UTC, out/verify4/; GPU ≤ $25 of its own.
 - Fix round done: K 17:07, M 17:56, L 19:00.
 - Modal H100 (L's, out/fast/serve-180152.log) up 18:14 UTC, stops itself ~21:14; p99 first token 175 ms with stalls up to 2.1 s.
 - Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
