@@ -283,7 +283,7 @@ class FastExecutor:
                 return frame, ts, th, True
             # Still at the look, or still since for ANIM_S (a spinner that stopped, with a button in its place).
             counts = seen["quiet"] | (self._moved < ts - ANIM_S)
-            if seen["own_from"] < ts < seen["own_until"]:
+            if seen["own_from"] < ts < seen["own_until"] and seen["own"].shape == counts.shape:
                 counts &= ~seen["own"]
             diff = np.abs(th - seen["th"])[counts]
             changed = bool((diff > CHANGED).any())
