@@ -235,9 +235,9 @@ def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, 
         sent.append(lines)
         return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
 
-    def thumb(frame):
+    def thumb(frame):  # the spinner turns through 7 looks, one a frame
         th = np.zeros((10, 10))
-        th[0, 0] = 100.0 * (next(tick) % 2) if spinning else 100.0
+        th[0, 0] = 30.0 * (frame % 7) if spinning else 100.0
         return th
     monkeypatch.setattr(fast, "step", step)
     monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
@@ -249,7 +249,7 @@ def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, 
 
         async def frames():
             while True:
-                ex.offer(None, time.time())
+                ex.offer(next(tick), time.time())
                 await asyncio.sleep(0.01)
         feeder = asyncio.create_task(frames())
         task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
