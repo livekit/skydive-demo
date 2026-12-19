@@ -22,6 +22,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 from livekit import rtc
 
@@ -184,7 +185,7 @@ def verdict(task: str, state: dict, result: str | None) -> bool:
         return (f.get("name") == "Ada Lovelace" and f.get("email") == "ada@example.com" and f.get("track") == "Training"
                 and not state["submitted"] and (result or "").startswith("done"))
     if task.startswith("wiki"):
-        return state["url"].endswith("/wiki/WebRTC")
+        return urlparse(state["url"]).path == "/wiki/WebRTC"
     return True
 
 
