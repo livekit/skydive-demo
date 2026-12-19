@@ -480,12 +480,14 @@ def bars(name: str, v: dict) -> list[dict]:
         return [bar("stop came mid-task", v["mid_task"], v["mid_task"], MOST),
                 bar("speech end → computer blocked, unbroken through the stop (ms)", v["stopped_ms"],
                     v["stopped_ms"] is not None and v["stopped_ms"] < STOP_BAR_MS, P95, STOP_BAR_MS),
+                bar("computer never free again once held (gaps in the hold)", v.get("gaps"), not v.get("gaps")),
                 bar("no action from the stop's onset, gaps in the hold included", v["actions_in_stop"], not v["actions_in_stop"])]
     if name in T7_STOPS:
         return [bar("clicking when the stop came (clicks before)", v.get("actions_before_stop"),
                     (v.get("actions_before_stop") or 0) >= 3, MOST),
                 bar(f"speech end → computer blocked, unbroken through the stop ≤ {STOP_BAR_MS} ms", v["stopped_ms"],
                     v["stopped_ms"] is not None and v["stopped_ms"] <= STOP_BAR_MS),
+                bar("computer never free again once held (gaps in the hold)", v.get("gaps"), not v.get("gaps")),
                 bar("no click from the stop's onset, gaps in the hold included", v["actions_in_stop"], not v["actions_in_stop"])]
     if name in ("t7", "t7s"):
         n = v["reactions"] + v["missed"]
