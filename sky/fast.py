@@ -22,6 +22,7 @@ import aiohttp
 import numpy as np
 
 SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.
+A red ring marks where you clicked last; it is not part of the page.
 Reply with exactly one command and nothing else. The commands, with examples:
 click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
 click "Training"     picks the option "Training" in a dropdown, without opening it

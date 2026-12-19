@@ -61,13 +61,14 @@ source .venv/bin/activate
 pytest tests                       # unit tests, no keys
 python -m tests.check_client       # client + browser over a real room, no model
 python -m web.check_panel          # latency panel: one row per command that ran, no model
-python -m tests.run_task t1 t2 t3 t3b t4 t5 t6 --runs 3 --out out/runs   # scripted voice tasks
+python -m tests.run_task t1 t2 t3 t3b t4 t5 t6 t7 --runs 3 --out out/runs   # scripted voice tasks
 python -m tests.report out/runs    # task verdicts and latency table
+python -m tests.demo_fast t7       # records T7 on the voice page (latency panel) into out/demo/fast
 python -m tests.run_task dlg --runs 3 --out out/dlg   # hand-off to the stand-in Claude Code
 python -m tests.live_path --room lp-1 --port 8797     # your path: run.sh, the voice page, a fake mic
 ```
 
-Everything after `check_panel` needs the agent worker running and talks to Gemini. `run_task` speaks with macOS `say` through the computer's mic and judges the page, not the words. `dlg` asks for a script, then for a Wikipedia search while the stand-in works (15 s), and passes when the script went to Claude Code, the search ran before it finished, and Sky spoke the result. `live_path` starts `./run.sh` three times on its own port and checks a task, STOP, Esc Esc, a reload, a denied mic and Ctrl-C; its report is in `out/live_path/<time>/report.json`.
+Everything after `check_panel` needs the agent worker running and talks to Gemini. `run_task` speaks with macOS `say` through the computer's mic and judges the page, not the words. T7 ("click the blue button every time it appears", `tests/pages/reaction.html`) needs the fast executor and times each button from the page's own paint to the start of the click that hit it. `dlg` asks for a script, then for a Wikipedia search while the stand-in works (15 s), and passes when the script went to Claude Code, the search ran before it finished, and Sky spoke the result. `live_path` starts `./run.sh` three times on its own port and checks a task, STOP, Esc Esc, a reload, a denied mic and Ctrl-C; its report is in `out/live_path/<time>/report.json`.
 
 ## Files
 

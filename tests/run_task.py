@@ -41,11 +41,11 @@ TASKS = {
                                 and s["fields"].get("track") == "Training" and not s["submitted"])},
     "t3": {"start": WIKI + "Opus_(audio_format)", "timeout": 25,
            "steps": [(2, "say", "Scroll down."), (6, "say", "Scroll down."), (10, "say", "Scroll up.")],
-           # three instant scrolls in the spoken order, and the model never scrolls on its own
+           # three instant scrolls in the spoken order, and the model (or its executor) never scrolls on its own
            "ok": lambda s, ev: s["scroll_y"] > 0
                  and [e["lines"] for e in ev if e["kind"] == "cmd_recv" and e.get("source") == "instant"]
                  == [["scroll down 1"], ["scroll down 1"], ["scroll up 1"]]
-                 and not any(e["kind"] == "cmd_recv" and e.get("source") == "model"
+                 and not any(e["kind"] == "cmd_recv" and e.get("source") in ("model", "fast")
                              and any(line.startswith("scroll") for line in e["lines"]) for e in ev)},
     "t3b": {"start": WIKI + "WebRTC", "timeout": 20,
             "steps": [(1, "open", WIKI + "Opus_(audio_format)"), (4, "say", "Go back.")],
