@@ -282,3 +282,22 @@ def test_an_instant_command_is_not_done_again_by_the_executor(ctrl):
         await ctrl.on_transcript("Scroll down.", final=True)
         return await ctrl.do("scroll down", False)
     assert asyncio.run(main()) == "Already done automatically." and not ctrl.fast.goals
+
+
+def test_a_one_off_goal_waits_from_the_users_last_words(ctrl):
+    # "No." "Wait." "Search for Raspberry Pi instead.": counted from "Wait.", the old plan ran on (T4).
+    resumed: list[float] = []
+    ctrl.fast = Repeating()
+    ctrl.fast.repeat = False
+    ctrl.fast.resume = lambda: resumed.append(ctrl.final_at)
+
+    async def main():
+        ctrl.last_act_at = time.time() - 5
+        ctrl.speech_onset = time.time()
+        for text in ("No.", "Wait.", "Search for Raspberry Pi instead."):
+            ctrl.final_at = time.time()
+            await ctrl.on_transcript(text, final=True)  # each schedules a resume; only the last may run
+        await real_sleep(0.05)
+        return ctrl.final_at
+    last = asyncio.run(main())
+    assert resumed == [last] and ctrl.fast.paused

@@ -37,9 +37,9 @@ BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
-# long after their final words to replace it: at 2.5 s the old plan ran on once (T4), Gemini's new
-# goal came 5.7 s after the correction (speech end → its first command is 1.2 s at p50).
-RESUME_S = 6.0
+# long after their last words to replace it: at 2.5 s the old plan ran on once (T4); Gemini's new
+# goal came 1.2-2 s after the correction in 58 of 67 T4 runs, at most 6.7 s.
+RESUME_S = 7.0
 # "Yes, but wait.": Deepgram sends "Yes." and "But wait." as two finals, the second up to 0.36 s
 # after the user went quiet, so the answer is all they say until they have been quiet this long and
 # the last words' transcript is in.
@@ -269,7 +269,7 @@ class Controller:
         if self.fast and (self.fast.repeat or max(self.final_at, self.interim_at) < at):
             self.fast.resume()
         else:
-            asyncio.create_task(self._resume_after(self.speech_onset))
+            asyncio.create_task(self._resume_after(self.speech_onset, self.final_at))
 
     async def _hold_rpc(self, on: str) -> None:
         try:
@@ -520,7 +520,7 @@ class Controller:
             # "No, wait, search for X instead": the old goal's next steps must not run meanwhile.
             self.fast.pause()
             if final:
-                asyncio.create_task(self._resume_after(self.speech_onset))
+                asyncio.create_task(self._resume_after(self.speech_onset, self.final_at))
         if self.words_goal_at and self.fast.busy:  # more words of the same request
             self.fast.retarget(" ".join(self.words + [text]))
             self.words_at = time.time()
@@ -554,9 +554,11 @@ class Controller:
         if final:
             self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
 
-    async def _resume_after(self, onset: float) -> None:
+    async def _resume_after(self, onset: float, heard: float) -> None:
         await asyncio.sleep(RESUME_S)
-        if self.speech_onset == onset and self.fast:  # the user said no more, and Gemini kept the goal
+        # The user said no more (counted from the first of "No. Wait. Search for ...", the old plan ran
+        # on 4.5 s after the last), and Gemini kept the goal.
+        if self.speech_onset == onset and self.final_at == heard and self.fast:
             self.fast.resume()
 
     async def _send_logged(self, lines: list[str]) -> None:
