@@ -176,6 +176,16 @@ def thumb(frame) -> np.ndarray:
     return y.reshape(h // c, c, w // c, c).mean((1, 3))
 
 
+def _grow(cells: np.ndarray) -> np.ndarray:
+    """The cells and their neighbours: the cursor ring's faint edge moves cells next to it a little."""
+    out = cells.copy()
+    out[1:] |= cells[:-1]
+    out[:-1] |= cells[1:]
+    out[:, 1:] |= out[:, :-1].copy()
+    out[:, :-1] |= out[:, 1:].copy()
+    return out
+
+
 def _hits(line: str, cells) -> bool:
     """Whether a "click X Y" line lands on or next to one of these cells (a bool array over the screen)."""
     m = re.fullmatch(r"click (\d+) (\d+)", line)
@@ -298,13 +308,14 @@ class FastExecutor:
                 return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # first look after a click
-                own, own_until = np.abs(th - decided_on) > MOVED, ts + OWN_S
+                own, own_until = _grow(np.abs(th - decided_on) > MOVED), ts + OWN_S
                 if own.mean() > 0.1:  # a new page, not the click's own mark
                     own = False
             decided_on = None
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             s = await step(self.http, self.url, jpeg, goal, history, self.model)
-            self.log("fast_step", frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
+            why = "new" if seen is None else "change" if changed else "second" if seen["fresh"] else "recheck"
+            self.log("fast_step", why=why, frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
                      raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
