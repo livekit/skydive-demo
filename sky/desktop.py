@@ -28,7 +28,7 @@ from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttac
 from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
-from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput
+from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, fold
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,8 @@ KEYCODES = {c: i for i, c in enumerate(_ANSI) if c != "\0"} | {
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
     "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
+# A US keyboard's shifted symbols: "#" is shift+3.
+SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
 _CMD, _CTRL, _ALT, _SHIFT = (55, Q.kCGEventFlagMaskCommand), (59, Q.kCGEventFlagMaskControl), (58, Q.kCGEventFlagMaskAlternate), (56, Q.kCGEventFlagMaskShift)
 MODIFIERS = {
     "cmd": _CMD, "command": _CMD, "meta": _CMD,
@@ -69,6 +71,11 @@ def parse_chord(chord: str) -> tuple[list[int], int, int]:
         codes.append(MODIFIERS[m][0])
         flags |= MODIFIERS[m][1]
     key = key.removeprefix("arrow")
+    if key in SHIFTED:
+        key = SHIFTED[key]
+        if not flags & _SHIFT[1]:
+            codes.append(_SHIFT[0])
+            flags |= _SHIFT[1]
     if key not in KEYCODES:
         raise ValueError(f"unknown key {key!r} in {chord!r}")
     return codes, KEYCODES[key], flags
@@ -164,7 +171,7 @@ def click_risk(chain: list[dict]) -> str | None:
         if (i and not clickable(node)) or node.get("role") in EDITABLE:
             continue
         for text in node_labels(node):
-            if re.search(RISKY_DESKTOP, text, re.IGNORECASE):
+            if re.search(RISKY_DESKTOP, fold(text), re.IGNORECASE):
                 return f'click "{" ".join(text.split())[:80]}"'
     return None
 
@@ -179,8 +186,15 @@ def _focus_label(chain: list[dict]) -> str:
     return " ".join(next(iter(node_labels(chain[0])), chain[0].get("role") or "").split())[:80]
 
 
+def _shortcut(chord: str) -> bool:
+    """A character key without cmd or ctrl: typed into a text field, elsewhere often a shortcut (Gmail: # deletes)."""
+    mods, key, _ = parse_chord(chord)
+    return _ANSI[key:key + 1] not in ("", "\0") and not {_CMD[0], _CTRL[0]} & set(mods)
+
+
 def key_needs_focus(chord: str) -> bool:
-    return parse_chord(chord)[1] in (KEYCODES["enter"], KEYCODES["space"], KEYCODES["backspace"], KEYCODES["delete"])
+    return parse_chord(chord)[1] in (KEYCODES["enter"], KEYCODES["space"], KEYCODES["backspace"], KEYCODES["delete"]) \
+        or _shortcut(chord)
 
 
 def key_risk(chord: str, focus: list[dict] | None) -> str | None:
@@ -204,6 +218,8 @@ def key_risk(chord: str, focus: list[dict] | None) -> str | None:
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
         return f'{what} on "{_focus_label(focus)}", which presses it' if focus and not text and clickable(focus[0]) else None
+    if _shortcut(chord):
+        return None if text else f'{what} {f"on \"{_focus_label(focus)}\"" if focus else "on the screen"}, which may run one of its keyboard shortcuts'
     return None if text else f"{what}, which may delete the selection or move it to the Trash"
 
 
@@ -733,11 +749,11 @@ class DesktopBackend:
                 await self._scroll(cmd.text, cmd.amount)
                 return f"scrolled {cmd.text} {cmd.amount:g}"
             case "open":
+                await self._confine()  # a page opened behind the lock screen is still opened
                 pid = await asyncio.to_thread(_frontmost_pid)
                 if pid is not None and _is_browser(pid):
                     # In the browser on screen, the way a person does it, rather than in the default
                     # browser, which may be another app and window.
-                    await self._confine()
                     self._press("cmd+l")
                     await asyncio.sleep(0.15)  # in full screen the toolbar slides in first
                     await self._type(cmd.target)

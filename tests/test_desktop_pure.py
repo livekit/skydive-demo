@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 
 import ApplicationServices as AS
 import CoreMedia as CM
@@ -51,6 +52,8 @@ def test_ansi_keycodes(char, code):
     ("home", ([], 115, 0)),
     ("end", ([], 119, 0)),
     ("9", ([], 25, 0)),
+    ("#", ([56], 20, SHIFT)),  # Gmail's delete, as a US keyboard types it
+    ("shift+#", ([56], 20, SHIFT)),
 ])
 def test_parse_chord(chord, expected):
     assert d.parse_chord(chord) == expected
@@ -493,6 +496,16 @@ BUTTON = {"role": "AXButton", "actions": ["AXPress"]}
     ([{"role": "AXStaticText", "value": "Report"}, {"role": "AXGroup", "title": "Post", "actions": ["AXPress"]}], True),
     ([{"role": "AXStaticText", "value": "Details"}, {"role": "AXGroup", "title": "Posts"}], False),  # not clickable
     ([{"role": "AXStaticText", "value": "Posting guide"}], False),
+    # what a label reads as: a Cyrillic е, an invisible separator, full-width letters
+    ([{**BUTTON, "title": "D\u0435lete"}], True),
+    ([{**BUTTON, "title": "Del\u2063ete"}], True),
+    ([{**BUTTON, "title": "Ｄｅｌｅｔｅ"}], True),
+    # everyday verbs as hard to undo as a submit
+    ([{**BUTTON, "title": "Merge pull request"}], True),
+    ([{**BUTTON, "title": "Approve"}], True),
+    ([{**BUTTON, "title": "Sell 10 shares"}], True),
+    ([{**BUTTON, "title": "Empty Bin"}], True),
+    ([{**BUTTON, "title": "Tips"}], False),
 ])
 def test_click_risk(nodes, risky):
     assert bool(d.click_risk(chain(*nodes))) == risky
@@ -529,6 +542,12 @@ LANDMARK = {"role": "AXGroup", "subrole": "AXLandmarkSearch"}
     ("tab", None, False),
     ("cmd+l", None, False),
     ("escape", None, False),
+    # a character outside a text field is a shortcut on many pages (Gmail: # deletes, e archives)
+    ("e", [{"role": "AXGroup"}, {"role": "AXWebArea"}], True),
+    ("shift+3", [], True),
+    ("#", None, True),
+    ("e", [FIELD], False),
+    ("cmd+e", [], False),
 ])
 def test_key_risk(chord, focus, risky):
     assert bool(d.key_risk(chord, focus)) == risky
@@ -536,7 +555,7 @@ def test_key_risk(chord, focus, risky):
 
 def test_key_needs_focus_only_for_gated_keys():
     assert [c for c in ("enter", "cmd+enter", "space", "cmd+backspace", "delete", "tab", "cmd+l", "a", "cmd+q")
-            if d.key_needs_focus(c)] == ["enter", "cmd+enter", "space", "cmd+backspace", "delete"]
+            if d.key_needs_focus(c)] == ["enter", "cmd+enter", "space", "cmd+backspace", "delete", "a"]
 
 
 def test_type_needs_a_focused_text_field_and_asks_before_a_line_break():
@@ -638,10 +657,12 @@ def test_confined_keys_need_the_app_to_have_the_keyboard(quiet, monkeypatch, lin
         asyncio.run(quiet.execute(parse_line(line)))
 
 
-@pytest.mark.parametrize("line", ["click 100 100", 'type "x"', "press tab", "scroll down"])
+@pytest.mark.parametrize("line", ["click 100 100", 'type "x"', "press tab", "scroll down", "open example.com"])
 def test_nothing_goes_to_a_locked_screen(quiet, monkeypatch, line):
     monkeypatch.setattr(d, "_locked", lambda: True)
     monkeypatch.setattr(d.Q, "CGEventPost", lambda *a: pytest.fail("posted an event"))
+    monkeypatch.setattr(d, "_frontmost_pid", lambda: None)  # the lock screen is no app
+    monkeypatch.setattr(d, "NSWorkspace", SimpleNamespace(sharedWorkspace=lambda: pytest.fail("opened a URL")))
     lookups(monkeypatch, focus=[FIELD])
     with pytest.raises(RuntimeError, match="locked"):
         asyncio.run(quiet.execute(parse_line(line)))
