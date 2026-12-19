@@ -268,7 +268,9 @@ class Controller:
         if self.hearing != at:
             return  # their words were a stop
         self.hearing = 0.0
-        await self._hold_rpc("off")  # Gemini's steps run again; the executor waits on below
+        await self._hold_rpc("off")  # Gemini's steps run again; the executor goes on below, or waits
+        if self.hearing:
+            return  # they spoke again meanwhile: that hold decides
         words = max(self.final_at, self.interim_at) >= at
         if grammar.asks_to_wait(self.hold_heard) or (self.waiting and not words):
             # "Hold on." … "Stop.": let go after "Hold on.", the executor clicked during "Stop." (verify4, 4 of 4).
