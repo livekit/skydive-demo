@@ -108,9 +108,11 @@ def roy_idle() -> float:
     start = [e for e in events if e["kind"] == "watch_start"][-1]
     others = [e["ts"] for e in events if e["kind"] == "other" and e["ts"] >= start["ts"]]
     idle = time.time() - (others[-1] if others else start["ts"] - start["hid_idle_s"])
-    ours = [json.loads(x)["end"] for x in BATCHES.read_text().splitlines()] if BATCHES.exists() else [0.0]
+    last = json.loads(BATCHES.read_text().splitlines()[-1]) if BATCHES.exists() else {"end": 0.0}
+    if "start" in last:  # our own input resets the HID idle time all through a batch
+        return idle
     hid = hid_idle()
-    return min(idle, hid) if time.time() - hid > ours[-1] + 2 else idle
+    return min(idle, hid) if time.time() - hid > last["end"] + 2 else idle
 
 
 class RoyIsBack(Exception):
@@ -299,6 +301,8 @@ async def batch(pw, url: str):
             raise RoyIsBack(f"Roy was active {idle:.0f} s ago")
         if desktop._locked():
             raise RoyIsBack("the screen is locked")
+        with BATCHES.open("a") as f:
+            f.write(json.dumps({"start": time.time()}) + "\n")
         win = Window()
         await win.open(pw, url)
         yield win
