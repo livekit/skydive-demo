@@ -33,11 +33,14 @@ async def main() -> None:
 
     agent = rtc.Room()
     frames: list[float] = []
+    captured: list[float] = []  # each frame's capture time, as the agent reads it
 
     def on_track(track, pub, p):
         async def read():
             async for ev in rtc.VideoStream(track):
                 frames.append(time.time())
+                if ev.metadata:  # the first frames can come without it
+                    captured.append(ev.metadata.user_timestamp / 1e6)
         asyncio.create_task(read())
 
     agent.on("track_subscribed", on_track)
@@ -131,11 +134,31 @@ async def main() -> None:
     s = await state()
     checks["select_option_by_name"] = r["status"] == "ok" and s["fields"]["track"] == "Training"
 
-    # Model and fast-executor clicks that would submit, send, buy or delete need the user's yes.
+    # A click by coordinates decided on a frame that no longer shows what is at the point is refused,
+    # and so is a fast-executor click on the page's background; the executor then looks again.
     page = pc.backend.page
+    w, h = pc.frame_size
+    box = await page.evaluate("() => { const r = document.querySelector('label[for=email]').getBoundingClientRect();"
+                              " return [r.left + 20, r.top + r.height / 2]; }")
+    at = f"click {box[0] / w * 1000:.0f} {(box[1] + BAR) / h * 1000:.0f}"
+    await asyncio.sleep(0.3)
+    seen = captured[-1]
+    await page.evaluate("() => document.querySelector('label[for=email]').style.visibility = 'hidden'")
+    await asyncio.sleep(0.3)
+    r = await act([at], frame_ts=seen, source="fast")
+    checks["stale_spot_refused"] = r["status"] == "error" and "changed after the frame" in r["results"][0]
+    await page.evaluate("() => document.querySelector('label[for=email]').style.visibility = ''")
+    await asyncio.sleep(0.3)
+    r = await act([at], frame_ts=captured[-1], source="fast")
+    checks["same_spot_runs"] = r["status"] == "ok"
+    r = await act([f"click 30 {(400 + BAR) / h * 1000:.0f}"], source="fast")
+    checks["fast_background_refused"] = r["status"] == "error" and "background" in r["results"][0]
+    checks["spot_check_ms_max"] = max(e.get("spot_ms", 0) for e in map(json.loads, open(out / "client.jsonl"))
+                                      if e["kind"] in ("action", "action_error") and e.get("spot_ms") is not None)
+
+    # Model and fast-executor clicks that would submit, send, buy or delete need the user's yes.
     box = await page.evaluate("() => { const r = document.querySelector('button[type=submit]').getBoundingClientRect();"
                               " return [r.left + r.width / 2, r.top + r.height / 2]; }")
-    w, h = pc.frame_size
     submit_xy = f"click {box[0] / w * 1000:.0f} {(box[1] + BAR) / h * 1000:.0f}"
     guarded = {}
     for name, lines, source in [("submit_by_label", ['click "Submit registration"'], "fast"),
@@ -163,6 +186,15 @@ async def main() -> None:
     checks["submit_runs_after_ok"] = r["status"] == "ok" and (await state())["submitted"]
     r = await act([submit_xy], source="model", ok_id=asked["ok_id"])
     checks["ok_is_spent_after_one_use"] = r["status"] == "needs_ok" and r["ok_id"] != asked["ok_id"]
+    # On the yes only the held line and those after it run: the dinner box is ticked once, not twice.
+    await page.reload()
+    await asyncio.sleep(1)
+    lines = ['click "Full name"', 'type "Ada"', 'click "I\'ll join the dinner"', 'click "Submit registration"']
+    asked = await act(lines, source="model")
+    r = await act(lines, source="model", ok_id=asked["ok_id"])
+    s = await state()
+    checks["yes_runs_from_the_held_line"] = (asked["status"] == "needs_ok" and r["status"] == "ok" and len(r["results"]) == 1
+                                             and s["submitted"] and s["fields"]["dinner"] is True)
 
     # Only the agent drives the computer: the person's voice page, or anyone else in the room, may not.
     # Anyone may stop it, though (checked last below, since a stop refuses everything decided before it).
