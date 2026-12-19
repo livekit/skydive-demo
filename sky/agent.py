@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 import uuid
 from collections import deque
@@ -102,6 +103,13 @@ class ScreenPump(vio.VideoInput):
             return self.latest
 
 
+# Gemini sometimes says it is about to act ("I'll select the training track", "Opening
+# Wikipedia") and ends its turn with no act call: ~1 in 15 model tasks.
+ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
+NUDGE = ("You said you would do something but did not call act. If it still needs doing and needs no "
+         "confirmation from the user, call act for it now. Otherwise say nothing.")
+
+
 class Controller:
     def __init__(self, ctx: JobContext, log: EventLog, pump: ScreenPump) -> None:
         self.ctx, self.log, self.pump = ctx, log, pump
@@ -111,6 +119,11 @@ class Controller:
         self.instant_confirmed = False  # the final transcript was exactly the instant phrase
         self.stopped_at = 0.0
         self.speech_onset = 0.0  # when the agent last heard the user start speaking
+        self.input_at = 0.0  # the user's last mouse/keyboard input on the computer
+        self.last_act_at = 0.0
+        self.state, self.speaking_at = "", 0.0
+        self.said = (0.0, "")  # (start, text) of the model's last utterance
+        self.nudged_at = 0.0
 
     async def send(self, lines: list[str], source: str) -> dict:
         ready = time.time()
@@ -128,6 +141,7 @@ class Controller:
         return out
 
     async def act(self, lines: list[str]) -> str:
+        self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
         try:
@@ -143,6 +157,25 @@ class Controller:
         # never searched).
         return result + (". Check the new screen and do the next step until the request is done."
                          if out["status"] == "ok" else "")
+
+    def on_state(self, state: str) -> None:
+        self.state = state
+        if state == "speaking":
+            self.speaking_at = time.time()
+        elif state == "listening":
+            asyncio.create_task(self._nudge_if_stalled())
+
+    async def _nudge_if_stalled(self) -> None:
+        await asyncio.sleep(2.5)
+        start, text = self.said
+        if (self.state == "listening" and not self.paused and ANNOUNCES.search(text.strip())
+                and self.last_act_at < start  # no act since it said it would act
+                and self.speech_onset < start and self.input_at < start  # the user hasn't moved on
+                and self.nudged_at < self.speech_onset  # once per request
+                and time.time() - self.instant[1] > 5):  # it was narrating an instant command
+            self.nudged_at = time.time()
+            self.log("nudge", said=text)
+            self.session.generate_reply(instructions=NUDGE)
 
     async def stop(self, why: str) -> None:
         self.paused, self.stopped_at = True, time.time()
@@ -303,6 +336,8 @@ async def entrypoint(ctx: JobContext) -> None:
         log("computer_event", **ev)
         if ev["type"] == "stop":
             asyncio.create_task(ctrl.stop("esc twice"))
+        elif ev["type"] == "user_input":
+            ctrl.input_at = time.time()
 
     ctx.room.on("data_received", on_data)
 
@@ -321,6 +356,11 @@ async def entrypoint(ctx: JobContext) -> None:
     session = AgentSession(llm=llm, video_sampler=None)
     ctrl.session = session
 
+    @session.on("agent_state_changed")
+    def _state(ev) -> None:
+        log("agent_state", state=ev.new_state)
+        ctrl.on_state(ev.new_state)
+
     @session.on("function_tools_executed")
     def _tools(ev) -> None:
         log("tools_executed", calls=[c.name for c in ev.function_calls])
@@ -330,6 +370,8 @@ async def entrypoint(ctx: JobContext) -> None:
         item = ev.item
         if getattr(item, "role", None) in ("user", "assistant"):
             log("say_" + item.role, text=getattr(item, "text_content", ""))
+            if item.role == "assistant":
+                ctrl.said = (ctrl.speaking_at, item.text_content or "")
 
     await session.start(
         agent=Sky(ctrl),
