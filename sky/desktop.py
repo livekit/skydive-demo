@@ -28,11 +28,12 @@ from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttac
 from Foundation import NSURL, NSArray, NSObject
 from PIL import Image, ImageChops
 
-from .backend import RISKY_WORDS, Frame, NeedsOK, OnFrame, OnUserInput
+from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput
 from .protocol import Command
 
 log = logging.getLogger(__name__)
 
+AX_TIMEOUT_S = 1.5
 MAGIC = 0x5C7D  # kCGEventSourceUserData on every event we post, so the takeover tap skips them
 LONG_EDGE = 1280
 
@@ -120,18 +121,6 @@ def frame_changed(prev: Image.Image | None, cur: Image.Image, threshold: int = 8
     return prev is None or ImageChops.difference(prev, cur).getextrema()[1] > threshold
 
 
-class DoublePress:
-    """Fires on the second press within `window` seconds; a third press starts over."""
-
-    def __init__(self, window: float = 1.0):
-        self.window, self.last = window, None
-
-    def press(self, ts: float) -> bool:
-        fired = self.last is not None and ts - self.last <= self.window
-        self.last = None if fired else ts
-        return fired
-
-
 INTERACTIVE = {
     "AXButton", "AXLink", "AXTextField", "AXSearchField", "AXTextArea", "AXComboBox", "AXMenuItem",
     "AXMenuBarItem", "AXCheckBox", "AXPopUpButton", "AXRadioButton", "AXTab",
@@ -151,13 +140,80 @@ def node_labels(node: dict) -> list[str]:
     return [node[k] for k in keys if node.get(k)]
 
 
-def risk(node: dict) -> str | None:
-    """What pressing this element would set off, or None. Accessibility has no notion of a form,
-    so only the label of a button, link or menu item counts here, and only a short one."""
-    label = next(iter(node_labels(node)), "")
-    if (node.get("role") in ("AXButton", "AXLink", "AXMenuItem", "AXPopUpButton") and len(label.split()) <= 3
-            and re.search(RISKY_WORDS, label, re.IGNORECASE)):
-        return f'press "{label}"'
+# The desktop adds what quits apps or throws away unsaved work.
+RISKY_DESKTOP = RISKY_WORDS.removesuffix(r")\b") + r"|quit|don['’]t save)\b"
+CLICKABLE = {"AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton", "AXMenuButton", "AXCheckBox",
+             "AXRadioButton", "AXDisclosureTriangle"}
+# A chain walks up from an element only this far, and stops below these.
+CHAIN_DEPTH = 8
+CHAIN_TOP = {"AXWindow", "AXApplication", "AXWebArea"}
+
+
+def clickable(node: dict) -> bool:
+    return node.get("role") in CLICKABLE or "AXPress" in node.get("actions", ())
+
+
+def click_risk(chain: list[dict]) -> str | None:
+    """What a click would set off, judged on chain: the element under the point, then its ancestors.
+    Accessibility has no notion of a form, so names decide: the element's own (static text inside
+    a button counts), then those of every clickable ancestor. A text field's labels never do:
+    clicking "Delete reason" only focuses it."""
+    for i, node in enumerate(chain):
+        if (i and not clickable(node)) or node.get("role") in EDITABLE:
+            continue
+        for text in node_labels(node):
+            if re.search(RISKY_DESKTOP, text, re.IGNORECASE):
+                return f'click "{" ".join(text.split())[:80]}"'
+    return None
+
+
+def is_search_field(chain: list[dict]) -> bool:
+    f = chain[0]
+    return (f.get("role") == "AXSearchField" or f.get("subrole") == "AXSearchField"
+            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:])))
+
+
+def _focus_label(chain: list[dict]) -> str:
+    return " ".join(next(iter(node_labels(chain[0])), chain[0].get("role") or "").split())[:80]
+
+
+def key_needs_focus(chord: str) -> bool:
+    mods, key, _ = parse_chord(chord)
+    return key in (KEYCODES["enter"], KEYCODES["space"]) or (_CMD[0] in mods and key in (KEYCODES["backspace"], KEYCODES["delete"]))
+
+
+def key_risk(chord: str, focus: list[dict] | None) -> str | None:
+    """What pressing chord would set off. focus is the focused element and its ancestors, [] when
+    nothing has focus, None when accessibility could not tell."""
+    mods, key, _ = parse_chord(chord)
+    what, cmd = f"press {chord}", _CMD[0] in mods
+    if cmd and key == KEYCODES["q"]:
+        return f"{what}, which quits the app"
+    if cmd and key == KEYCODES["w"]:
+        return f"{what}, which closes the window or tab"
+    if not key_needs_focus(chord):
+        return None
+    if focus is None:
+        return f"{what}, where accessibility cannot tell what has focus"
+    text = bool(focus) and focus[0].get("role") in EDITABLE
+    if key == KEYCODES["enter"]:
+        if text and is_search_field(focus):
+            return None
+        return f'{what} in "{_focus_label(focus)}", which may submit, send or confirm it' if focus \
+            else f"{what}, which may confirm whatever dialog is open"
+    if key == KEYCODES["space"]:
+        return f'{what} on "{_focus_label(focus)}", which presses it' if focus and not text and clickable(focus[0]) else None
+    return None if text else f"{what}, which may move the selection to the Trash"
+
+
+def type_risk(text: str, focus: list[dict] | None) -> str | None:
+    """Raises when no text field has focus; else what a line break in text would set off."""
+    if focus is None:
+        raise ValueError("accessibility cannot tell what has focus; click the field first")
+    if not focus or focus[0].get("role") not in EDITABLE:
+        raise ValueError("nothing editable has focus; click the field first")
+    if re.search(r"[\r\n]", text) and not is_search_field(focus):
+        return f'type a line break in "{_focus_label(focus)}", which may submit or send it'
     return None
 
 
@@ -275,7 +331,8 @@ def _ax_struct(value, kind):
         return out if ok else None
 
 
-_AX_ATTRS = ["AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue", "AXHelp", "AXPosition", "AXSize", "AXChildren"]
+_AX_ATTRS = ["AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue", "AXHelp", "AXSubrole", "AXPosition",
+             "AXSize", "AXChildren"]
 
 
 def _ax_node(el) -> dict:
@@ -283,12 +340,12 @@ def _ax_node(el) -> dict:
     err, values = AS.AXUIElementCopyMultipleAttributeValues(el, _AX_ATTRS, 0, None)
     if err:  # the element went away mid-walk
         return {"children": []}
-    role, title, desc, placeholder, value, help_ = (v if isinstance(v, str) else None for v in values[:6])
-    pos, size, kids = values[6:]
+    role, title, desc, placeholder, value, help_, subrole = (v if isinstance(v, str) else None for v in values[:7])
+    pos, size, kids = values[7:]
     pos, size = _ax_struct(pos, AS.kAXValueCGPointType), _ax_struct(size, AS.kAXValueCGSizeType)
     return {
         "role": role, "title": title, "description": desc, "placeholder": placeholder, "value": value, "help": help_,
-        "frame": (pos.x, pos.y, size.width, size.height) if pos and size else None,
+        "subrole": subrole, "frame": (pos.x, pos.y, size.width, size.height) if pos and size else None,
         # Closed menus would spend the node budget on hundreds of items nobody can see.
         "children": list(kids) if isinstance(kids, NSArray) and role != "AXMenuBarItem" else [],
     }
@@ -312,18 +369,38 @@ def _find(label: str) -> dict:
     return match_element(bfs(roots, _ax_node), label, rects)
 
 
-def _node_at(x: float, y: float) -> dict:
-    """The element under a screen point, or the button or link it sits in."""
-    err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
-    node = {}
-    for _ in range(3):
-        if err or el is None:
-            break
+def _chain(el) -> list[dict]:
+    """The element and its ancestors up to the window, each with its actions (AXPress = clickable)."""
+    out = []
+    while el is not None and len(out) < CHAIN_DEPTH:
         node = _ax_node(el)
-        if node.get("role") in INTERACTIVE:
+        if not node.get("role") or node["role"] in CHAIN_TOP:
             break
+        err, actions = AS.AXUIElementCopyActionNames(el, None)
+        node["actions"] = list(actions or []) if not err else []
+        out.append(node)
         el = _ax(el, "AXParent")
-    return node
+    return out
+
+
+def _chain_at(x: float, y: float) -> list[dict] | None:
+    err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
+    return None if err or el is None else _chain(el) or None
+
+
+def _focus_chain() -> list[dict]:
+    app = _frontmost()[0]
+    AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    el = _ax(app, "AXFocusedUIElement")
+    return [] if el is None else _chain(el)
+
+
+async def _ax_lookup(fn, *args):
+    """fn's answer, or None when accessibility fails or a hung app makes it too slow to wait for."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(fn, *args), AX_TIMEOUT_S)
+    except Exception:
+        return None
 
 
 def _focused_window_frame():
@@ -337,6 +414,7 @@ class _StreamOutput(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"), o
 
     def stream_didStopWithError_(self, stream, error):
         log.warning("screen capture stopped: %s", error.localizedDescription())
+        self.on_stop()
 
 
 _MOVES = {Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDragged, Q.kCGEventRightMouseDragged, Q.kCGEventScrollWheel}
@@ -357,6 +435,7 @@ class DesktopBackend:
         self._esc = DoublePress()
         self._last_move = 0.0
         self._latest = None
+        self._capture_stopped = False
         self._fresh = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._loop = self._stream = self._output = self._tap = self._tap_loop = self._pump_task = None
@@ -378,6 +457,7 @@ class DesktopBackend:
         cfg.setShowsCursor_(True)
         self._output = _StreamOutput.new()
         self._output.on_sample = self._on_sample
+        self._output.on_stop = self._on_capture_stopped
         flt = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, [])
         self._stream = SCK.SCStream.alloc().initWithFilter_configuration_delegate_(flt, cfg, self._output)
         ok, err = self._stream.addStreamOutput_type_sampleHandlerQueue_error_(self._output, SCK.SCStreamOutputTypeScreen, None, None)
@@ -399,6 +479,9 @@ class DesktopBackend:
             img = img.resize(self.frame_size)
         self._loop.call_soon_threadsafe(self._on_capture, img, ts)
 
+    def _on_capture_stopped(self) -> None:
+        self._capture_stopped = True
+
     def _on_capture(self, img: Image.Image, ts: float) -> None:
         self._latest = (img, ts)
         self._fresh.set()
@@ -414,12 +497,14 @@ class DesktopBackend:
             if frame_changed(sent, thumb):
                 sent, sent_at = thumb, now
                 await on_frame(Frame(img, capture_ts=ts))
-            elif now - sent_at >= 1.0:
-                # Unchanged since capture, so the screen still looks like this now.
+            elif now - sent_at >= 1.0 and not self._capture_stopped:
+                # Unchanged while capture runs, so the screen still looks like this now. Once capture
+                # stopped nothing says so: the agent gets no picture rather than an old one as current.
                 sent_at = now
                 await on_frame(Frame(img, capture_ts=now))
+            wait = None if self._capture_stopped else max(0.01, sent_at + 1.0 - time.time())
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._fresh.wait(), max(0.01, sent_at + 1.0 - time.time()))
+                await asyncio.wait_for(self._fresh.wait(), wait)
 
     def _start_tap(self) -> None:
         mask = 0
@@ -483,11 +568,13 @@ class DesktopBackend:
             Q.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         self._post(event)
 
-    async def _click(self, x: float, y: float, count: int) -> None:
+    async def _move(self, x: float, y: float) -> None:
         x0, y0 = _pointer()
         for i in range(1, 9):
             self._mouse(Q.kCGEventMouseMoved, x0 + (x - x0) * i / 8, y0 + (y - y0) * i / 8)
             await asyncio.sleep(0.01)
+
+    def _buttons(self, x: float, y: float, count: int) -> None:
         for n in range(1, count + 1):
             self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
             self._mouse(Q.kCGEventLeftMouseUp, x, y, n)
@@ -530,9 +617,7 @@ class DesktopBackend:
             self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
             await asyncio.sleep(0.015)
 
-    async def execute(self, cmd: Command, guard: bool = False) -> str:
-        # Only clicks are guarded: accessibility can't tell a form (for Enter), and Chrome hides its
-        # fields until a label click asks (for type without focus).
+    async def execute(self, cmd: Command, allow: str | None = None) -> str:
         match cmd.verb:
             case "click" | "double":
                 count, done = (2, "double-clicked") if cmd.verb == "double" else (1, "clicked")
@@ -541,21 +626,30 @@ class DesktopBackend:
                     if not (0 <= cmd.x < fw and 0 <= cmd.y < fh):
                         raise ValueError(f"({cmd.x:.0f}, {cmd.y:.0f}) is outside the {fw}x{fh} frame")
                     x, y = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
-                    if guard and (why := risk(await asyncio.to_thread(_node_at, x, y))):
-                        raise NeedsOK(why)
-                    await self._click(x, y, count)
-                    return f"{done} at ({cmd.x:.0f}, {cmd.y:.0f})"
-                node = await asyncio.to_thread(_find, cmd.target)
-                if guard and (why := risk(node)):
-                    raise NeedsOK(why)
-                x, y = center(node["frame"])
-                await self._click(x, y, count)
-                fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
-                return f'{done} {node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
+                    what = f"at ({cmd.x:.0f}, {cmd.y:.0f})"
+                else:
+                    node = await asyncio.to_thread(_find, cmd.target)
+                    x, y = center(node["frame"])
+                    fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
+                    what = f'{node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
+                # Judged on what is under the point once the pointer is there (hover menus open on
+                # the move), whatever label the model gave.
+                await self._move(x, y)
+                chain = await _ax_lookup(_chain_at, x, y)
+                risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
+                if risk and risk != allow:
+                    raise NeedsOK(risk)
+                self._buttons(x, y, count)
+                return f"{done} {what}"
             case "type":
+                if (risk := type_risk(cmd.text, await _ax_lookup(_focus_chain))) and risk != allow:
+                    raise NeedsOK(risk)
                 await self._type(cmd.text)
                 return f"typed {len(cmd.text)} chars"
             case "press":
+                focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []
+                if (risk := key_risk(cmd.text, focus)) and risk != allow:
+                    raise NeedsOK(risk)
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"
             case "scroll":

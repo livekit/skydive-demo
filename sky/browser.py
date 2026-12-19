@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
+import json
+import re
 import time
 
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
-from .backend import RISKY_WORDS, Frame, NeedsOK, OnFrame, OnUserInput
+from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput
 from .protocol import Command
 
 W, H = 1280, 800
@@ -28,59 +31,140 @@ KEYS = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "option": "Alt", "shift": "Shift",
 }
 
-# Reports real user input to Python. Our own CDP input is trusted too, so we announce each
-# injected event first (__skyExp) and skip exactly those. Moves with zero movement are
-# Chrome's synthetic hover updates after a scroll, not a person.
+# Reports every mouse and key event to Python, which tells the agent's own (announced in
+# _expect) from the user's. Runs in every frame; points are given in top-page coordinates, or
+# none when a frame from another site is in the way. Moves with zero movement are Chrome's
+# synthetic hover updates after a scroll, not a person.
 SPY_JS = """
 (() => {
   if (window.__skySpy) return; window.__skySpy = true;
-  const report = (k, e) => window.__skyUserInput && window.__skyUserInput(k, Date.now() / 1000, `${e.type} ${e.key || ''} ${e.clientX ?? ''},${e.clientY ?? ''}`);
-  // Wheel events arrive after CDP returns, so several announcements may be live at once.
-  const ours = e => (window.__skyExp || []).some(x => performance.now() <= x.until && (e.type === 'keydown'
-    ? x.keys.includes(e.key)
-    : !!x.pt && Math.abs(e.clientX - x.pt[0]) <= 3 && Math.abs(e.clientY - x.pt[1]) <= 3));
-  let lastMove = 0, lastEsc = 0;
-  addEventListener('mousemove', e => {
-    if ((!e.movementX && !e.movementY) || ours(e)) return;
-    const t = performance.now(); if (t - lastMove < 100) return; lastMove = t; report('input', e);
-  }, {capture: true, passive: true});
-  addEventListener('mousedown', e => { if (!ours(e)) report('input', e); }, true);
-  addEventListener('wheel', e => { if (!ours(e)) report('input', e); }, {capture: true, passive: true});
-  addEventListener('keydown', e => {
-    if (ours(e)) return;
-    if (e.key === 'Escape') { const t = performance.now(); if (t - lastEsc < 1000) { report('stop', e); return; } lastEsc = t; }
-    report('input', e);
-  }, true);
+  const toTop = (x, y) => { let w = window;
+    try { while (w !== w.top) { const fe = w.frameElement; if (!fe) return null;
+      const r = fe.getBoundingClientRect(), s = fe.ownerDocument.defaultView.getComputedStyle(fe);
+      x += r.left + fe.clientLeft + parseFloat(s.paddingLeft); y += r.top + fe.clientTop + parseFloat(s.paddingTop); w = w.parent; }
+    } catch (_) { return null; }
+    return [x, y]; };
+  const report = e => { const p = e.clientX === undefined ? null : toTop(e.clientX, e.clientY);
+    window.__skyUserInput && window.__skyUserInput({type: e.type, key: e.key || '', code: e.code || '',
+      x: p && p[0], y: p && p[1], top: window === window.top, ts: Date.now() / 1000}); };
+  let lastMove = 0;
+  addEventListener('mousemove', e => { if (!e.movementX && !e.movementY) return;
+    const t = performance.now(); if (t - lastMove < 50) return; lastMove = t; report(e); }, {capture: true, passive: true});
+  for (const t of ['mousedown', 'wheel', 'keydown']) addEventListener(t, report, {capture: true, passive: true});
 })();
 """
 
-EXPECT_JS = """([pt, keys]) => { const now = performance.now();
-  window.__skyExp = (window.__skyExp || []).filter(x => x.until > now).concat([{pt, keys, until: now + 800}]); }"""
-
-# What clicking el (or pressing Enter on it) would set off, or null. Search forms are exempt:
-# a search is the commonest Enter there is and changes nothing. A label counts only when short,
-# so a link titled "Order of the Garter" is not taken for an order button.
-RISK_FN = """
-const riskOf = (el, enter) => {
+# The safety rules, judged on the element itself: what a click on it, or a key while it has focus,
+# would set off, or null. Runs in the element's own frame.
+GATE_JS = """
+const RISKY = new RegExp(""" + json.dumps(RISKY_WORDS) + """, 'i');
+const EMBED = 'inside an embedded page from another site, which this computer cannot check';
+const WIDGET = /^(button|link|menuitem|menuitemcheckbox|menuitemradio|tab|option|switch|checkbox|radio|treeitem)$/;
+const FIELD_ROLE = /^(textbox|searchbox|combobox|checkbox|radio|switch|option|listbox|spinbutton|slider)$/;
+const TEXT = /^(text|email|password|search|tel|url|number|date|datetime-local|month|week|time)$/;
+const squash = s => (s || '').replace(/\\s+/g, ' ').trim();
+const role = e => (e.getAttribute('role') || '').toLowerCase();
+const up = e => e.parentElement || (e.parentNode && e.parentNode.host) || null;
+const pointer = e => e.ownerDocument.defaultView.getComputedStyle(e).cursor === 'pointer';
+// cursor is inherited, so only the element that sets it is the clickable one
+const pointerOrigin = e => pointer(e) && !(up(e) && pointer(up(e)));
+const clickable = e => !/^(BODY|HTML)$/.test(e.tagName) && (/^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|LABEL|OPTION)$/.test(e.tagName)
+  || WIDGET.test(role(e)) || e.hasAttribute('onclick') || e.hasAttribute('tabindex') || e.isContentEditable || pointerOrigin(e));
+const textEntry = e => !!e && !e.disabled && !e.readOnly
+  && ((e.tagName === 'INPUT' && TEXT.test(e.type)) || e.tagName === 'TEXTAREA' || e.isContentEditable);
+const isField = e => textEntry(e) || (e.tagName === 'INPUT' && /^(checkbox|radio|range|color|file)$/.test(e.type))
+  || /^(SELECT|OPTION|OPTGROUP)$/.test(e.tagName) || FIELD_ROLE.test(role(e));
+const names = e => {
+  const out = [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt')];
+  const root = e.getRootNode();
+  for (const id of (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean))
+    out.push(root.getElementById && root.getElementById(id) && root.getElementById(id).textContent);
+  if (e.tagName === 'INPUT' && /^(submit|button|reset|image)$/.test(e.type)) out.push(e.value);
+  if (/^(A|BUTTON|SUMMARY|OPTION)$/.test(e.tagName) || WIDGET.test(role(e)) || e.hasAttribute('onclick') || pointerOrigin(e)) {
+    out.push(e.tagName === 'OPTION' ? e.text : e.innerText);
+    for (const d of e.querySelectorAll('img[alt],[aria-label],[title],svg title'))
+      out.push(d.tagName.toLowerCase() === 'title' ? d.textContent : d.getAttribute('alt') || d.getAttribute('aria-label') || d.getAttribute('title'));
+  }
+  return out.map(squash).filter(Boolean);
+};
+const fieldName = e => squash(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText)
+  || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || names(e)[0] || e.tagName.toLowerCase()).slice(0, 80);
+const formOf = e => { if (e.form && e.form.tagName === 'FORM') return e.form;
+  for (let a = up(e); a; a = up(a)) if (a.tagName === 'FORM') return a; return null; };
+// A page-wide form that also holds a search box is no search form: Enter there submits it all.
+const isSearchForm = f => !!f.closest('[role=search],search') || (() => {
+  const fs = [...f.elements].filter(x => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && !/^(hidden|submit|image|button|reset)$/.test(x.type));
+  return fs.length > 0 && fs.every(x => x.type === 'search' || role(x) === 'searchbox'); })();
+const isSearchInput = e => {
+  const searchy = (e.tagName === 'INPUT' && e.type === 'search') || role(e) === 'searchbox'
+    || (role(e) === 'combobox' && !!e.closest('[role=search],search'));
+  const f = formOf(e);
+  if (!f) return searchy;
+  return isSearchForm(f) && (searchy || (textEntry(e) && [...f.elements].filter(textEntry).length === 1));
+};
+const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on a <label> of e
+  if (e.tagName === 'LABEL') return e.control && e.control !== e ? elRisk(e.control, squash(e.innerText)) : null;
+  const n = names(e), f = formOf(e);
+  const label = (shown || n[0] || (e.type === 'submit' ? 'Submit' : e.tagName.toLowerCase())).slice(0, 80);
+  const search = !!f && isSearchForm(f);
+  if (!search && ((e.tagName === 'BUTTON' && e.type === 'submit' && !!e.form) || (e.tagName === 'INPUT' && /^(submit|image)$/.test(e.type))))
+    return `click "${label}", which submits a form`;
+  if (f && !search && !isField(e)) return `click "${label}" in a form, which may submit it`;
+  if (textEntry(e) || e.tagName === 'SELECT') return null;  // focusing a field does nothing yet
+  const hit = n.find(t => RISKY.test(t));
+  return hit ? `click "${hit.slice(0, 80)}"` : null;
+};
+const clickRisk = node => {
+  const el = node.nodeType === 1 ? node : node.parentElement || (node.parentNode && node.parentNode.host);
   if (!el) return null;
-  const form = el.closest('form');
-  const search = !!form && (form.getAttribute('role') === 'search' || !!form.querySelector('input[type=search]')
-                            || /search/i.test(form.id + ' ' + form.getAttribute('action')));
-  const ctl = el.closest('button,input,a,[role=button],[role=link],[role=menuitem]') || el;
-  if (form && !search && (enter ? ctl.tagName !== 'TEXTAREA' && !el.isContentEditable
-      : (ctl.tagName === 'BUTTON' && ctl.type === 'submit') || (ctl.tagName === 'INPUT' && /^(submit|image)$/.test(ctl.type))))
-    return 'submit a form';
-  const label = (ctl.getAttribute('aria-label') || (ctl.tagName === 'INPUT'
-    ? (/^(submit|button|image)$/.test(ctl.type) ? ctl.value : '') : ctl.innerText) || '').trim().replace(/\\s+/g, ' ');
-  return label && label.split(' ').length <= 3 && new RegExp('""" + RISKY_WORDS.replace("\\", "\\\\") + """', 'i').test(label)
-    ? `press "${label}"` : null;
+  const chain = [];
+  for (let e = el; e;) {
+    chain.push(e);
+    if (up(e)) { e = up(e); continue; }
+    const w = e.ownerDocument.defaultView;
+    if (!w || w === w.top) break;
+    let fe = null; try { fe = w.frameElement; } catch (_) {}
+    if (!fe) return 'click ' + EMBED;
+    e = fe;
+  }
+  if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
+  for (const e of chain) if (clickable(e)) { const r = elRisk(e); if (r) return r; }
+  return null;
+};
+// The focused element, looking into open shadow roots and frames of this site.
+const focused = () => { let a = document.activeElement;
+  for (;;) {
+    if (a && a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+    if (a && /^(IFRAME|FRAME)$/.test(a.tagName)) { let d = null; try { d = a.contentDocument; } catch (_) {}
+      if (!d) return {embedded: true}; a = d.activeElement; continue; }
+    return {el: a && a !== a.ownerDocument.body ? a : null};
+  } };
+// Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons.
+const keyRisk = (what, enter) => {
+  const f = focused(), e = f.el;
+  if (f.embedded) return `${what} ${EMBED}`;
+  if (enter) return e && isSearchInput(e) ? null
+    : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
+  return e && clickable(e) && !textEntry(e) ? `${what} on "${fieldName(e)}", which presses it` : null;
 };
 """
 
+CLICK_RISK_FN = "function() {" + GATE_JS + " return clickRisk(this); }"
+KEY_RISK_JS = "([what, enter]) => {" + GATE_JS + " return keyRisk(what, enter); }"
+
+# Says whether something editable has focus (a frame from another site can't be looked into, so
+# it counts), selects its text so typing replaces it, and what a line break in the text would do.
+TYPE_JS = "(newline) => {" + GATE_JS + """
+  const f = focused(), e = f.el;
+  const ok = !!f.embedded || textEntry(e);
+  if (ok && e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select();
+  return {ok, risk: ok && newline ? keyRisk('type a line break', true) : null};
+}"""
+
 # Finds the visible element that best matches a spoken label, scrolls it into view and
-# returns its box, in one round trip.
+# returns its box, in one round trip. A <select> option is picked here unless naming it is risky.
 FIND_JS = """
-(label) => {""" + RISK_FN + """
+([label, allow]) => {""" + GATE_JS + """
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
   const sel = 'a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable=true],[tabindex]';
@@ -122,9 +206,12 @@ FIND_JS = """
     }
   }
   if (opt) {
-    const [sel, o] = opt; sel.value = o.value;
+    const [sel, o] = opt, desc = `${o.text} in ${sel.name || sel.id || 'select'}`;
+    const hit = names(o).find(t => RISKY.test(t)), risk = hit ? `choose "${hit.slice(0, 80)}" in "${fieldName(sel)}"` : null;
+    if (risk && risk !== allow) return {found: true, risk};
+    sel.value = o.value;
     sel.dispatchEvent(new Event('input', {bubbles: true})); sel.dispatchEvent(new Event('change', {bubbles: true}));
-    return {found: true, selected: true, desc: `${o.text} in ${sel.name || sel.id || 'select'}`};
+    return {found: true, selected: true, desc};
   }
   if (!best) return {found: false, seen: [...new Set(seen)].slice(0, 15)};
   if (best.tagName === 'SELECT')  // its native popup is invisible to the model; list the choices instead
@@ -133,40 +220,25 @@ FIND_JS = """
   best.scrollIntoView({block: 'nearest', inline: 'nearest'});
   const r = best.getBoundingClientRect();
   return {found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, tag: best.tagName.toLowerCase(),
-          desc: (textOf(best)[0] || '').slice(0, 60), risk: riskOf(best, false)};
+          desc: (textOf(best)[0] || '').slice(0, 60)};
 }
 """
 
-# A ring where the agent acts, so both the person watching and the model see it. Returns what
-# a click there would set off (the ring has pointer-events: none, so it is not what is hit).
+# A ring where the agent acts, so both the person watching and the model see it. It has
+# pointer-events: none, so it is never what a click hits.
 CURSOR_JS = """
-([x, y]) => {""" + RISK_FN + """
+([x, y]) => {
   let c = document.getElementById('__skyCursor');
   if (!c) { c = document.createElement('div'); c.id = '__skyCursor';
     c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:left .12s,top .12s,opacity .6s';
     document.documentElement.appendChild(c); }
   c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
   clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);
-  const el = document.elementFromPoint(x, y);
-  return el && el.tagName === 'IFRAME' ? 'iframe' : riskOf(el, false);
 }
 """
 
-# The same inside an iframe, where payment buttons often live. One more frame down is not looked
-# into and counts as risky.
-FRAME_RISK_JS = """([x, y]) => {""" + RISK_FN + """
-  const el = document.elementFromPoint(x, y);
-  return el && el.tagName === 'IFRAME' ? 'click inside a nested frame' : riskOf(el, false);
-}"""
-
-ENTER_RISK_JS = "() => {" + RISK_FN + " return riskOf(document.activeElement, true); }"
-
-# Selects the focused field's text so typing replaces it, and says whether anything editable
-# has focus (focus inside an iframe can't be seen from here, so it counts).
-FOCUS_JS = """() => { const e = document.activeElement;
-  if (e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select();
-  return !!e && (e.isContentEditable || /^(TEXTAREA|IFRAME)$/.test(e.tagName) || (e.tagName === 'INPUT'
-    && !/^(checkbox|radio|button|submit|reset|image|file|range|color|hidden)$/.test(e.type))); }"""
+# An announced event of the agent's own matches one real event within this window, then is spent.
+EXPECT_S = 0.25
 
 
 def _font(size: int) -> ImageFont.ImageFont:
@@ -190,6 +262,8 @@ class BrowserBackend:
         self._nav_at = self._ready_at = 0.0  # main frame: last navigation asked for or committed, last page ready
         self.shown_at = 0.0  # frames captured after this show the page the last command loaded
         self._ready = asyncio.Event()
+        self._exp: list[dict] = []  # the agent's own input events about to arrive (_expect)
+        self._esc = DoublePress()
 
     async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
         self._on_frame, self._on_user_input = on_frame, on_user_input
@@ -276,35 +350,66 @@ class BrowserBackend:
         frame.paste(self._last_page, (0, BAR))
         await self._on_frame(Frame(frame, self._last_emit))
 
-    async def _dom_input(self, _source, kind: str, ts: float, what: str = "") -> None:
-        self.last_input_what = what
-        await self._on_user_input("stop" if kind == "stop" else "input", ts)
+    async def _dom_input(self, _source, ev: dict) -> None:
+        if self._ours(ev):
+            return
+        self.last_input_what = f"{ev['type']} {ev['key']} {ev['x']},{ev['y']}"
+        stop = ev["type"] == "keydown" and ev["key"] == "Escape" and self._esc.press(ev["ts"])
+        await self._on_user_input("stop" if stop else "input", ev["ts"])
 
-    async def _expect(self, pt: tuple[float, float] | None = None, keys: list[str] | None = None) -> None:
+    def _expect(self, kind: str, pt: tuple[int, int] | None = None, keys: tuple[str, ...] = ()) -> None:
+        now = time.time()
+        self._exp = [x for x in self._exp if x["until"] > now - 1] + [
+            {"type": kind, "pt": pt, "keys": {k.lower() for k in keys}, "at": now, "until": now + EXPECT_S}]
+
+    def _ours(self, ev: dict) -> bool:
+        for x in self._exp:
+            if x["type"] != ev["type"] or not x["at"] - 0.01 <= ev["ts"] <= x["until"]:
+                continue
+            if ev["type"] == "keydown":
+                fits = bool({ev["key"].lower(), ev["code"].lower()} & x["keys"])
+            else:  # inside a frame the point is only known up to its border; another site's frame hides it
+                tol = 0.5 if ev["top"] else 1.5
+                fits = ev["x"] is None or (abs(ev["x"] - x["pt"][0]) <= tol and abs(ev["y"] - x["pt"][1]) <= tol)
+            if fits:
+                self._exp.remove(x)
+                return True
+        return False
+
+    async def _move(self, x: int, y: int) -> None:
+        self._expect("mousemove", (x, y))
+        await self.page.mouse.move(x, y)
+
+    async def _risk_at(self, x: int, y: int) -> str | None:
+        """What a click at the point would set off, judged on the element there: hit-tested by Chrome
+        itself, so through shadow roots (closed ones too) and frames, as the click will be."""
         try:
-            await self.page.evaluate(EXPECT_JS, [list(pt) if pt else None, keys or []])
+            hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
+            obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
+            r = await self._cdp.send("Runtime.callFunctionOn", {"objectId": obj["object"]["objectId"],
+                                                                "functionDeclaration": CLICK_RISK_FN, "returnByValue": True})
+            if "exceptionDetails" not in r:
+                return r["result"].get("value")
         except Exception:
-            pass  # page mid-navigation: no input events will reach it either
+            pass
+        return f"click at ({x}, {y}), where this computer cannot tell what is there"
 
-    async def _cursor(self, x: float, y: float, guard: bool) -> str | None:
-        try:
-            risk = await self.page.evaluate(CURSOR_JS, [x, y])
-            if risk != "iframe":
-                return risk
-            for f in self.page.main_frame.child_frames:
-                box = await (await f.frame_element()).bounding_box()
-                if box and box["x"] <= x < box["x"] + box["width"] and box["y"] <= y < box["y"] + box["height"]:
-                    return await f.evaluate(FRAME_RISK_JS, [x - box["x"], y - box["y"]])
-            return None
-        except Exception:
-            if guard:  # page mid-navigation: what is under the point can't be told
-                raise ValueError("the page is changing; look at the new screen first") from None
-            return None
+    async def _click(self, x: int, y: int, count: int, allow: str | None) -> None:
+        with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
+            await self.page.evaluate(CURSOR_JS, [x, y])
+        # Judged after the move: a menu that opens on hover is what the click would hit.
+        await self._move(x, y)
+        if (risk := await self._risk_at(x, y)) and risk != allow:
+            raise NeedsOK(risk)
+        for n in range(1, count + 1):
+            self._expect("mousedown", (x, y))
+            await self.page.mouse.down(click_count=n)
+            await self.page.mouse.up(click_count=n)
 
-    async def execute(self, cmd: Command, guard: bool = False) -> str:
+    async def execute(self, cmd: Command, allow: str | None = None) -> str:
         since = time.time()
-        result = await self._run(cmd, guard)
-        if cmd.verb in ("click", "double", "press"):
+        result = await self._run(cmd, allow)
+        if cmd.verb in ("click", "double", "press", "type"):
             await asyncio.sleep(0.02)  # the navigation request of a link or Enter lands just after the input
         if cmd.verb in ("open", "back", "forward") or self._nav_at >= since:
             await self._new_page_painted(since)
@@ -325,51 +430,57 @@ class BrowserBackend:
         self.shown_at = time.time()
         await self._emit()
 
-    async def _run(self, cmd: Command, guard: bool) -> str:
+    async def _run(self, cmd: Command, allow: str | None) -> str:
         p = self.page
         if cmd.verb in ("click", "double"):
             if cmd.x is not None:
                 x, y, what = cmd.x, cmd.y - BAR, f"({cmd.x:.0f}, {cmd.y:.0f})"
                 if y < 0:
                     raise ValueError("that point is on the address bar; use: open URL")
-                risk = await self._cursor(x, y, guard)
             else:
-                r = await p.evaluate(FIND_JS, cmd.target)
+                r = await p.evaluate(FIND_JS, [cmd.target, allow])
                 if not r["found"]:
                     raise ValueError(f"nothing visible matches {cmd.target!r}; visible: {r['seen']}")
+                if r.get("risk"):
+                    raise NeedsOK(r["risk"])
                 if r.get("selected"):
                     return f"selected {r['desc']!r}"
                 if r.get("dropdown"):
                     return (f"{r['desc']!r} is a dropdown with options {r['options']}; "
                             f"pick one with click \"<option>\" (do not press enter)")
-                x, y, what, risk = r["x"], r["y"], f"{r['tag']} {r['desc']!r}", r["risk"]
-                await self._cursor(x, y, False)
-            if guard and risk:
-                raise NeedsOK(risk)
-            await self._expect((x, y))
-            if cmd.verb == "double":
-                await p.mouse.dblclick(x, y)
-            else:
-                await p.mouse.click(x, y)
+                x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
+            # Whole pixels, so the agent's own events are told from the user's to the pixel.
+            await self._click(round(x), round(y), 2 if cmd.verb == "double" else 1, allow)
             return f"{cmd.verb}ed {what}"
         if cmd.verb == "type":
             # Replace, not append: a query left in a search box after a stop became
             # "Raspberry PiOpus audio format".
-            if not await p.evaluate(FOCUS_JS):
+            r = await p.evaluate(TYPE_JS, bool(re.search(r"[\r\n]", cmd.text)))
+            if not r["ok"]:
                 raise ValueError("nothing editable has focus; click the field first")
-            await p.keyboard.insert_text(cmd.text)
+            if r["risk"] and r["risk"] != allow:
+                raise NeedsOK(r["risk"])
+            for i, part in enumerate(re.split(r"\r\n|\r|\n", cmd.text)):
+                if i:
+                    self._expect("keydown", keys=("Enter",))
+                    await p.keyboard.press("Enter")
+                if part:
+                    await p.keyboard.insert_text(part)
             return f"typed {cmd.text!r}"
         if cmd.verb == "press":
             keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
             chord = "+".join(keys)
-            if guard and keys[-1] == "Enter" and (risk := await p.evaluate(ENTER_RISK_JS)):
+            enter = any(k.lower() in ("enter", "numpadenter", "\n", "\r") for k in keys)
+            if (enter or keys[-1] in ("Space", " ")) and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", enter])) \
+                    and risk != allow:
                 raise NeedsOK(risk)
-            await self._expect(keys=keys + [k.upper() for k in keys if len(k) == 1] + [" "] * (keys[-1] == "Space"))
+            for k in keys:
+                self._expect("keydown", keys=("Enter",) if k in ("\n", "\r") else (k,))
             await p.keyboard.press(chord)
             return f"pressed {chord}"
         if cmd.verb == "scroll":
-            await self._expect((W / 2, H / 2))
-            await p.mouse.move(W / 2, H / 2)
+            await self._move(W // 2, H // 2)
+            self._expect("wheel", (W // 2, H // 2))
             await p.mouse.wheel(0, (1 if cmd.text == "down" else -1) * 500 * cmd.amount)
             return f"scrolled {cmd.text} {cmd.amount:g}"
         if cmd.verb == "open":

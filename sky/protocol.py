@@ -2,13 +2,17 @@
 
 Agent -> computer RPC `computer.act`, payload:
     {"cmd_id": str, "lines": [str], "frame_ts": float, "ready_ts": float, "source": "model"|"fast"|"instant",
-     "confirmed": bool}
+     "ok_id": str (optional)}
   reply: {"cmd_id", "status": "ok"|"nack"|"needs_ok"|"error", "results": [str], "timing": {...}, "shown_ts"}
   `shown_ts`, when a command loaded a page: frames captured after it show the new page.
   `frame_ts` is the wall time of the newest frame the model could have seen when it decided.
-  The client refuses (nack) a command decided before the user's last input. For "model" and
-  "fast" commands it also refuses (needs_ok) a click or Enter that would submit a form or press
-  a send/submit/buy/pay/order/delete/confirm control, unless "confirmed" says the user said yes.
+  The client refuses (nack) a command decided before the user's last input. It refuses
+  (needs_ok) any click or key that would submit, send, buy, pay or delete, judged by the element
+  it would actually hit: the reply then also carries "ok_id" and "ask", what exactly would happen,
+  and results ends with "needs the user's OK: <ask>". The same lines sent again with that ok_id,
+  within 60 s and once, may do exactly that; anything else is refused again with a fresh ok_id.
+  "instant" commands may only be INSTANT_LINES.
+  Only participants whose identity starts with "agent" may call computer.act, .stop or .state.
 
 Agent -> computer RPC `computer.stop`: drop queued commands, release held input.
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.
@@ -35,6 +39,9 @@ RPC_ACT = "computer.act"
 RPC_STOP = "computer.stop"
 RPC_STATE = "computer.state"
 TOPIC_EVENTS = "computer.events"
+
+# The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
+INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup"}
 
 VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait"}
 
@@ -71,8 +78,8 @@ def parse_line(line: str) -> Command:
         if not args:
             raise ValueError(f"{verb} needs a label or X Y")
         return Command(verb, target=" ".join(args))
-    if verb == "type":
-        return Command(verb, text=" ".join(args))
+    if verb == "type":  # a written \n means a line break, which presses Enter
+        return Command(verb, text=" ".join(args).replace("\\n", "\n"))
     if verb == "press":
         if not args:
             raise ValueError("press needs a key")
@@ -87,8 +94,10 @@ def parse_line(line: str) -> Command:
         if not args:
             raise ValueError("open needs a URL")
         url = args[0]
-        if not re.match(r"^[a-z]+://", url):
+        if not re.match(r"^[a-z]+://", url, re.I):
             url = "https://" + url
+        if not re.match(r"^https?://", url, re.I):
+            raise ValueError("open takes http or https URLs only")
         return Command(verb, target=url)
     if verb == "wait":
         return Command(verb, amount=float(args[0]) if args else 300.0)

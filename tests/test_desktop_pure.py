@@ -13,6 +13,7 @@ from Foundation import NSArray
 from PIL import Image, ImageDraw
 
 from sky import desktop as d
+from sky.backend import NeedsOK
 from sky.protocol import parse_line
 
 CMD, SHIFT, CTRL, ALT = Q.kCGEventFlagMaskCommand, Q.kCGEventFlagMaskShift, Q.kCGEventFlagMaskControl, Q.kCGEventFlagMaskAlternate
@@ -391,6 +392,8 @@ def test_pump_sends_changes_and_a_heartbeat(backend):
         await asyncio.sleep(0.05)
         assert [ts for _, ts in sent] == [1.0, 3.0]
         await asyncio.sleep(1.1)  # quiet screen: resent with a fresh timestamp
+        backend._on_capture_stopped()
+        await asyncio.sleep(1.1)  # capture stopped: the old picture is not passed off as the screen now
         pump.cancel()
 
     asyncio.run(run())
@@ -417,19 +420,20 @@ def test_completion_bridges_objc_handlers():
 
 def test_ax_node_decodes_values(monkeypatch):
     err_value = AS.AXValueCreate(AS.kAXValueAXErrorType, -25205)
-    values = ["AXButton", err_value, "Back", err_value, 1, err_value,
+    values = ["AXButton", err_value, "Back", err_value, 1, err_value, "AXCloseButton",
               AS.AXValueCreate(AS.kAXValueCGPointType, Q.CGPoint(10, 20)),
               AS.AXValueCreate(AS.kAXValueCGSizeType, Q.CGSize(30, 40)),
               NSArray.arrayWithArray_(["kid1", "kid2"])]
     monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (0, values))
     node = d._ax_node("el")
     assert node == {"role": "AXButton", "title": None, "description": "Back", "placeholder": None, "value": None,
-                    "help": None, "frame": (10, 20, 30, 40), "children": ["kid1", "kid2"]}
+                    "help": None, "subrole": "AXCloseButton", "frame": (10, 20, 30, 40), "children": ["kid1", "kid2"]}
 
 
 def test_ax_node_missing_frame_and_closed_menus(monkeypatch):
     err_value = AS.AXValueCreate(AS.kAXValueAXErrorType, -25205)
-    values = ["AXMenuBarItem", "Edit", err_value, err_value, err_value, err_value, err_value, err_value, NSArray.arrayWithArray_(["menu"])]
+    values = ["AXMenuBarItem", "Edit", err_value, err_value, err_value, err_value, err_value, err_value, err_value,
+              NSArray.arrayWithArray_(["menu"])]
     monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (0, values))
     node = d._ax_node("el")
     assert node["frame"] is None and node["children"] == [] and node["title"] == "Edit"
@@ -457,14 +461,147 @@ def test_permissions_never_prompt_and_report_bools():
     assert all(isinstance(v, bool) for v in d.permissions().values())
 
 
-# ---- clicks that need the user's yes ----
+# ---- what needs the user's yes ----
 
-@pytest.mark.parametrize("node,risky", [
-    ({"role": "AXButton", "title": "Send"}, True),
-    ({"role": "AXButton", "description": "Submit registration"}, True),
-    ({"role": "AXLink", "title": "Order of the Garter"}, False),  # a long label is a title, not an action
-    ({"role": "AXTextField", "title": "Delete reason"}, False),  # typing into it deletes nothing
-    ({"role": "AXButton", "title": "Search"}, False),
+def chain(*nodes):
+    return [dict(node) for node in nodes]
+
+
+BUTTON = {"role": "AXButton", "actions": ["AXPress"]}
+
+
+@pytest.mark.parametrize("nodes,risky", [
+    ([{**BUTTON, "title": "Send"}], True),
+    ([{**BUTTON, "description": "Submit registration"}], True),
+    ([{**BUTTON, "title": "Confirm and pay now"}], True),  # any length of name counts
+    ([{"role": "AXLink", "title": "Order of the Garter"}], True),
+    ([{"role": "AXTextField", "title": "Delete reason"}], False),  # clicking a field only focuses it
+    ([{**BUTTON, "title": "Search"}], False),
+    ([{"role": "AXMenuItem", "title": "Move to Trash"}], True),
+    ([{"role": "AXMenuItem", "title": "Empty Trash…"}], True),
+    ([{"role": "AXButton", "title": "Don’t Save"}], True),
+    ([{"role": "AXButton", "title": "Don't Save"}], True),
+    ([{"role": "AXMenuItem", "title": "Quit Safari"}], True),
+    ([{"role": "AXButton", "title": "Erase"}], True),
+    ([{"role": "AXButton", "title": "Sign Out"}], True),
+    ([{"role": "AXButton", "title": "Unsubscribe"}], True),
+    ([{"role": "AXButton", "title": "Reply"}], False),
+    ([{"role": "AXStaticText", "value": "Delete"}, {"role": "AXGroup"}], True),  # what is under the point counts
+    ([{"role": "AXImage"}, {**BUTTON, "description": "Delete message"}], True),  # an icon in a delete button
+    ([{"role": "AXStaticText", "value": "Report"}, {"role": "AXGroup", "title": "Post", "actions": ["AXPress"]}], True),
+    ([{"role": "AXStaticText", "value": "Report"}, {"role": "AXGroup", "title": "Posts"}], False),  # not clickable
+    ([{"role": "AXStaticText", "value": "Posting guide"}], False),
 ])
-def test_risk(node, risky):
-    assert bool(d.risk(node)) == risky
+def test_click_risk(nodes, risky):
+    assert bool(d.click_risk(chain(*nodes))) == risky
+
+
+FIELD = {"role": "AXTextField", "title": "Name"}
+SEARCH = {"role": "AXTextField", "subrole": "AXSearchField", "description": "Search Wikipedia"}
+LANDMARK = {"role": "AXGroup", "subrole": "AXLandmarkSearch"}
+
+
+@pytest.mark.parametrize("chord,focus,risky", [
+    ("enter", [SEARCH], False),
+    ("return", [{"role": "AXComboBox", "description": "Search"}, {"role": "AXGroup"}, LANDMARK], False),
+    ("enter", [{"role": "AXSearchField"}], False),
+    ("enter", [FIELD], True),
+    ("cmd+enter", [{"role": "AXTextArea", "description": "Message"}], True),
+    ("shift+enter", [FIELD], True),
+    ("enter", [{"role": "AXComboBox", "description": "To"}], True),  # a combobox outside a search landmark
+    ("enter", [], True),  # nothing focused: Enter may confirm a dialog
+    ("enter", None, True),  # accessibility could not tell
+    ("space", [BUTTON], True),
+    ("space", [{"role": "AXCheckBox"}], True),
+    ("space", [FIELD], False),
+    ("space", [], False),
+    ("space", None, True),
+    ("cmd+q", [], True),
+    ("cmd+w", [FIELD], True),
+    ("cmd+shift+w", [], True),
+    ("cmd+backspace", [{"role": "AXRow"}], True),  # Finder: Move to Trash
+    ("cmd+backspace", [FIELD], False),  # in a field it deletes to the line start
+    ("cmd+delete", [], True),
+    ("tab", None, False),
+    ("cmd+l", None, False),
+    ("escape", None, False),
+])
+def test_key_risk(chord, focus, risky):
+    assert bool(d.key_risk(chord, focus)) == risky
+
+
+def test_key_needs_focus_only_for_gated_keys():
+    assert [c for c in ("enter", "cmd+enter", "space", "cmd+backspace", "tab", "cmd+l", "a", "cmd+q") if d.key_needs_focus(c)] \
+        == ["enter", "cmd+enter", "space", "cmd+backspace"]
+
+
+def test_type_needs_a_focused_text_field_and_asks_before_a_line_break():
+    with pytest.raises(ValueError, match="cannot tell"):
+        d.type_risk("hi", None)
+    with pytest.raises(ValueError, match="nothing editable"):
+        d.type_risk("hi", [BUTTON])
+    with pytest.raises(ValueError, match="nothing editable"):
+        d.type_risk("hi", [])
+    assert d.type_risk("hi", [FIELD]) is None
+    assert "line break" in d.type_risk("hi\n", [FIELD])
+    assert d.type_risk("webrtc\n", [SEARCH]) is None
+
+
+# ---- execute refuses before it posts a click or key ----
+
+@pytest.fixture
+def quiet(backend, monkeypatch):
+    """A backend that may move the pointer but fails the test if it posts a button or key."""
+    async def move(x, y):
+        backend.moved = (x, y)
+
+    monkeypatch.setattr(backend, "_move", move)
+    monkeypatch.setattr(backend, "_buttons", lambda *a: pytest.fail("clicked"))
+    monkeypatch.setattr(backend, "_press", lambda *a: pytest.fail("pressed a key"))
+    monkeypatch.setattr(backend, "_type", lambda *a: pytest.fail("typed"))
+    backend.frame_size, backend.display = (1280, 800), (0, 0, 1280, 800)
+    return backend
+
+
+def lookups(monkeypatch, at=None, focus=None):
+    async def fake(fn, *args):
+        return at if fn is d._chain_at else focus
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+
+
+def test_click_where_accessibility_fails_needs_ok(quiet, monkeypatch):
+    lookups(monkeypatch, at=None)
+    with pytest.raises(NeedsOK, match="cannot tell what is there"):
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    assert quiet.moved == (100, 100)  # judged after the pointer got there
+
+
+def test_click_on_risky_element_needs_ok_and_runs_once_allowed(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{"role": "AXStaticText", "value": "Delete"}, {**BUTTON}])
+    with pytest.raises(NeedsOK) as e:
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    clicked = []
+    monkeypatch.setattr(quiet, "_buttons", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 100 100"), allow=str(e.value)))
+    assert clicked == [(100.0, 100.0, 1)]
+    with pytest.raises(NeedsOK):  # another risk than the one allowed
+        asyncio.run(quiet.execute(parse_line("click 100 100"), allow='click "Send"'))
+
+
+@pytest.mark.parametrize("line,focus", [
+    ("press enter", [FIELD]),
+    ("press cmd+q", []),
+    ("press space", [BUTTON]),
+    ("press enter", None),
+    ('type "hello\\n"', [FIELD]),
+])
+def test_keys_need_ok(quiet, monkeypatch, line, focus):
+    lookups(monkeypatch, focus=focus)
+    with pytest.raises(NeedsOK):
+        asyncio.run(quiet.execute(parse_line(line)))
+
+
+def test_type_without_focused_field_fails(quiet, monkeypatch):
+    lookups(monkeypatch, focus=[BUTTON])
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "x"')))

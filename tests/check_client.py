@@ -44,10 +44,10 @@ async def main() -> None:
     await agent.connect(URL, token("agent-fake", room_name))
     await asyncio.sleep(3)
 
-    async def act(lines, frame_ts=None, source="check", confirmed=False):
+    async def act(lines, frame_ts=None, source="check", ok_id=None):
         t0 = time.time()
         payload = {"cmd_id": f"c{len(results)}", "lines": lines, "frame_ts": frame_ts or time.time(),
-                   "ready_ts": time.time(), "source": source, "confirmed": confirmed}
+                   "ready_ts": time.time(), "source": source, "ok_id": ok_id}
         r = json.loads(await agent.local_participant.perform_rpc(
             destination_identity="computer", method=RPC_ACT, payload=json.dumps(payload), response_timeout=30))
         r["rtt_ms"] = round(1000 * (time.time() - t0))
@@ -158,8 +158,26 @@ async def main() -> None:
     guarded["pay_button_in_iframe"] = r["status"] == "needs_ok" and not await page.evaluate("() => !!window.__paid")
     await page.evaluate("() => document.getElementById('pay').remove()")
     checks["guarded"] = guarded
-    r = await act([submit_xy], source="model", confirmed=True)
-    checks["confirmed_submit_runs"] = r["status"] == "ok" and (await state())["submitted"]
+    asked = await act([submit_xy], source="model")
+    r = await act([submit_xy], source="model", ok_id=asked["ok_id"])
+    checks["submit_runs_after_ok"] = r["status"] == "ok" and (await state())["submitted"]
+    r = await act([submit_xy], source="model", ok_id=asked["ok_id"])
+    checks["ok_is_spent_after_one_use"] = r["status"] == "needs_ok" and r["ok_id"] != asked["ok_id"]
+
+    # Only the agent drives the computer: the person's voice page, or anyone else in the room, may not.
+    other = rtc.Room()
+    await other.connect(URL, token("user", room_name))
+    refused = []
+    for method in (RPC_ACT, RPC_STOP, RPC_STATE):
+        try:
+            await other.local_participant.perform_rpc(destination_identity="computer", method=method, payload=json.dumps(
+                {"cmd_id": "u", "lines": ["scroll down 1"], "frame_ts": time.time(), "source": "instant"}))
+        except rtc.RpcError:
+            refused.append(method)
+    checks["non_agent_refused"] = refused == [RPC_ACT, RPC_STOP, RPC_STATE]
+    await other.disconnect()
+    r = await act(['click "Submit registration"'], source="instant")
+    checks["instant_carries_only_fixed_lines"] = r["status"] == "error"
 
     await page.evaluate("() => document.activeElement.blur()")
     r = await act(['type "x"'], source="fast")
