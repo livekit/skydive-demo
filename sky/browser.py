@@ -253,6 +253,10 @@ class BrowserBackend:
                 await p.mouse.click(x, y)
             return f"{cmd.verb}ed {what}"
         if cmd.verb == "type":
+            # Replace, not append: a query left in a search box after a stop became
+            # "Raspberry PiOpus audio format".
+            await p.evaluate("() => { const e = document.activeElement;"
+                             " if (e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select(); }")
             await p.keyboard.insert_text(cmd.text)
             return f"typed {cmd.text!r}"
         if cmd.verb == "press":

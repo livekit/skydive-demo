@@ -109,6 +109,8 @@ class Controller:
         self.paused = False
         self.instant: tuple[set[str], float] = (set(), 0.0)
         self.instant_confirmed = False  # the final transcript was exactly the instant phrase
+        self.stopped_at = 0.0
+        self.speech_onset = 0.0  # when the agent last heard the user start speaking
 
     async def send(self, lines: list[str], source: str) -> dict:
         ready = time.time()
@@ -136,10 +138,14 @@ class Controller:
         if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
         out = await self.send(lines, "model")
-        return f"{out['status']}: " + "; ".join(out["results"])
+        result = f"{out['status']}: " + "; ".join(out["results"])
+        # The model sometimes took a step's result as the end of the request (opened the site,
+        # never searched).
+        return result + (". Check the new screen and do the next step until the request is done."
+                         if out["status"] == "ok" else "")
 
     async def stop(self, why: str) -> None:
-        self.paused = True
+        self.paused, self.stopped_at = True, time.time()
         self.log("stop", why=why)
         try:
             await self.ctx.room.local_participant.perform_rpc(
@@ -160,6 +166,8 @@ class Controller:
                 self.log("instant", text=text, action="stop", final=final)
                 await self.stop("spoken stop")
             return
+        if self.paused and self.speech_onset <= self.stopped_at:
+            return  # a late transcript of words said before the stop must not undo it
         if final and grammar.normalize(text):
             self.paused = False
         # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
@@ -206,9 +214,13 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
+    # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."
+    finalized = False
+
     async def pump_audio() -> None:
         # Clean audio that stays quiet for 100 ms also ends the utterance: Silero takes another
         # ~150 ms to say so. Noisy audio never goes quiet here, and Silero still ends it.
+        nonlocal finalized
         loud, quiet_since = False, None
         async for ev in audio:
             stream.push_frame(ev.frame)
@@ -217,7 +229,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
             if np.abs(np.frombuffer(ev.frame.data, dtype=np.int16)).max() > 1000:
                 quiet_since = None
                 if not loud:
-                    loud = True
+                    loud, finalized = True, False
+                    ctrl.speech_onset = now
                     ctrl.log("mic_loud")
             elif loud:
                 quiet_since = quiet_since or now
@@ -225,14 +238,18 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                     loud = False
                     ctrl.log("mic_quiet", since=quiet_since)
                     stream.flush()
+                    finalized = True
 
     async def finalize_on_silence() -> None:
         # Deepgram's own endpointing answers ~1 s after the user stops; a Finalize sent the
         # moment we hear silence gets the final transcript back in a few hundred ms.
         async for ev in vad:
+            if ev.type == vad_events.VADEventType.START_OF_SPEECH:  # noisy audio never turns quiet-then-loud
+                ctrl.speech_onset = max(ctrl.speech_onset, time.time() - ev.speech_duration)
             if ev.type == vad_events.VADEventType.END_OF_SPEECH:
-                ctrl.log("vad_end", speech_s=round(ev.speech_duration, 2))
-                stream.flush()
+                ctrl.log("vad_end", speech_s=round(ev.speech_duration, 2), finalized=finalized)
+                if not finalized:
+                    stream.flush()
 
     async def loop_lag() -> None:
         while True:

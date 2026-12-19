@@ -69,6 +69,11 @@ async def main() -> None:
         and s["fields"]["email"] == "ada@example.com"
     checks["fill_rtt_ms"] = r["rtt_ms"]
 
+    r = await act(['click "Full name"', 'type "Grace Hopper"'])
+    s = await state()
+    checks["type_replaces_field"] = s["fields"]["name"] == "Grace Hopper"
+    await act(['click "Full name"', 'type "Ada Lovelace"'])
+
     r = await act(['click 500 500'])  # 0-1000 coordinates
     checks["click_coords"] = r["status"]
 
