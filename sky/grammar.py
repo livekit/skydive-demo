@@ -60,7 +60,19 @@ def is_stop(text: str) -> bool:
 
 def asks_to_wait(text: str) -> bool:
     t = normalize(text)
-    return bool(_WAIT.search(t) or (_STOP_WORD.search(t) and not _NOT.search(t)))
+    if _WAIT.search(t):
+        return True
+    m = _STOP_WORD.search(t)
+    if not m or _NOT.search(t) or re.search(r"\b(say|tell you( to)?) $", t[:m.start()]):
+        return False  # "Keep going until I say stop." goes on
+    after = t[m.end():].split()
+    return not (after and after[0].endswith("ing") and after[0] not in _WORK)  # "Stop playing the video."
+
+
+def lead_in(text: str) -> bool:
+    """Only words that may come before a stop ("No.", "Okay.", "Oh, hey."): a stop may follow after a breath."""
+    t = normalize(text)
+    return bool(t) and set(t.split()) <= _BEFORE and not _WAIT.search(t)
 
 
 def repeating_click(text: str) -> bool:

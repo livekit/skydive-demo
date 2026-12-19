@@ -53,6 +53,9 @@ FINAL_WAIT_S = 1.0
 # bar (verify3), and a stop must win over the next click. Taken only after 0.5 s of quiet, it was not
 # taken again for "Stop." 0.4 s after "Hold on." (verify4: a click during "Stop.", 4 of 4).
 HOLD_QUIET_S = 0.2
+# "No." 0.5 s "Stop.": after words that may lead into a stop, let go only after this much quiet (verify5: let go
+# between the words 6 of 6, a click in the gap 2 of 6).
+LEAD_IN_QUIET_S = 1.0
 # The computer lets a hold go after 3 s by itself, in case the agent died mid-sentence: while the user talks
 # or has us wait, it is sent again this often.
 HOLD_RENEW_S = 2.0
@@ -150,7 +153,26 @@ _YES = (r"(yes|yeah|yep|yup|sure|sure thing|ok|okay|alright|all right|please|abs
         r"((go|go ahead|go on|go for it|do it|please do|proceed|confirm|"
         r"(submit|send|delete|buy|pay|book|order|post|place|confirm|click|run|do) "
         r"(it|that|this|them|the (form|message|email|order|payment|post|registration)))( now)?))")
-PLAIN_YES = re.compile(rf"((uh|um|er|hmm) )*{_YES}( (and )?{_YES})*")
+PLAIN_YES = re.compile(rf"((uh|um|er|hmm|great|perfect|cool|no problem) )*({_YES}|uh huh|mm hmm|mhm)( (and )?{_YES})*")
+# "Yes, thanks.", "Yes, merge it.": a plain yes with thanks after it, or the held step's own words (verify5: 7 of 7 ran
+# nothing). "Yes, send the other one." and "Yes, go ahead and cancel it." are none.
+_THANKS = re.compile(r"( (thanks|thank you|thanks a lot|thank you very much|please|you can))+$")
+_OBJECT = {"it", "that", "this", "them", "the", "a", "to", "now"}
+
+
+def plain_yes(heard: str, ask: str) -> bool:
+    t = _THANKS.sub("", heard)
+    if PLAIN_YES.fullmatch(t):
+        return True
+    label = set(grammar.normalize(m[1]).split()) if (m := re.search(r'"([^"]+)"', ask)) else set()
+    words = t.split()
+    for i in range(1, len(words)):
+        tail = set(words[i + (words[i] == "and"):])
+        if tail and tail <= label | _OBJECT and tail & label - _OBJECT and PLAIN_YES.fullmatch(" ".join(words[:i])):
+            return True
+    return False
+
+
 NO = re.compile(r"\b(no|nope|nah|not|don t|dont|never|cancel|stop|forget it|never mind|leave it)\b")
 NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
          "say so in a few words.")
@@ -165,6 +187,9 @@ class Controller:
     hearing = 0.0  # the computer is held while the user talks since then (0: not held)
     held_since = 0.0  # the last such hold began
     hold_heard = ""  # the final transcripts heard during it
+    old_final_by = 0.0  # the final of words said before the hold may still come until then
+    telling = False  # the hold began in the breath after a words-started request's last words
+    more_words = False  # its words turned out to be more of that request
     waiting = False  # the user asked to wait ("Hold on."): the executor and the computer do until they say more
     words_goal_at = 0.0  # a repeating goal started from the user's words, not yet taken up by Gemini
     state = ""
@@ -245,10 +270,13 @@ class Controller:
             return
         gap, self.speech_onset = at - self.quiet_at, at
         busy = (self.fast and self.fast.busy) or self.acting
-        telling = self.words_goal_at and at - self.words_at < 1.5  # the next sentence of the same request
-        if busy and not (telling or self.hearing or self.paused or self.held_at):
+        if busy and not (self.hearing or self.paused or self.held_at):
             self.hearing = self.held_since = at
             self.hold_heard = ""
+            self.old_final_by = self.flushed_at + FINAL_WAIT_S if self.final_at < self.flushed_at else 0.0
+            # Held too right after a repeating request, before Gemini's do (0.9-1.7 s later): "Stop." there got a
+            # click in 0.42 s after it (verify5, 2 of 10). If it is the request's next sentence, its first words let go.
+            self.telling, self.more_words = bool(self.words_goal_at and at - self.words_at < 1.5), False
             if self.fast:
                 self.fast.pause()
             self.log("hold", gap=round(gap, 2))
@@ -267,7 +295,8 @@ class Controller:
             await asyncio.sleep(0.02)
 
     async def _release_when_heard(self, at: float) -> None:
-        while self.hearing == at and not self.heard_all(HOLD_QUIET_S):
+        while self.hearing == at and not self.more_words and not self.heard_all(
+                LEAD_IN_QUIET_S if grammar.lead_in(self.hold_heard) else HOLD_QUIET_S):
             await asyncio.sleep(0.02)
         if self.hearing != at:
             return  # their words were a stop
@@ -310,7 +339,8 @@ class Controller:
 
     def ask_user(self) -> str:
         return (f"Not run yet: it needs the user's OK. Ask them exactly: \"Should I {self.pending['ask']}?\" and wait. "
-                "If they say yes, it runs by itself and you will be told; do not call act or do for it.")
+                "If they say yes, say only \"Okay.\" and nothing more: it runs by itself and you will be told the result; "
+                "do not call act or do for it.")
 
     def take_over(self) -> None:
         """The user moved the mouse or typed: everything the agent started on the screen stops, and
@@ -381,6 +411,14 @@ class Controller:
             return TAKEN_OVER
         if self.instant_confirmed and time.time() - self.instant[1] < 3:  # do("scroll down") scrolled 3 more times (T3)
             return "Already done automatically."
+        if p := self.pending:
+            # Gemini resent the held step with do while the user answered: its new hold dropped their yes (verify5).
+            if not p["heard"]:
+                return self.ask_user()
+            while self.pending is p and p["heard"]:
+                await asyncio.sleep(0.05)
+            if p.get("ran"):
+                return "It ran on the user's yes by itself; you will be told the result. Do not call act or do for it."
         if until_stopped and self.words_goal_at and self.fast.busy:
             # Already running in the user's own words; Gemini's once read "Click the Go button, then click
             # the Next checkbox every time it appears" off the screen (T7s: 64% clicked).
@@ -419,7 +457,7 @@ class Controller:
             return  # a stop, or a new refusal
         said = p["heard"]
         heard = grammar.normalize(said)
-        if "?" in said or not PLAIN_YES.fullmatch(heard):
+        if "?" in said or not plain_yes(heard, p["ask"]):
             # Gemini heard them too and answers by its rules; told as well, it answered twice (asked twice).
             if NO.search(heard) or p.get("tries"):
                 self.pending = None
@@ -427,8 +465,9 @@ class Controller:
             else:  # one more answer may still be a plain yes
                 self.log("ok_unclear", ok_id=p["ok_id"], heard=said)
                 p.update(heard="", tries=1, asked=time.time() if self.state == "speaking" else 0.0)
+                asyncio.create_task(self._ask_again_if_quiet(p, self.speech_onset, said))
             return
-        self.pending = None
+        self.pending, p["ran"] = None, True
         self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])
         out = await self.send(p["lines"], p["source"], frame_ts=p["frame_ts"], ok_id=p["ok_id"])
         result = f"{out['status']}: " + "; ".join(out["results"])
@@ -444,6 +483,20 @@ class Controller:
         else:
             news = f"The user said yes, but it did not run: {result}. Tell them in a few words that it was not done."
         self.session.generate_reply(instructions=news)
+
+    async def _ask_again_if_quiet(self, p: dict, onset: float, said: str) -> None:
+        # Told to say at most "Okay." to a yes, Gemini said just that to "Yes, thanks." and went quiet (verify5: 7 of 7).
+        end = time.time() + 8
+        while time.time() < end and not (self.state == "listening" and self.said[0] > onset
+                                         and time.time() - self.state_at > 0.5):
+            await asyncio.sleep(0.1)
+        if (self.pending is p and not p["heard"] and self.speech_onset == onset and self.last_act_at < onset
+                and self.state == "listening" and not (self.said[0] > onset and "?" in self.said[1])):
+            p["asked"] = 0.0
+            self.log("ok_ask_again", ok_id=p["ok_id"], said=self.said[1])
+            self.session.generate_reply(instructions=(
+                f"The user's answer \"{said}\" was no plain yes, so nothing ran. In one short sentence, tell them it is "
+                f"not done yet and ask: \"Should I {p['ask']}?\""))
 
     def on_state(self, state: str) -> None:
         self.state, self.state_at = state, time.time()
@@ -546,8 +599,14 @@ class Controller:
                 self.log("instant", text=text, action="stop", final=final)
                 await self.stop("spoken stop")
             return
-        if final and self.hearing:
-            self.hold_heard = f"{self.hold_heard} {text}".strip()
+        if self.hearing and time.time() < self.old_final_by:
+            if final:  # the end of what they said before the hold
+                self.old_final_by = 0.0
+        elif self.hearing:
+            if final:
+                self.hold_heard = f"{self.hold_heard} {text}".strip()
+            if self.telling and not grammar.lead_in(text) and not grammar.asks_to_wait(text):
+                self.more_words = True
         if self.paused and self.speech_onset <= self.stopped_at:
             return  # a late transcript of words said before the stop must not undo it
         if final and grammar.normalize(text):

@@ -298,7 +298,7 @@ def test_a_repeating_request_starts_from_the_users_words(ctrl):
     assert ctrl.fast.busy and not ctrl.words_goal_at
 
 
-def test_the_next_sentence_of_the_request_adds_to_the_goal_without_a_hold(ctrl):
+def test_the_next_sentence_of_the_request_lets_the_hold_go_at_its_first_words(ctrl):
     comp, ctrl.fast = Rpcs(), Repeating()
     ctrl.fast.stop()
     wire_rpcs(ctrl, comp)
@@ -307,14 +307,76 @@ def test_the_next_sentence_of_the_request_adds_to_the_goal_without_a_hold(ctrl):
         ctrl.on_voice(True, time.time())
         await ctrl.on_transcript("Keep clicking every", final=False)
         await real_sleep(0.01)
+        ctrl.final_at = time.time()
         await ctrl.on_transcript("Keep clicking every small link.", final=True)
         ctrl.on_voice(False, time.time() - 0.7)
         ctrl.on_voice(True, time.time())  # "Checkbox, or Undo link ..." after a breath
-        await ctrl.on_transcript("Checkbox, or Undo link as soon as it appears.", final=True)
-        await asyncio.sleep(0.01)
+        held = ctrl.fast.paused
+        await ctrl.on_transcript("Checkbox, or", final=False)  # still talking
+        await real_sleep(0.05)
+        return held
+    assert asyncio.run(main()) and not ctrl.fast.paused and ctrl.fast.busy
+    assert [c for c in comp.calls if c[0] == "computer.hold"] == [("computer.hold", "on"), ("computer.hold", "off")]
+    assert ctrl.fast.goals[-1] == "Keep clicking every small link. Checkbox, or"
+
+
+def test_a_stop_right_after_a_repeating_request_is_held_from_its_onset(ctrl):
+    # verify5: "Stop." 0.4 s after the request, before Gemini's do, was not held; a click came 0.42 s after it.
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.on_voice(True, time.time())
+        await ctrl.on_transcript("Click the blue button every", final=False)
+        await real_sleep(0.01)
+        ctrl.on_voice(False, time.time())
+        ctrl.flushed_at = time.time()
+        ctrl.on_voice(True, time.time())  # "Stop." before the request's own final is in
+        held = ctrl.fast.paused and ctrl.hearing
+        ctrl.final_at = time.time()
+        await ctrl.on_transcript("Click the blue button every time it appears.", final=True)  # no part of the stop
+        await real_sleep(0.02)
+        still = ctrl.fast.paused and ctrl.hearing
+        await ctrl.on_transcript("Stop.", final=False)
+        return held, still
+    held, still = asyncio.run(main())
+    assert held and still and not ctrl.fast.busy
+    assert comp.calls == [("computer.hold", "on"), ("computer.stop", "spoken stop")]
+
+
+def test_a_breath_after_no_keeps_the_hold_until_the_stop(ctrl, monkeypatch):
+    # verify5: "No." 0.5 s "Stop." let the hold go after "No.", and a click landed in the gap 2 of 6.
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    monkeypatch.setattr(agent, "LEAD_IN_QUIET_S", 0.3)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        await hear(ctrl, "No.")
+        await real_sleep(0.1)
+        held = ctrl.hearing and ctrl.fast.paused
+        ctrl.on_voice(True, time.time())
+        await ctrl.on_transcript("Stop.", final=False)
+        return held
+    assert asyncio.run(main()) and not ctrl.fast.busy
+    assert ("computer.hold", "off") not in comp.calls and comp.calls[-1] == ("computer.stop", "spoken stop")
+
+
+def test_words_about_something_else_let_the_hold_go_quickly(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        await hear(ctrl, "Stop playing the video.")
+        await real_sleep(0.1)
     asyncio.run(main())
-    assert not [c for c in comp.calls if c[0] == "computer.hold"]
-    assert ctrl.fast.goals[-1] == "Keep clicking every small link. Checkbox, or Undo link as soon as it appears."
+    assert not ctrl.fast.paused and not ctrl.waiting and comp.calls[-1] == ("computer.hold", "off")
 
 
 def test_points_wait_until_the_request_is_said(ctrl):
@@ -402,3 +464,21 @@ def test_the_computer_stays_held_while_the_user_talks_long(ctrl, monkeypatch):
         await real_sleep(0.1)
     asyncio.run(main())
     assert 3 <= comp.calls.count(("computer.hold", "on")) <= 4
+
+
+def test_a_cough_long_before_does_not_hide_the_next_words(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        ctrl.flushed_at = time.time() - 2  # a cough Deepgram sent no final for
+        ctrl.on_voice(True, time.time())
+        ctrl.on_voice(False, time.time())
+        ctrl.final_at = time.time()
+        await ctrl.on_transcript("Hold on.", final=True)
+        await real_sleep(0.1)
+    asyncio.run(main())
+    assert ctrl.waiting and ctrl.fast.paused and ("computer.hold", "off") not in comp.calls

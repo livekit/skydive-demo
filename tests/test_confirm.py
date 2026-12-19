@@ -89,6 +89,13 @@ def resent(comp) -> list[dict]:
     [(["Um, yeah, go ahead."], False)],
     [(["Yes, submit the form."], False)],
     [(["OK, do it now."], False)],
+    [(["Yes."], False), (["Thanks."], True)],  # verify5: "Yes, thanks." ran nothing 7 of 7
+    [(["Yes, submit."], False)],
+    [(["Yes, please submit."], False)],
+    [(["Yes, go ahead and submit the registration."], False)],
+    [(["Okay, thank you."], False)],
+    [(["Uh-huh."], False)],
+    [(["Great, go ahead."], False)],
 ])
 def test_a_plain_yes_runs_it_once(ctrl, quick, breaths):
     comp = wire(ctrl)
@@ -116,6 +123,8 @@ def test_words_after_the_yes_count(ctrl, quick, breaths):
     "Okay so what does that do?", "Yes? Sorry, what was the question?", "Ok, actually, never mind.",
     "Yes, after I check it.", "Sure. Hmm, actually, leave it.", "Yeah, no.", "Yes, but wait.", "No, not yet.",
     "Wait.", "Go back.", "Right now", "Okay now", "Yes, send the other one.",
+    "Yes, go ahead and cancel it.", "Yes, I mean no.", "Yes, tomorrow.", "No, thanks.", "Thanks.", "Yes, the other one.",
+    "Okay, now wait.", "Of course not.", "Sure, after I check.",
 ])
 def test_anything_but_a_plain_yes_runs_nothing(ctrl, quick, answer):
     comp = wire(ctrl)
@@ -271,3 +280,58 @@ def test_gemini_acting_on_the_yes_does_not_run_it_twice(ctrl, quick):
         return during, await ctrl.act(SUBMIT)
     during, after = asyncio.run(main())
     assert "runs by itself" in during and after.startswith("Already done") and len(comp.payloads) == 2
+
+
+def test_an_answer_not_taken_is_said_and_asked_again(ctrl, quick):
+    # verify5: Gemini said only "Okay." to "Yes, thanks." and went quiet, 7 of 7.
+    comp = wire(ctrl)
+
+    async def main():
+        await asked_then_heard(ctrl, [(["Yes, after I check it."], False)])
+        ctrl.on_state("speaking")
+        ctrl.said = (ctrl.speaking_at, "Okay.")
+        ctrl.on_state("listening")
+        ctrl.state_at -= 0.6
+        await real_sleep(0.2)
+    asyncio.run(main())
+    assert not resent(comp) and ctrl.pending and ctrl.pending["asked"] == 0.0
+    assert 'nothing ran' in ctrl.session.replies[-1] and 'Should I click "Submit registration"' in ctrl.session.replies[-1]
+
+
+def test_gemini_asking_again_by_itself_is_not_doubled(ctrl, quick):
+    wire(ctrl)
+
+    async def main():
+        await asked_then_heard(ctrl, [(["Yes, after I check it."], False)])
+        ctrl.on_state("speaking")
+        ctrl.said = (ctrl.speaking_at, "Sure. Should I submit it once you have checked?")
+        ctrl.on_state("listening")
+        ctrl.state_at -= 0.6
+        await real_sleep(0.2)
+    asyncio.run(main())
+    assert not any("nothing ran" in r for r in ctrl.session.replies)
+
+
+class Doer:
+    busy, repeat = False, False
+
+    async def run(self, goal, max_steps=None, repeat=False):
+        return "done"
+
+
+def test_gemini_resending_the_step_with_do_keeps_the_yes(ctrl, quick):
+    # verify5: Gemini's do while the yes was being heard made a new hold and dropped the yes.
+    comp = wire(ctrl)
+    ctrl.fast = Doer()
+
+    async def main():
+        await ctrl.act(SUBMIT)
+        before = await ctrl.do('Click "Submit registration"', False)
+        ctrl.on_state("speaking")
+        await real_sleep(0.01)
+        await say(ctrl, ["Yes, submit."])
+        during = await ctrl.do('Click "Submit registration"', False)
+        await real_sleep(0.05)
+        return before, during
+    before, during = asyncio.run(main())
+    assert "Should I" in before and during.startswith("It ran on the user's yes") and len(resent(comp)) == 1

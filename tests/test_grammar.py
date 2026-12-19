@@ -51,8 +51,17 @@ def test_no_stop_when_negated_or_asking_for_something():
 def test_words_that_keep_the_computer_waiting():
     for said in ["Hold on.", "Wait.", "One sec.", "Hang on a second", "Pause it.", "Stop, that's the wrong one."]:
         assert grammar.asks_to_wait(said), said
-    for said in ["Okay, go on.", "Nice, keep going.", "Don't stop.", "Click a second button"]:
+    for said in ["Okay, go on.", "Nice, keep going.", "Don't stop.", "Click a second button",
+                 # verify5: these kept the computer held until the user said more
+                 "Stop playing the video.", "Keep going until I say stop.", "Stop sharing my screen."]:
         assert not grammar.asks_to_wait(said), said
+
+
+def test_words_a_stop_may_follow():
+    for said in ["No.", "Okay.", "Oh, hey.", "Sky.", "Alright."]:
+        assert grammar.lead_in(said), said
+    for said in ["", "Hold on.", "Alright, that'll do, thanks.", "Checkbox, or", "Nice, keep going."]:
+        assert not grammar.lead_in(said), said
 
 
 def test_repeating_click_requests():
