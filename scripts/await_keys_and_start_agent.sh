@@ -10,8 +10,11 @@ for i in $(seq 1 420); do
   if GOOGLE_API_KEY=$(security find-generic-password -s sky-demo-gemini -w 2>/dev/null || op read 'op://staging environment/inference/gemini_api_key' 2>/dev/null) &&
      DEEPGRAM_API_KEY=$(security find-generic-password -s sky-demo-deepgram -w 2>/dev/null || op read 'op://staging environment/inference/deepgram_api_key' 2>/dev/null); then
     export GOOGLE_API_KEY DEEPGRAM_API_KEY
-    # The old worker drains its rooms before exiting; the new one listens on its own port.
-    pkill -f "sky.agent start"
+    # Stop only this repo's worker (other checkouts run their own); it drains its rooms before
+    # exiting, and the new one listens on its own port.
+    for pid in $(pgrep -f "sky.agent start"); do
+      [ "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$PWD" ] && kill "$pid"
+    done
     nohup python -m sky.agent start > "out/agent-$(date +%H%M%S).log" 2>&1 &
     sleep 8
     echo "agent started after $i tries at $(date -u +%H:%M:%S), fast executor: ${SKY_FAST_URL:-off}"
