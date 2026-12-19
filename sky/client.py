@@ -70,7 +70,9 @@ class Computer:
         track = rtc.LocalVideoTrack.create_video_track("screen", self.video)
         opts = rtc.TrackPublishOptions(
             source=rtc.TrackSource.SOURCE_SCREENSHARE,
-            video_encoding=rtc.VideoEncoding(max_bitrate=3_000_000, max_framerate=15),
+            # The encoder silently drops frames that come faster than max_framerate, and the dropped
+            # one is often the screen's new state, which then waits for the 1 s heartbeat.
+            video_encoding=rtc.VideoEncoding(max_bitrate=10_000_000, max_framerate=30),
             simulcast=False,
         )
         # Each frame carries its capture time, so the agent can say exactly which screen a

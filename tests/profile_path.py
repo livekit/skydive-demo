@@ -98,7 +98,7 @@ class ProbeBackend(BrowserBackend):
 class ProbeComputer(Computer):
     """Computer with the publish options and frame pacing under test (client.py keeps its own)."""
 
-    def __init__(self, *a, fps: float = 15, bitrate: int = 3_000_000, pace: bool = False, codec: str = "VP8",
+    def __init__(self, *a, fps: float = 30, bitrate: int = 10_000_000, pace: bool = False, codec: str = "VP8",
                  **kw) -> None:
         super().__init__(*a, **kw)
         self.fps, self.bitrate, self.pace, self.codec = fps, bitrate, pace, codec
@@ -290,8 +290,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--headed", action="store_true")
-    ap.add_argument("--fps", type=float, default=15, help="max_framerate of the screen track (client.py: 15)")
-    ap.add_argument("--mbps", type=float, default=3, help="max_bitrate of the screen track (client.py: 3)")
+    ap.add_argument("--fps", type=float, default=30, help="max_framerate of the screen track (client.py: 30)")
+    ap.add_argument("--mbps", type=float, default=10, help="max_bitrate of the screen track (client.py: 10)")
     ap.add_argument("--codec", default="VP8", choices=["VP8", "H264", "VP9", "AV1"])
     ap.add_argument("--pace", action="store_true", help="coalesce frames to --fps instead of letting the encoder drop")
     ap.add_argument("--agent", help=argparse.SUPPRESS)
