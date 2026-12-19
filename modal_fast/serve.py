@@ -1,4 +1,4 @@
-"""Serve one vision model with vLLM on a Modal GPU in Japan (this Mac is ~20 ms from AWS Tokyo),
+"""Serve one vision model with vLLM (or SGLang) on a Modal GPU in Japan (this Mac is ~20 ms from AWS Tokyo),
 benchmark it inside the container, then keep it reachable through a tunnel for the Mac-side
 benchmark and the fast executor. Ephemeral: stopping `modal run` stops the GPU.
 
@@ -28,8 +28,9 @@ MODELS = {
 }
 GPU = os.environ.get("SKY_FAST_GPU", "H200")
 REGION = os.environ.get("SKY_FAST_REGION", "jp")  # "any" when only engine numbers matter
-# v0.35.0 has no qwen4_moe; Qwen4 runs on the image #44 benchmarked it with.
-BASE = os.environ.get("SKY_FAST_IMAGE", "vllm/vllm-openai:v0.35.0-x86_64")
+ENGINE = os.environ.get("SKY_FAST_ENGINE", "vllm")  # or "sglang"
+# vLLM v0.35.0 has no qwen4_moe; Qwen4 runs on the image #44 benchmarked it with.
+BASE = os.environ.get("SKY_FAST_IMAGE", "vllm/vllm-openai:v0.35.0-x86_64" if ENGINE == "vllm" else "lmsysorg/sglang:v1.0.0")
 
 image = (
     modal.Image.from_registry(BASE)
@@ -41,7 +42,7 @@ image = (
           # The executor keeps one connection open between steps; the default closes it after 5 s idle.
           "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "600",
           # The container re-imports this file; it must see the same GPU and region.
-          "SKY_FAST_GPU": GPU, "SKY_FAST_REGION": REGION, "SKY_FAST_IMAGE": BASE})
+          "SKY_FAST_GPU": GPU, "SKY_FAST_REGION": REGION, "SKY_FAST_IMAGE": BASE, "SKY_FAST_ENGINE": ENGINE})
     .add_local_dir(ROOT / "sky", "/root/sky")
     .add_local_dir(ROOT / "modal_fast", "/root/modal_fast")
     .add_local_dir(ROOT / "out/fast/grounding", "/grounding")
@@ -72,10 +73,15 @@ def serve(model: str, extra: list, minutes: float, reps: int) -> dict:
     repo, args = MODELS[model]
     path = snapshot_download(repo, local_files_only=True)
     t0 = time.time()
-    proc = subprocess.Popen([
-        "vllm", "serve", path, "--served-model-name", "m", "--port", "8000", "--max-model-len", "16384",
-        "--max-num-seqs", "4", "--gpu-memory-utilization", "0.85", "--enable-prefix-caching",
-        "--enable-prompt-tokens-details", "--limit-mm-per-prompt", '{"image": 1, "video": 0}', *args, *extra])
+    if ENGINE == "vllm":
+        cmd = ["vllm", "serve", path, "--served-model-name", "m", "--port", "8000", "--max-model-len", "16384",
+               "--max-num-seqs", "4", "--gpu-memory-utilization", "0.85", "--enable-prefix-caching",
+               "--enable-prompt-tokens-details", "--limit-mm-per-prompt", '{"image": 1, "video": 0}']
+    else:
+        cmd = ["python3", "-m", "sglang.launch_server", "--model-path", path, "--served-model-name", "m",
+               "--host", "0.0.0.0", "--port", "8000", "--context-length", "16384", "--mem-fraction-static", "0.8",
+               "--max-running-requests", "4"]
+    proc = subprocess.Popen([*cmd, *args, *extra])
     while True:
         if proc.poll() is not None:
             raise RuntimeError(f"vllm exited with {proc.returncode}")
@@ -88,7 +94,7 @@ def serve(model: str, extra: list, minutes: float, reps: int) -> dict:
     cache.commit()  # keep compile caches for the next boot
     gpu = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
                          check=True).stdout.strip()
-    where = {"model": model, "repo": repo, "gpu": gpu, "region": os.environ.get("MODAL_REGION"),
+    where = {"model": model, "repo": repo, "engine": ENGINE, "gpu": gpu, "region": os.environ.get("MODAL_REGION"),
              "cloud": os.environ.get("MODAL_CLOUD_PROVIDER"), "boot_s": boot_s, "args": args + extra}
     result = {**where, "where": "container", **asyncio.run(bench.run("http://localhost:8000", Path("/grounding"), reps))}
     print("CONTAINER_BENCH " + json.dumps(result), flush=True)

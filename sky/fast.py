@@ -32,6 +32,7 @@ wait                 nothing to do on this screen yet
 done                 the goal is reached. Never submit or send anything the goal does not ask for."""
 
 SETTLE_S = 0.06
+REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
 _QUOTED = re.compile(r'(click|double|type)\s+"([^"]*)"(?:\s+(?:into|in)\s+(?:the\s+)?"([^"]+)")?', re.IGNORECASE)
 _WORDS = re.compile(r"(press)\s+([\w+]+)|(scroll)\s+(up|down)", re.IGNORECASE)
 _CLICK = re.compile(r"(click|double)\W*\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -191,6 +192,8 @@ class FastExecutor:
             if out["status"] == "nack":
                 return "stopped: " + out["results"][-1]
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
+            if len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
+                return f"stuck: {history[-1]} had no visible effect {REPEATS} times; " + "; ".join(history[:-REPEATS])
             t = out["timing"]
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.

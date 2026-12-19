@@ -4,6 +4,7 @@ a real LiveKit room, with the model on its GPU server.
 The computer (sky/client.py and sky/browser.py) runs here; the executor runs in its own process,
 like the agent, and gets its goal directly (no Gemini). Tasks:
   react  a button appears at a random place after a random pause; click it each time (30 s)
+  spin   the same, with a loading spinner turning right before the button appears
   form   fill the local form and stop before submit
   wiki   search Wikipedia for WebRTC
 
@@ -25,7 +26,7 @@ from pathlib import Path
 from livekit import rtc
 
 from sky.client import Computer, token
-from sky.fast import FastExecutor
+from sky.fast import FastExecutor, to_jpeg
 from sky.log import EventLog
 from sky.protocol import RPC_ACT
 from tests.profile_path import URL, ProbeBackend, ProbeComputer, page_url, private_room
@@ -33,6 +34,7 @@ from tests.profile_path import URL, ProbeBackend, ProbeComputer, page_url, priva
 FORM = "file://" + str((Path(__file__).parent / "pages" / "form.html").resolve())
 TASKS = {
     "react": (lambda: page_url("react"), "Click the blue button every time it appears.", 30),
+    "spin": (lambda: page_url("spin"), "Click the blue button every time it appears.", 30),
     "form": (lambda: FORM, "Register Ada Lovelace, ada@example.com, track Training. Do not submit.", 60),
     "wiki": (lambda: "https://en.wikipedia.org/wiki/Main_Page", "Search Wikipedia for WebRTC.", 60),
 }
@@ -52,7 +54,9 @@ async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
         log("cmd_result", cmd_id=cid, status=out["status"], results=out["results"], timing=out["timing"])
         return out
 
-    fast = FastExecutor(url, send, log, max_steps=1000 if task == "react" else 20)
+    fast = FastExecutor(url, send, log, max_steps=1000 if task in ("react", "spin") else 20)
+
+    last: list[rtc.VideoFrame] = []
 
     async def read(track: rtc.Track) -> None:
         async for ev in rtc.VideoStream(track):
@@ -60,6 +64,7 @@ async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
                 cap = ev.metadata.user_timestamp / 1e6
                 log("frame_recv", capture=cap)
                 fast.offer(ev.frame, cap)
+                last[:] = [ev.frame]
 
     room.on("track_subscribed", lambda track, pub, p: asyncio.create_task(read(track))
             if track.kind == rtc.TrackKind.KIND_VIDEO else None)
@@ -72,6 +77,8 @@ async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
     except TimeoutError:
         result = "time up"
     log("result", result=result)
+    if last:  # what the executor saw last, for runs that end oddly
+        Path(log_path).with_name("last_frame.jpg").write_bytes(to_jpeg(last[0]))
     await fast.close()
     await room.disconnect()
 
@@ -94,10 +101,13 @@ def analyze(run: Path) -> dict:
     seg: dict[str, list[float]] = {k: [] for k in (
         "capture_to_action_start", "capture_to_agent_recv", "recv_to_executor_pick", "jpeg_encode",
         "model_call_to_first_token", "first_token_to_reply", "model_call_total", "rpc_to_client", "client_to_start")}
+    goal_at = next(e["ts"] for e in ag if e["kind"] == "goal")
     for e in cl:
-        if e["kind"] != "action" or e["cmd_id"] not in sent:
-            continue
+        if e["kind"] != "action" or e["i"] != 0 or e["cmd_id"] not in sent:
+            continue  # a command's later lines (type after click) are not reactions to a frame
         s = sent[e["cmd_id"]]
+        if s["frame_ts"] < goal_at:
+            continue  # the first step reacts to the goal arriving, not to a screen change
         cap = round(s["frame_ts"], 6)
         st = steps.get(cap)
         ms = lambda a, b: 1000 * (b - a)
@@ -126,8 +136,7 @@ def analyze(run: Path) -> dict:
     marks = run / "marks.json"
     if marks.exists():
         m = json.loads(marks.read_text())
-        goal_at = 1000 * next(e["ts"] for e in ag if e["kind"] == "goal")
-        shown = [x for x in m if x["kind"] == "shown" and x["t"] >= goal_at]  # earlier ones waited for the goal
+        shown = [x for x in m if x["kind"] == "shown" and x["t"] >= 1000 * goal_at]  # earlier ones waited for the goal
         downs = [x for x in m if x["kind"] == "down"]
         react = []
         for i, s in enumerate(shown):
@@ -150,7 +159,7 @@ async def run(args) -> Path:
     await private_room(room_name)
     backend = ProbeBackend(headless=True, start_url=TASKS[args.task][0]())
     log = EventLog(str(run_dir / "client.jsonl"))
-    pc = (ProbeComputer(backend, room_name, log, fps=args.fps, bitrate=int(args.mbps * 1e6)) if args.fps
+    pc = (ProbeComputer(backend, room_name, log, fps=args.fps, bitrate=int(args.mbps * 1e6), pace=args.pace) if args.fps
           else Computer(backend, room_name, log))
     await pc.start(URL, with_mic=False)
     proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.bench_fast", "--agent", room_name,
@@ -158,7 +167,7 @@ async def run(args) -> Path:
     await proc.wait()
     state = await pc.state()
     (run_dir / "state.json").write_text(json.dumps(state))
-    if args.task == "react":
+    if args.task in ("react", "spin"):
         (run_dir / "marks.json").write_text(json.dumps(await backend.page.evaluate("() => window.__marks")))
     await pc.close()
     return run_dir
@@ -197,6 +206,7 @@ def main() -> None:
     ap.add_argument("--task", choices=list(TASKS), default="react")
     ap.add_argument("--fps", type=float, help="publish the screen at this framerate (ProbeComputer) instead of client.py's")
     ap.add_argument("--mbps", type=float, default=10)
+    ap.add_argument("--pace", action="store_true", help="with --fps: coalesce frames to that rate instead of letting the encoder drop")
     ap.add_argument("--agent", help=argparse.SUPPRESS)
     ap.add_argument("--log", help=argparse.SUPPRESS)
     ap.add_argument("--analyze")

@@ -36,14 +36,18 @@ OUT = Path("out/fast")
 
 # #loop: every mousedown repaints at once (counter + target moves), for the fixed-action probe.
 # #react: a labelled button appears after a random pause at a random place; clicking it hides it.
+# #spin: the same, but a spinner turns for a moment before the button appears, as pages do while
+# loading. The button's first frame then follows an animation frame closely.
 # Any other hash: nothing moves by itself.
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Reaction</title><style>
 body{margin:0;font:20px system-ui;background:#fafafa;height:100vh;overflow:hidden}
 #n{position:fixed;left:16px;top:12px;color:#555}
 #t{position:absolute;padding:14px 22px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 20px system-ui;display:none}
-</style></head><body><div id="n">clicks: 0</div><button id="t">Go</button><script>
+#s{position:absolute;left:610px;top:360px;width:44px;height:44px;border:6px solid #ddd;border-top-color:#888;border-radius:50%;animation:r .7s linear infinite;display:none}
+@keyframes r{to{transform:rotate(360deg)}}
+</style></head><body><div id="n">clicks: 0</div><div id="s"></div><button id="t">Go</button><script>
 const now = () => performance.timeOrigin + performance.now();
-const t = document.getElementById('t'), n = document.getElementById('n');
+const t = document.getElementById('t'), n = document.getElementById('n'), s = document.getElementById('s');
 const words = ['Apple','Orange','Delta','Submit','Next','Continue','Save','Open','Yes','Accept','Start','Done'];
 const mode = location.hash.slice(1) || 'loop';
 window.__marks = []; let clicks = 0, hits = 0;
@@ -55,14 +59,15 @@ function place() {
   requestAnimationFrame(() => __marks.push({kind: 'shown', t: now(), label: t.textContent,
     box: [r.left, r.top, r.right, r.bottom]}));
 }
-function later() { setTimeout(place, 600 + Math.random() * 900); }
+function spin() { s.style.display = 'block'; setTimeout(() => { s.style.display = 'none'; place(); }, 300 + Math.random() * 500); }
+function later() { setTimeout(mode === 'spin' ? spin : place, 600 + Math.random() * 900); }
 addEventListener('mousedown', e => {
   const hit = e.target === t; clicks++; if (hit) hits++;
   __marks.push({kind: 'down', t: now(), x: e.clientX, y: e.clientY, hit});
   n.textContent = `clicks: ${clicks}  hits: ${hits}`;
-  if (mode === 'loop') place(); else if (hit && mode === 'react') { t.style.display = 'none'; later(); }
+  if (mode === 'loop') place(); else if (hit && mode !== 'still') { t.style.display = 'none'; later(); }
 }, true);
-if (mode === 'loop') place(); else if (mode === 'react') later();
+if (mode === 'loop') place(); else if (mode !== 'still') later();
 </script></body></html>"""
 
 
