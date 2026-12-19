@@ -32,4 +32,17 @@ function target(word, x, y) {
 }
 </script>
 <script src="reaction.js"></script>
+<script>
+// ?anim: a spinner and a blinking caret that never stop; ?anim=bar adds a sweeping progress bar
+// (tests/bench_fast.py --task anim / anim-bar measure how often the executor calls its model).
+const anim = new URLSearchParams(location.search).get('anim');
+if (anim !== null) {
+  document.body.insertAdjacentHTML('beforeend',
+    '<div style="position:fixed;right:60px;top:60px;width:40px;height:40px;border:6px solid #ddd;border-top-color:#888;border-radius:50%;animation:r .7s linear infinite"></div>' +
+    '<input id="caret" style="position:fixed;left:16px;bottom:16px;font:14px sans-serif" value="typing here">' +
+    (anim === 'bar' ? '<div style="position:fixed;top:44px;height:3px;width:30%;background:#2563eb;animation:p 1.5s linear infinite"></div>' +
+                      '<style>@keyframes p{from{left:-30%}to{left:100%}}</style>' : ''));
+  document.getElementById('caret').focus();
+}
+</script>
 </body></html>

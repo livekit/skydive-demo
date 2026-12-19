@@ -39,11 +39,17 @@ SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
 IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
-# A frame is new to the model when a 64x64 cell's mean brightness moved this much (0-255): the
-# T7 button appearing moved it by 47 or more, a turning spinner or the agent's fading cursor ring
-# by 10 at most (tests/pages/reaction.html). A short word of text appearing moves it by about 15.
-CHANGED = 12
-RECHECK_S = 3.0  # a look this often while waiting on a still screen, in case the model missed it
+# A frame is new to the model when a CELL x CELL cell's mean brightness moved by more than CHANGED
+# (0-255) in a cell that had kept still for ANIM_S. In 16 px cells a 14 px link or a checkbox with
+# its label moves its cells by 26-59, a toast or the T7 button by 150+; a 1 px caret by 11. A
+# turning spinner, the agent's fading cursor ring or a sweeping bar move theirs by 24-32, so
+# size alone can't tell them apart: cells that keep moving are left out instead. Without that the
+# executor called its model back to back on a page with a spinner (tests/bench_fast.py --task anim).
+CELL = 16
+CHANGED = 15
+MOVED = 4  # a spinner turns a little between two frames, well below CHANGED
+ANIM_S = 1.0
+RECHECK_S = 0.5  # a look this often while a goal waits, for a change the test above missed
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
@@ -149,11 +155,11 @@ Send = Callable[[list[str], float], Awaitable[dict]]  # (lines, frame_ts) → co
 
 
 def thumb(frame) -> np.ndarray:
-    """Mean brightness of each 64x64 cell of a frame."""
+    """Mean brightness of each CELL x CELL cell of a frame."""
     from livekit import rtc
 
     f = frame if frame.type == rtc.VideoBufferType.I420 else frame.convert(rtc.VideoBufferType.I420)
-    c = min(64, f.width, f.height)  # the stream's last frames can be tiny
+    c = min(CELL, f.width, f.height)  # the stream's last frames can be tiny
     h, w = f.height // c * c, f.width // c * c
     y = np.frombuffer(f.data, np.uint8, count=f.width * f.height).reshape(f.height, f.width)[:h, :w]
     return y.reshape(h // c, c, w // c, c).mean((1, 3))
@@ -172,6 +178,8 @@ class FastExecutor:
         self._new = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._settled = 0.0  # only frames captured after this can show the effect of our last command
+        self._prev: np.ndarray | None = None  # thumb of the last frame looked at
+        self._moved: np.ndarray | None = None  # per cell: capture time it last moved between two looks
         self._go = asyncio.Event()  # cleared while the user talks over a one-off goal (pause)
         self._go.set()
         self.repeat = False
@@ -217,21 +225,32 @@ class FastExecutor:
     def resume(self) -> None:
         self._go.set()
 
-    async def _next_frame(self, after: float, seen: np.ndarray | None, recheck: float) -> tuple[object, float, np.ndarray | None, bool]:
+    def _still(self, th: np.ndarray, ts: float) -> np.ndarray:
+        """Cells that had not moved for ANIM_S before this frame; notes where this one moved."""
+        if self._prev is None or th.shape != self._prev.shape:
+            self._prev, self._moved = th, np.zeros(th.shape)
+            return np.ones(th.shape, bool)
+        still = self._moved < ts - ANIM_S
+        self._moved[np.abs(th - self._prev) > MOVED] = ts
+        self._prev = th
+        return still
+
+    async def _next_frame(self, after: float, seen: np.ndarray | None, recheck: float) -> tuple[object, float, np.ndarray, bool]:
         """The newest frame captured after `after`; while the model waits (seen: what it last saw),
-        only one that differs from seen, or one captured after `recheck`. A spinner or the fading
-        cursor ring would otherwise keep the model busy with frames that show nothing new, and what
-        it waits for would wait for that call to end. Returns (frame, capture time, thumb, changed)."""
+        only one that differs from seen where the screen had kept still, or one captured after
+        `recheck`. A call on a frame that shows nothing new keeps what it waits for waiting until
+        that call ends. Returns (frame, capture time, thumb, changed)."""
         while True:
             while not (self._frame and self._frame[1] > after):
                 self._new.clear()
                 await self._new.wait()
             frame, ts = self._frame
-            if seen is None:
-                return frame, ts, None, False
             th = thumb(frame)
+            still = self._still(th, ts)
+            if seen is None:
+                return frame, ts, th, False
             # The stream can change resolution under load; a new size counts as a new screen.
-            changed = th.shape != seen.shape or np.abs(th - seen).max() > CHANGED
+            changed = th.shape != seen.shape or bool((np.abs(th - seen) > CHANGED)[still].any())
             if changed or ts > recheck:
                 return frame, ts, th, changed
             after = ts
@@ -261,7 +280,7 @@ class FastExecutor:
                 # The first frame of a new screen can reach the model half-encoded (it once said wait to a
                 # blurred button and, the screen then still, waited 5 s): look again 0.1 s later. Any
                 # other wait gets a look every RECHECK_S even if nothing changes.
-                seen, recheck = (th if th is not None else thumb(frame)), ts + (0.1 if changed else RECHECK_S)
+                seen, recheck = th, ts + (0.1 if changed else RECHECK_S)
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")

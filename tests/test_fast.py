@@ -115,6 +115,7 @@ def test_paused_goal_sends_nothing_until_resumed(monkeypatch):
 
     monkeypatch.setattr(fast, "step", step)
     monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", lambda frame: np.zeros((2, 2)))
 
     async def main():
         ex = fast.FastExecutor("http://x", send)
@@ -136,3 +137,18 @@ def test_paused_goal_sends_nothing_until_resumed(monkeypatch):
         return resumed, out
     resumed, out = asyncio.run(main())
     assert out.startswith("done") and [lines for _, lines in sent] == [['click "Search"']] and sent[0][0] >= resumed
+
+
+def test_animation_does_not_keep_the_model_busy(monkeypatch):
+    # One cell turns like a spinner on every frame: after the first look at it (and the second
+    # look 0.1 s later that any change gets), only the real change (another cell, 0.3 s in)
+    # brings the model back before the 0.5 s re-look.
+    t0, tick = time.time(), iter(range(10**6))
+
+    def thumb(frame):
+        th = np.zeros((2, 2))
+        th[0, 0] = 100.0 * (next(tick) % 2)
+        th[1, 1] = 100.0 if time.time() > t0 + 0.3 else 0.0
+        return th
+    out, sent = run(monkeypatch, ["wait", "wait", "wait", "click 1 1"], [], repeat=False, thumb=thumb)
+    assert sent == [["click 1 1"]] and 0.3 <= calls[3] - t0 < 0.45

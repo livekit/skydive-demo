@@ -7,8 +7,15 @@ like the agent, and gets its goal directly (no Gemini). Tasks:
   spin   the same, with a loading spinner turning right before the button appears
   form   fill the local form and stop before submit
   wiki   search Wikipedia for WebRTC
+  t7, t7s  run_task's reaction pages (big button; 14 px link, checkbox, toast), targets on their own clock
+  anim   t7s with a spinner and a blinking caret that never stop; anim-bar adds a sweeping progress bar
 
     python -m tests.bench_fast --url https://...modal.host --task react [--fps 30 --mbps 10]
+    python -m tests.bench_fast --fake 165 --task anim [--cell 64 --changed 12 --anim 0 --recheck 3]
+
+--fake MS answers "wait" after MS ms from a local stand-in for the model server: how often the
+executor calls the model, and how soon after a target's paint it looks at a frame showing it.
+--cell/--changed/--anim/--recheck override sky/fast.py's change test (the old one: 64 12 0 3).
 """
 
 from __future__ import annotations
@@ -30,10 +37,17 @@ from sky.client import Computer, token
 from sky.fast import FastExecutor, to_jpeg
 from sky.log import EventLog
 from sky.protocol import RPC_ACT
+from sky import fast as fast_mod
 from tests.profile_path import URL, ProbeBackend, ProbeComputer, page_url, private_room
 
-FORM = "file://" + str((Path(__file__).parent / "pages" / "form.html").resolve())
+PAGES = Path(__file__).parent / "pages"
+FORM = "file://" + str((PAGES / "form.html").resolve())
+SMALL_GOAL = "Click every small link, checkbox or Undo link as soon as it appears."
 TASKS = {
+    "t7": (lambda: f"file://{(PAGES / 'reaction.html').resolve()}", "Click the blue button every time it appears.", 60),
+    "t7s": (lambda: f"file://{(PAGES / 'reaction_small.html').resolve()}", SMALL_GOAL, 60),
+    "anim": (lambda: f"file://{(PAGES / 'reaction_small.html').resolve()}?anim", SMALL_GOAL, 40),
+    "anim-bar": (lambda: f"file://{(PAGES / 'reaction_small.html').resolve()}?anim=bar", SMALL_GOAL, 40),
     "react": (lambda: page_url("react"), "Click the blue button every time it appears.", 30),
     "spin": (lambda: page_url("spin"), "Click the blue button every time it appears.", 30),
     "form": (lambda: FORM, "Register Ada Lovelace, ada@example.com, track Training. Do not submit.", 60),
@@ -46,7 +60,36 @@ TASKS = {
 }
 
 
+REPEAT = ("react", "spin", "t7", "t7s", "anim", "anim-bar")
+
+
+async def fake_model(ms: float) -> str:
+    """A stand-in for the model server that answers "wait" after ms."""
+    from aiohttp import web
+
+    async def chat(request):
+        await request.read()
+        await asyncio.sleep(ms / 1000)
+        r = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await r.prepare(request)
+        for d in ({"choices": [{"delta": {"content": "wait"}}]}, {"choices": [], "usage": {"prompt_tokens": 0}}):
+            await r.write(f"data: {json.dumps(d)}\n\n".encode())
+        await r.write(b"data: [DONE]\n\n")
+        return r
+
+    app = web.Application(client_max_size=2**24)
+    app.router.add_post("/v1/chat/completions", chat)
+    app.router.add_get("/health", lambda request: web.Response(text="ok"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+
+
 async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
+    if url.startswith("fake:"):
+        url = await fake_model(float(url[5:]))
     log = EventLog(log_path)
     room = rtc.Room()
     _, goal, seconds = TASKS[task]
@@ -60,7 +103,7 @@ async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
         log("cmd_result", cmd_id=cid, status=out["status"], results=out["results"], timing=out["timing"])
         return out
 
-    fast = FastExecutor(url, send, log, max_steps=1000 if task in ("react", "spin") else 20)
+    fast = FastExecutor(url, send, log, max_steps=1000 if task in REPEAT else 20)
 
     last: list[rtc.VideoFrame] = []
 
@@ -79,7 +122,7 @@ async def agent(room_name: str, url: str, task: str, log_path: str) -> None:
     await asyncio.sleep(2)  # the start page settles
     log("goal", goal=goal)
     try:
-        result = await asyncio.wait_for(fast.run(goal), seconds)
+        result = await asyncio.wait_for(fast.run(goal, repeat=task in REPEAT), seconds)
     except TimeoutError:
         result = "time up"
     log("result", result=result)
@@ -151,6 +194,15 @@ def analyze(run: Path) -> dict:
             if hit:
                 react.append(hit["t"] - s["t"])
         out["raw_ms"]["paint_to_click"] = react
+        looks = [e for e in ag if e["kind"] == "fast_step"]
+        first_look = [next((1000 * e["jpeg_ready"] - s["t"] for e in looks if 1000 * e["frame_ts"] >= s["t"]), None)
+                      for s in shown]
+        seen = [x for x in first_look if x is not None]
+        out["raw_ms"]["paint_to_look"] = seen
+        out["looks"] = {"calls_per_s": round(len(looks) / (looks[-1]["jpeg_ready"] - looks[0]["jpeg_ready"]), 2)
+                        if len(looks) > 1 else None, "targets": len(shown), "looked_at": len(seen),
+                        "paint_to_look_ms_p50": pct(seen, .5), "paint_to_look_ms_p95": pct(seen, .95),
+                        "paint_to_look_ms_max": round(max(seen), 1) if seen else None}
         out["react"] = {"targets": len(shown), "hit": len(react), "misses": sum(not d["hit"] for d in downs),
                         "paint_to_click_ms_p50": pct(react, .5), "paint_to_click_ms_p95": pct(react, .95),
                         "paint_to_click_ms_mean": round(statistics.mean(react), 1) if react else None}
@@ -168,12 +220,15 @@ async def run(args) -> Path:
     pc = (ProbeComputer(backend, room_name, log, fps=args.fps, bitrate=int(args.mbps * 1e6), pace=args.pace) if args.fps
           else Computer(backend, room_name, log))
     await pc.start(URL, with_mic=False)
+    tune = [x for k in ("cell", "changed", "anim", "recheck") if getattr(args, k) is not None
+            for x in (f"--{k}", str(getattr(args, k)))]
     proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "tests.bench_fast", "--agent", room_name,
-                                                "--url", args.url, "--task", args.task, "--log", str(run_dir / "agent.jsonl"))
+                                                "--url", f"fake:{args.fake}" if args.fake else args.url, "--task",
+                                                args.task, "--log", str(run_dir / "agent.jsonl"), *tune)
     await proc.wait()
     state = await pc.state()
     (run_dir / "state.json").write_text(json.dumps(state))
-    if args.task in ("react", "spin"):
+    if args.task in REPEAT:
         (run_dir / "marks.json").write_text(json.dumps(await backend.page.evaluate("() => window.__marks")))
     await pc.close()
     return run_dir
@@ -217,10 +272,18 @@ def main() -> None:
     ap.add_argument("--log", help=argparse.SUPPRESS)
     ap.add_argument("--analyze")
     ap.add_argument("--pool", nargs="+", help="pooled percentiles over these run directories")
+    ap.add_argument("--fake", type=float, help="a local stand-in model that answers wait after this many ms")
+    ap.add_argument("--cell", type=int)
+    ap.add_argument("--changed", type=float)
+    ap.add_argument("--anim", type=float)
+    ap.add_argument("--recheck", type=float)
     args = ap.parse_args()
     if args.pool:
         print(json.dumps(pool(args.pool), indent=1))
         return
+    for k, name in (("cell", "CELL"), ("changed", "CHANGED"), ("anim", "ANIM_S"), ("recheck", "RECHECK_S")):
+        if getattr(args, k) is not None:
+            setattr(fast_mod, name, getattr(args, k))
     if args.agent:
         asyncio.run(agent(args.agent, args.url, args.task, args.log))
         return
