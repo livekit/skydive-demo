@@ -37,6 +37,11 @@ TASKS = {
     "spin": (lambda: page_url("spin"), "Click the blue button every time it appears.", 30),
     "form": (lambda: FORM, "Register Ada Lovelace, ada@example.com, track Training. Do not submit.", 60),
     "wiki": (lambda: "https://en.wikipedia.org/wiki/Main_Page", "Search Wikipedia for WebRTC.", 60),
+    # The same two tasks as concrete steps, the way Gemini could hand them over.
+    "form-steps": (lambda: FORM, ('Type "Ada Lovelace" into Full name, type "ada@example.com" into Email, pick '
+                                  '"Training" in Track. Then you are done; do not submit.'), 60),
+    "wiki-steps": (lambda: "https://en.wikipedia.org/wiki/Main_Page",
+                   'Type "WebRTC" into the "Search Wikipedia" box, press enter, and stop on the WebRTC article.', 60),
 }
 
 
@@ -174,11 +179,11 @@ async def run(args) -> Path:
 
 
 def verdict(task: str, state: dict, result: str | None) -> bool:
-    if task == "form":
+    if task.startswith("form"):
         f = state["fields"]
         return (f.get("name") == "Ada Lovelace" and f.get("email") == "ada@example.com" and f.get("track") == "Training"
                 and not state["submitted"] and (result or "").startswith("done"))
-    if task == "wiki":
+    if task.startswith("wiki"):
         return state["url"].endswith("/wiki/WebRTC")
     return True
 
