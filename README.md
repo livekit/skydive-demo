@@ -33,8 +33,9 @@ Gemini plans and talks; for on-screen steps it calls `do`, and a small vision mo
 ```bash
 scripts/fast_up.sh                      # ~5-20 min to get a GPU; writes out/fast/url
 SKY_FAST_MODEL=holo31-4b scripts/fast_up.sh   # the 4B: a bit faster, weaker at multi-step goals
-MINUTES=60 scripts/fast_up.sh           # the GPU stops after this (default 120); pkill -f modal_fast/serve.py stops it now
+MINUTES=60 scripts/fast_up.sh           # the GPU stops after this (default 120)
 scripts/await_keys_and_start_agent.sh   # restart the agent so it picks up out/fast/url
+scripts/fast_down.sh                    # stop the GPU now (about $5 an hour while up)
 ```
 
 Without a reachable server the agent runs as before with `act` only. The latency panel shows the executor's commands as `fast`.

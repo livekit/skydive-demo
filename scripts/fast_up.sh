@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the fast executor's model server on a Modal H200 in Japan and write its URL to
 # out/fast/url, where the agent worker picks it up. The GPU stops after MINUTES (default 120),
-# or at once with: pkill -f modal_fast/serve.py
+# or at once with scripts/fast_down.sh.
 # SKY_FAST_MODEL=holo31-4b serves the 4B instead of Holo4-35B-A3B (better at multi-step goals).
 cd "$(dirname "$0")/.."
 LOG=out/fast/serve-$(date -u +%H%M%S).log
