@@ -36,7 +36,6 @@ BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
-DO_BLOCKING = os.environ.get("SKY_DO_BLOCKING") == "1"
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -69,7 +68,7 @@ Rules:
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
 
-For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones."""
+For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and name the target the way the user did (for example "the blue button"), not by the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
 
@@ -142,7 +141,7 @@ class Controller:
         self.asked_at = 0.0  # when the model last asked the user a question
         self.heard = (0.0, "")  # (time, text) of the user's final transcripts since that question
         self.fast: FastExecutor | None = None
-        self.doing: asyncio.Task | None = None  # the background do, when do does not block
+        self.doing: asyncio.Task | None = None  # the executor's run for the latest do
 
     async def send(self, lines: list[str], source: str, confirmed: bool = False, frame_ts: float | None = None) -> dict:
         ready = time.time()
@@ -202,20 +201,19 @@ class Controller:
             return "The user said stop. Do nothing until they ask for something new."
         if not self.fast:
             return "The fast executor is not running; use act."
-        self.log("do", goal=goal, until_stopped=until_stopped, blocking=DO_BLOCKING)
-        if DO_BLOCKING:
-            return await self._do(goal, until_stopped)
+        self.log("do", goal=goal, until_stopped=until_stopped)
+        # In the background, not blocking the tool call: blocked, Gemini stayed silent until the
+        # executor was done (first words 6.3 s after the user, p50 of 6 runs, and none during T7)
+        # instead of 2.2 s, and the tasks took as long either way (out/blk-b vs out/blk-nb).
         self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped))
         return DO_STARTED
 
-    async def _do(self, goal: str, until_stopped: bool) -> str:
+    async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
         result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
-        return result + ("; do it with act instead" if result.startswith("failed") else "")
-
-    async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
-        result = await self._do(goal, until_stopped)
+        if result.startswith("failed"):
+            result += "; do it with act instead"
         if self.doing is not asyncio.current_task() or self.paused:
             return  # replaced by a newer goal, or the user said stop: nobody waits for this result
         self.session.generate_reply(instructions=f"The executor's result for \"{goal}\": {result}. Go on with the "
@@ -492,7 +490,7 @@ async def entrypoint(ctx: JobContext) -> None:
         image_encode_options=images.EncodeOptions(format="JPEG", quality=80),
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
         # One act at a time: a second call decided before the first result lands can repeat it.
-        tool_behavior=types.Behavior.BLOCKING,  # do runs in the background on its own unless SKY_DO_BLOCKING
+        tool_behavior=types.Behavior.BLOCKING,
         context_window_compression=types.ContextWindowCompressionConfig(
             trigger_tokens=100_000, sliding_window=types.SlidingWindow(target_tokens=60_000)
         ),

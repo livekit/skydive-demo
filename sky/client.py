@@ -27,6 +27,7 @@ from .protocol import RPC_ACT, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
 
 SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
+FPS = 30
 
 
 def token(identity: str, room: str) -> str:
@@ -62,6 +63,8 @@ class Computer:
         self.lock = asyncio.Lock()
         self.running: asyncio.Task | None = None
         self.frames = 0
+        self._last_push = 0.0
+        self._pending: Frame | None = None
         self.mic: rtc.AudioSource | None = None
 
     async def start(self, url: str, with_mic: bool) -> None:
@@ -72,7 +75,7 @@ class Computer:
             source=rtc.TrackSource.SOURCE_SCREENSHARE,
             # The encoder silently drops frames that come faster than max_framerate, and the dropped
             # one is often the screen's new state, which then waits for the 1 s heartbeat.
-            video_encoding=rtc.VideoEncoding(max_bitrate=10_000_000, max_framerate=30),
+            video_encoding=rtc.VideoEncoding(max_bitrate=10_000_000, max_framerate=FPS),
             simulcast=False,
         )
         # Each frame carries its capture time, so the agent can say exactly which screen a
@@ -101,6 +104,22 @@ class Computer:
         self.log("client_ready", room=self.room_name)
 
     async def _on_frame(self, f: Frame) -> None:
+        # Two frames closer than 1/FPS also make the encoder drop the second, the newest state of
+        # the screen (a button that just appeared waited for the 1 s heartbeat). Hold it for the
+        # next slot instead, replaced by any newer frame meanwhile.
+        wait = self._last_push + 1 / FPS - time.time()
+        if wait <= 0 and self._pending is None:
+            return self._push(f)
+        if self._pending is None:
+            asyncio.get_running_loop().call_later(max(wait, 0), self._flush)
+        self._pending = f
+
+    def _flush(self) -> None:
+        f, self._pending = self._pending, None
+        self._push(f)
+
+    def _push(self, f: Frame) -> None:
+        self._last_push = time.time()
         img = f.image.convert("RGBA")
         self.frame_size = img.size
         self.video.capture_frame(rtc.VideoFrame(img.width, img.height, rtc.VideoBufferType.RGBA, img.tobytes()),

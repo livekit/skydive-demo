@@ -42,6 +42,7 @@ IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
 # button or a line of text appearing moves it by 15 and more, a turning spinner or the agent's
 # fading cursor ring by 10 at most (measured on tests/pages/reaction.html).
 CHANGED = 12
+RECHECK_S = 3.0  # a look this often while waiting on a still screen, in case the model missed it
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
@@ -151,9 +152,10 @@ def thumb(frame) -> np.ndarray:
     from livekit import rtc
 
     f = frame if frame.type == rtc.VideoBufferType.I420 else frame.convert(rtc.VideoBufferType.I420)
-    h, w = f.height // 64 * 64, f.width // 64 * 64
+    c = min(64, f.width, f.height)  # the stream's last frames can be tiny
+    h, w = f.height // c * c, f.width // c * c
     y = np.frombuffer(f.data, np.uint8, count=f.width * f.height).reshape(f.height, f.width)[:h, :w]
-    return y.reshape(h // 64, 64, w // 64, 64).mean((1, 3))
+    return y.reshape(h // c, c, w // c, c).mean((1, 3))
 
 
 class FastExecutor:
@@ -202,37 +204,38 @@ class FastExecutor:
         if self.busy:
             self._task.cancel()
 
-    async def _next_frame(self, after: float, unlike: np.ndarray | None) -> tuple[object, float, np.ndarray | None]:
-        """The newest frame captured after `after` that differs from `unlike`. While the model waits
-        for something to appear, a spinner or a fading cursor would keep it busy with frames that
-        show nothing new, and what it waits for would then wait for that call to end."""
+    async def _next_frame(self, after: float, seen: np.ndarray | None, recheck: float) -> tuple[object, float, np.ndarray | None, bool]:
+        """The newest frame captured after `after`; while the model waits (seen: what it last saw),
+        only one that differs from seen, or one captured after `recheck`. A spinner or the fading
+        cursor ring would otherwise keep the model busy with frames that show nothing new, and what
+        it waits for would wait for that call to end. Returns (frame, capture time, thumb, changed)."""
         while True:
             while not (self._frame and self._frame[1] > after):
                 self._new.clear()
                 await self._new.wait()
             frame, ts = self._frame
-            th = thumb(frame) if unlike is not None else None
+            if seen is None:
+                return frame, ts, None, False
+            th = thumb(frame)
             # The stream can change resolution under load; a new size counts as a new screen.
-            if th is None or th.shape != unlike.shape or np.abs(th - unlike).max() > CHANGED:
-                return frame, ts, th
+            changed = th.shape != seen.shape or np.abs(th - seen).max() > CHANGED
+            if changed or ts > recheck:
+                return frame, ts, th, changed
             after = ts
 
     async def _loop(self, goal: str, max_steps: int, repeat: bool) -> str:
         if self.http is None:
             await self.warm()
         history: list[str] = []
-        after, seen = self._settled, None  # seen: what the model last answered "wait" to
+        after, seen, recheck = self._settled, None, 0.0  # seen: what the model last answered "wait" to
         acted = time.time()
         while len(history) < max_steps:  # waiting on a loading page costs no step
             if time.time() - acted > IDLE_S:
                 return f"stopped: nothing to do for {IDLE_S:.0f} s; done so far: " + ("; ".join(history) or "nothing")
             try:
-                frame, ts, th = await asyncio.wait_for(self._next_frame(after, seen), FRAME_WAIT_S)
+                frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
             except TimeoutError:
-                if seen is None:
-                    return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
-                seen = None  # nothing changed for a while: look once more
-                continue
+                return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             s = await step(self.http, self.url, jpeg, goal, history, self.model)
@@ -241,7 +244,10 @@ class FastExecutor:
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
             if s.line in ("", "wait") or (repeat and s.line == "done"):
-                seen = th if th is not None else thumb(frame)
+                # The first frame of a new screen can reach the model half-encoded (it once said wait to a
+                # blurred button and, the screen then still, waited 5 s): look again 0.1 s later. Any
+                # other wait gets a look every RECHECK_S even if nothing changes.
+                seen, recheck = (th if th is not None else thumb(frame)), ts + (0.1 if changed else RECHECK_S)
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")

@@ -42,7 +42,7 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
     monkeypatch.setattr(fast, "step", step)
     monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
     monkeypatch.setattr(fast, "IDLE_S", 0.5)
-    monkeypatch.setattr(fast, "FRAME_WAIT_S", 0.3)
+    monkeypatch.setattr(fast, "FRAME_WAIT_S", 1.0)
     monkeypatch.setattr(fast, "thumb", thumb)
     calls.clear()
 
@@ -83,3 +83,12 @@ def test_waiting_model_sees_only_frames_that_changed(monkeypatch):
     out, sent = run(monkeypatch, ["wait", "click 1 1"], [], repeat=False,
                     thumb=lambda frame: np.full((2, 2), 0.0 if time.time() < t0 + 0.3 else 100.0))
     assert sent == [["click 1 1"]] and len(calls) >= 2 and calls[1] >= t0 + 0.3 and calls[1] - calls[0] > 0.25
+
+
+def test_wait_on_a_new_screen_gets_a_second_look(monkeypatch):
+    # The model says wait to the first frame of a change (it can arrive half-encoded); a frame
+    # 0.1 s later goes to it again although nothing changed since.
+    t0 = time.time()
+    out, sent = run(monkeypatch, ["wait", "wait", "click 1 1"], [], repeat=False,
+                    thumb=lambda frame: np.full((2, 2), 0.0 if time.time() < t0 + 0.15 else 100.0))
+    assert sent == [["click 1 1"]] and calls[2] - calls[1] < 0.5
