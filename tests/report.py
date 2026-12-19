@@ -17,7 +17,7 @@ import math
 import sys
 from pathlib import Path
 
-from tests.run_task import EVERY, MOST, P95, STOP_BAR_MS, load, speech_ends
+from tests.run_task import EVERY, MOST, P95, REACTIONS, STOP_BAR_MS, load, speech_ends
 
 
 def pct(xs: list[float], q: float) -> float | None:
@@ -71,7 +71,7 @@ def main(root: str) -> int:
         if v["task"] == "t6" and "bars" in v:
             # blocked once the computer has its own stop (the second Esc) and the line it cut off is over
             esc_to_block.append(math.inf if v.get("esc_blocked_ms") is None else v["esc_blocked_ms"])
-        if v["task"] in ("t7", "t7s") and "reactions" in v:
+        if v["task"] in REACTIONS and "reactions" in v:
             n = v["reactions"] + v["missed"]
             t7_rows.append(f"| {run.name} | {'yes' if v['ok'] else 'no'} | {v['p50_ms']} / {v['p95_ms']} / {v['max_ms']} | "
                            f"{v.get('start_p50_ms')} / {v.get('start_p95_ms')} / {v.get('start_max_ms')} | "
