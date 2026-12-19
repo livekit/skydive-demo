@@ -54,7 +54,8 @@ trap stop EXIT
 trap exit INT TERM HUP
 echo "voice page: http://localhost:$SKY_WEB_PORT"
 if [ "$MODE" = desktop ]; then
-  python -m sky.desktop --check
+  # Without all three permissions the computer cannot see, act or notice a takeover.
+  python -m sky.desktop --check || exit 1
 fi
 python -m sky.client --backend "$MODE" --room "$SKY_ROOM" --start-url https://www.google.com \
   --log out/live/client.jsonl "$@" &

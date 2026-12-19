@@ -23,9 +23,9 @@ import ApplicationServices as AS
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SCK
-from AppKit import NSWorkspace
+from AppKit import NSRunningApplication, NSWorkspace
 from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttachmentsArray, CMTimeMake
-from Foundation import NSURL, NSArray, NSObject
+from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
 from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput
@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 AX_TIMEOUT_S = 1.5
 MAGIC = 0x5C7D  # kCGEventSourceUserData on every event we post, so the takeover tap skips them
 LONG_EDGE = 1280
+# The display refreshes at 60 Hz: at 4 fps a new button waited up to 250 ms just to be captured.
+CAPTURE_FPS = 60
 
 # ---- pure logic (no permissions needed, unit tested) ----
 
@@ -360,10 +362,42 @@ def _frontmost():
     return app, _ax(app, "AXTitle"), _ax(app, "AXFocusedWindow")
 
 
-def _find(label: str) -> dict:
-    app, _, window = _frontmost()
+def _pid(el) -> int | None:
+    err, pid = AS.AXUIElementGetPid(el, None)
+    return None if err else pid
+
+
+def _frontmost_pid() -> int | None:
+    app = _ax(AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
+    return None if app is None else _pid(app)
+
+
+def _window_owner_at(x: float, y: float) -> int | None:
+    """pid of the app whose window is on top at the global point: what a click there would hit."""
+    opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+    for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:  # front to back
+        b = w["kCGWindowBounds"]
+        if w.get("kCGWindowAlpha", 1) > 0 and _contains((b["X"], b["Y"], b["Width"], b["Height"]), (x, y)):
+            return int(w["kCGWindowOwnerPID"])
+    return None
+
+
+def _is_browser(pid: int) -> bool:
+    """The app opens web pages: http is among the URL schemes its Info.plist claims."""
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = app and app.bundleURL() and NSBundle.bundleWithURL_(app.bundleURL())
+    types = (bundle and bundle.objectForInfoDictionaryKey_("CFBundleURLTypes")) or []
+    return any("http" in (t.get("CFBundleURLSchemes") or []) for t in types)
+
+
+def _web_ax_on(app) -> None:
     # Chromium and Electron build their web accessibility tree only after a client asks for it.
     AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+
+
+def _find(label: str) -> dict:
+    app, _, window = _frontmost()
+    _web_ax_on(app)
     roots = [r for r in (window, _ax(app, "AXMenuBar")) if r is not None]
     rects = [f for f in (_ax_node(r).get("frame") for r in roots) if f]
     return match_element(bfs(roots, _ax_node), label, rects)
@@ -385,12 +419,16 @@ def _chain(el) -> list[dict]:
 
 def _chain_at(x: float, y: float) -> list[dict] | None:
     err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
-    return None if err or el is None else _chain(el) or None
+    if err or el is None:
+        return None
+    if (pid := _pid(el)) is not None:
+        _web_ax_on(AS.AXUIElementCreateApplication(pid))
+    return _chain(el) or None
 
 
 def _focus_chain() -> list[dict]:
     app = _frontmost()[0]
-    AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    _web_ax_on(app)
     el = _ax(app, "AXFocusedUIElement")
     return [] if el is None else _chain(el)
 
@@ -422,9 +460,14 @@ _TAP_EVENTS = _MOVES | {Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCG
 
 
 class DesktopBackend:
-    """Backend for the real Mac: the display under the pointer at construction time."""
+    """Backend for the real Mac: the display under the pointer at construction time.
 
-    def __init__(self):
+    With only_pid (or SKY_DESKTOP_ONLY=<pid>), every click, key and scroll is refused unless that
+    app has the keyboard and its window is on top at the point: the agent can then never touch
+    another app, the Dock, the menu bar or a system dialog."""
+
+    def __init__(self, only_pid: int | None = None):
+        self.only_pid = only_pid or (int(os.environ["SKY_DESKTOP_ONLY"]) if os.environ.get("SKY_DESKTOP_ONLY") else None)
         self.display_id, self.display, scale = _display_under_pointer()
         self.frame_size = capture_size(self.display[2], self.display[3], scale)
         self._src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
@@ -446,13 +489,15 @@ class DesktopBackend:
             raise RuntimeError(f"missing macOS permission: {', '.join(missing)}. Run: python -m sky.desktop --check")
         self._loop = asyncio.get_running_loop()
         self._on_user_input = on_user_input
+        if self.only_pid:
+            _web_ax_on(AS.AXUIElementCreateApplication(self.only_pid))
 
         content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
         display = next(d for d in content.displays() if d.displayID() == self.display_id)
         cfg = SCK.SCStreamConfiguration.alloc().init()
         cfg.setWidth_(self.frame_size[0])
         cfg.setHeight_(self.frame_size[1])
-        cfg.setMinimumFrameInterval_(CMTimeMake(1, 4))
+        cfg.setMinimumFrameInterval_(CMTimeMake(1, CAPTURE_FPS))
         cfg.setPixelFormat_(Q.kCVPixelFormatType_32BGRA)
         cfg.setShowsCursor_(True)
         self._output = _StreamOutput.new()
@@ -487,7 +532,7 @@ class DesktopBackend:
         self._fresh.set()
 
     async def _pump(self, on_frame: OnFrame) -> None:
-        """Send a frame when it visibly changed (ScreenCaptureKit caps arrivals at 4 fps), and at least once a second."""
+        """Send a frame when it visibly changed, and at least once a second."""
         await self._fresh.wait()
         sent, sent_at = None, 0.0
         while True:
@@ -534,6 +579,7 @@ class DesktopBackend:
         if Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == MAGIC:
             return event
         ts = time.time()
+        self.last_input_what = f"event {etype} from pid {Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUnixProcessID)}"
         if etype in _MOVES:
             # A moving mouse fires ~120 events a second; one per 100 ms is plenty to mark a takeover.
             if ts - self._last_move < 0.1:
@@ -568,11 +614,18 @@ class DesktopBackend:
             Q.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         self._post(event)
 
+    def _confine(self, point: tuple[float, float] | None = None) -> None:
+        if self.only_pid is None:
+            return
+        if (pid := _frontmost_pid()) != self.only_pid:
+            raise RuntimeError(f"refused: another app (pid {pid}) has the keyboard, not the one this computer may use")
+        if point and (pid := _window_owner_at(*point)) != self.only_pid:
+            raise RuntimeError(f"refused: another app's window (pid {pid}) is on top at that point")
+
     async def _move(self, x: float, y: float) -> None:
-        x0, y0 = _pointer()
-        for i in range(1, 9):
-            self._mouse(Q.kCGEventMouseMoved, x0 + (x - x0) * i / 8, y0 + (y - y0) * i / 8)
-            await asyncio.sleep(0.01)
+        # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
+        self._mouse(Q.kCGEventMouseMoved, x, y)
+        await asyncio.sleep(0.015)
 
     def _button(self, x: float, y: float, n: int) -> None:
         self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
@@ -596,6 +649,7 @@ class DesktopBackend:
         start = time.time()
         for seg in type_segments(text):
             self._check_takeover(start)
+            self._confine()
             if isinstance(seg, int):
                 self._key(seg, True)
                 self._key(seg, False)
@@ -605,10 +659,13 @@ class DesktopBackend:
             await asyncio.sleep(0.01)
 
     async def _scroll(self, direction: str, amount: float) -> None:
-        # Wheel events go to the window under the pointer, which may not be the app the model is working in.
+        # Wheel events go to whatever is under the pointer: another app's window, or a browser's
+        # toolbar. The middle of the window the model works in is its content, as in browser mode.
         frame = await asyncio.to_thread(_focused_window_frame)
-        if frame and not _contains(frame, _pointer()):
+        if frame:
+            self._confine(center(frame))
             self._mouse(Q.kCGEventMouseMoved, *center(frame))
+        self._confine(_pointer())
         step = -100 if direction == "down" else 100
         start = time.time()
         for _ in range(max(1, round(amount * 5))):
@@ -634,8 +691,10 @@ class DesktopBackend:
                 # Judged on what is under the point once the pointer is there (hover menus open on
                 # the move), whatever label the model gave, and again before a double click's second
                 # press. The user's yes covers one press.
+                self._confine((x, y))
                 await self._move(x, y)
                 for n in range(1, count + 1):
+                    self._confine((x, y))
                     chain = await _ax_lookup(_chain_at, x, y)
                     risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
                     if risk and risk != allow:
@@ -644,6 +703,7 @@ class DesktopBackend:
                     self._button(x, y, n)
                 return f"{done} {what}"
             case "type":
+                self._confine()
                 if (risk := type_risk(cmd.text, await _ax_lookup(_focus_chain))) and risk != allow:
                     raise NeedsOK(risk)
                 await self._type(cmd.text)
@@ -652,16 +712,30 @@ class DesktopBackend:
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []
                 if (risk := key_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
+                self._confine()
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"
             case "scroll":
                 await self._scroll(cmd.text, cmd.amount)
                 return f"scrolled {cmd.text} {cmd.amount:g}"
             case "open":
-                if not NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(cmd.target)):
+                pid = await asyncio.to_thread(_frontmost_pid)
+                if pid is not None and _is_browser(pid):
+                    # In the browser on screen, the way a person does it, rather than in the default
+                    # browser, which may be another app and window.
+                    self._confine()
+                    self._press("cmd+l")
+                    await asyncio.sleep(0.15)  # in full screen the toolbar slides in first
+                    await self._type(cmd.target)
+                    self._press("delete")  # drops what the address bar's autocomplete added after the caret
+                    self._press("enter")
+                elif self.only_pid is not None:
+                    raise RuntimeError("refused: the app on screen is no browser, and this computer may use no other app")
+                elif not NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(cmd.target)):
                     raise RuntimeError(f"could not open {cmd.target}")
                 return f"opened {cmd.target}"
             case "back" | "forward":
+                self._confine()
                 self._press("cmd+[" if cmd.verb == "back" else "cmd+]")
                 return cmd.verb
             case "wait":

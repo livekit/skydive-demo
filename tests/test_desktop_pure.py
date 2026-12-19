@@ -612,3 +612,25 @@ def test_type_without_focused_field_fails(quiet, monkeypatch):
     lookups(monkeypatch, focus=[BUTTON])
     with pytest.raises(ValueError, match="nothing editable"):
         asyncio.run(quiet.execute(parse_line('type "x"')))
+
+
+# ---- confined to one app (SKY_DESKTOP_ONLY) ----
+
+def test_confined_click_on_another_apps_window_is_refused_before_any_input(quiet, monkeypatch):
+    quiet.only_pid = 42
+    monkeypatch.setattr(d, "_frontmost_pid", lambda: 42)
+    monkeypatch.setattr(d, "_window_owner_at", lambda x, y: 7)  # the Dock, a dialog, a notification
+    monkeypatch.setattr(d.Q, "CGEventPost", lambda *a: pytest.fail("posted an event"))
+    with pytest.raises(RuntimeError, match="another app's window"):
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    assert not hasattr(quiet, "moved")
+
+
+@pytest.mark.parametrize("line", ['type "x"', "press tab", "back", "open example.com"])
+def test_confined_keys_need_the_app_to_have_the_keyboard(quiet, monkeypatch, line):
+    quiet.only_pid = 42
+    monkeypatch.setattr(d, "_frontmost_pid", lambda: 7)
+    monkeypatch.setattr(d, "_is_browser", lambda pid: False)
+    lookups(monkeypatch, focus=[FIELD])
+    with pytest.raises(RuntimeError, match="refused"):
+        asyncio.run(quiet.execute(parse_line(line)))
