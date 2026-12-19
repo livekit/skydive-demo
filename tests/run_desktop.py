@@ -778,6 +778,8 @@ async def main() -> None:
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--out", default="out/desktop/runs")
     args = ap.parse_args()
+    # A stopped run must still close the dedicated window and give back the live lock.
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     async with async_playwright() as pw:
         try:
             async with batch(pw, "about:blank") as win:
