@@ -33,7 +33,7 @@ type "hello world"   type into the field that already has the cursor
 press enter          also: press tab, press escape, press backspace
 scroll down          also: scroll up
 open wikipedia.org   go straight to a website
-wait                 nothing to do on this screen yet
+wait                 nothing to do on this screen yet; a loading spinner is never a target
 done                 the goal is reached. Never submit or send anything the goal does not ask for."""
 
 SETTLE_S = 0.06
@@ -307,10 +307,18 @@ class FastExecutor:
             except TimeoutError:
                 return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
-            if repeat and decided_on is not None and th.shape == decided_on.shape:  # first look after a click
+            if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
                 own, own_until = _grow(np.abs(th - decided_on) > MOVED), ts + OWN_S
                 if own.mean() > 0.1:  # a new page, not the click's own mark
                     own = False
+                else:
+                    # What is new here is the click's own doing: asked about it, the model clicked its
+                    # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
+                    # the next change is measured from; a missed target gets a look at the next frame.
+                    decided_on, seen, after = None, {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": True,
+                                                     "own": own, "own_until": own_until}, ts
+                    recheck = ts + 0.1
+                    continue
             decided_on = None
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             s = await step(self.http, self.url, jpeg, goal, history, self.model)
