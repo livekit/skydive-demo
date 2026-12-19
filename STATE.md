@@ -56,6 +56,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
+- Desktop series (worker J), pid in out/desktop/series/pid, started 19:39 UTC, waits until 03:00 UTC for an unlocked Mac and Roy idle ≥ 300 s, runs once; stop: `kill $(cat out/desktop/series/pid)` (closes its window, frees the lock). Log out/desktop/series.log.
 - Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
 - Verifier 4 (subagent) until 23:30 UTC, out/verify4/; GPU ≤ $25 of its own.
 - Fix round done: K 17:07, M 17:56, L 19:00.

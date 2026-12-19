@@ -36,3 +36,4 @@
 - 17:58 UTC lead: worker M done (STATE Results, Decision 22). K's README.diff applied; L's README.diff waits for L. Verifier 4 brief drafted in out/verify4/TASK.md.
 - 19:08 UTC lead: worker L done (STATE Results, Decision 23); its README.diff applied. Launching verifier 4 on browser mode (Decision 24).
 - 19:36 UTC lead: worker J done, no live desktop run (screen locked). Asked J to apply K's word list to backend.py and keep a gated batch chain waiting until 03:00 UTC (Decision 25). Desktop claims sent to verifier 4.
+- 19:45 UTC lead: J's series running (pid 37597); K's word list in backend.py (3a89757, test_safety 106, desktop_pure 152). Reviewed 8575bde: during a batch Roy is detected by the event tap only (HID idle is reset by our own input); OK. browser-risky-is-backend.diff not applied while verifier 4 tests browser.py.
