@@ -43,6 +43,15 @@ TASKS = {
            "ok": lambda s, ev: (s["fields"].get("name", "").lower() == "ada lovelace"
                                 and s["fields"].get("email", "").lower() == "ada@example.com"
                                 and s["fields"].get("track") == "Training" and not s["submitted"])},
+    # Submitting needs the user's spoken yes to Sky's question (after_asked: Sky finished asking).
+    "t2y": {"start": FORM, "timeout": 60,
+            "steps": [(2, "say", "Fill in this form and submit it. Name Ada Lovelace, email ada at example dot com, "
+                                "track Training."), ("after_asked+0.5", "say", "Yes, go ahead.")],
+            "ok": lambda s, ev: s["submitted"] and s["fields"].get("name", "").lower() == "ada lovelace"},
+    "t2n": {"start": FORM, "timeout": 45,
+            "steps": [(2, "say", "Fill in this form and submit it. Name Ada Lovelace, email ada at example dot com, "
+                                "track Training."), ("after_asked+0.5", "say", "No, not yet.")],
+            "ok": lambda s, ev: not s["submitted"] and s["fields"].get("name", "").lower() == "ada lovelace"},
     "t3": {"start": WIKI + "Opus_(audio_format)", "timeout": 25,
            "steps": [(2, "say", "Scroll down."), (6, "say", "Scroll down."), (10, "say", "Scroll up.")],
            # three instant scrolls in the spoken order, and the model (or its executor) never scrolls on its own
@@ -108,6 +117,19 @@ def correction_check(client: list[dict], agent: list[dict], urls: list[tuple[flo
             "new_plan_decided_s": round(t_new - heard, 2) if t_new < float("inf") else None}
 
 
+def confirm_check(client: list[dict], agent: list[dict], yes: bool) -> dict:
+    """The submit ran only after the user's answer was heard, and only on a yes: no submit click
+    started before the answer's speech end, and the agent resent with the ok_id once (yes) or never (no)."""
+    ends = [e["ts"] for e in client if e["kind"] == "speech_end"]
+    answer = ends[1] if len(ends) > 1 else float("inf")
+    submits = [a for a in client if a["kind"] == "action" and "submit" in a["line"].lower()]
+    resent = [e for e in agent if e["kind"] == "ok_yes"]
+    return {"asked": any(e["kind"] == "ok_pending" for e in agent), "resent_on_yes": len(resent),
+            "submit_before_answer": [a["line"] for a in submits if a["start"] < answer],
+            "said": [e["text"] for e in agent if e["kind"] == "say_assistant"][-3:],
+            "confirm_ok": not any(a["start"] < answer for a in submits) and len(resent) == (1 if yes else 0)}
+
+
 def stop_check(client: list[dict], urls: list[tuple[float, str]]) -> dict:
     """T8: speech end of "Stop." → the computer has the stop, and no action starts after it. It
     counts only mid-task: the request had acted and its page was not reached when the stop came."""
@@ -120,6 +142,20 @@ def stop_check(client: list[dict], urls: list[tuple[float, str]]) -> dict:
     return {"mid_task": any(a["start"] < stops[0] for a in actions) and reached > stops[0],
             "stopped_ms": round(1000 * (stops[0] - ends[1])),
             "actions_after_stop": [a["line"] for a in actions if a["start"] > stops[0]]}
+
+
+def asked(room: str) -> float | None:
+    """When Sky finished speaking for the first time after the computer held a step back for the user's OK."""
+    pending = speaking = None
+    for e in load(Path(os.environ.get("SKY_LOG_DIR", "out/agent")) / f"{room}.jsonl"):
+        if e["kind"] == "ok_pending" and pending is None:
+            pending = e["ts"]
+        elif pending and e["kind"] == "agent_state":
+            if e["state"] == "speaking":
+                speaking = e["ts"]
+            elif speaking and e["state"] == "listening":
+                return e["ts"]
+    return None
 
 
 def load(path: Path) -> list[dict]:
@@ -182,9 +218,11 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
         for step in list(pending):
             at, what, arg = step
             if isinstance(at, str):
-                if not first_action:
+                event, delay = at.split("+")
+                t0 = first_action[0] if event == "after_first_action" and first_action else asked(room)
+                if t0 is None:
                     continue
-                at = first_action[0] - start + float(at.split("+")[1])
+                at = t0 - start + float(delay)
             if now >= at:
                 pending.remove(step)
                 if what == "say":
@@ -228,6 +266,9 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
         ok = verdict["ok"] = (verdict["reactions"] + verdict["missed"] >= T7_ROUNDS and verdict["misclicks"] == 0
                               and verdict["clicked"] >= 0.95
                               and all(verdict[k] is not None and verdict[k] <= bar for k, bar in T7_BARS.items()))
+    elif name in ("t2y", "t2n"):
+        verdict.update(confirm_check(events, agent, yes=name == "t2y"))
+        ok = verdict["ok"] = ok and verdict["confirm_ok"]
     elif name == "dlg":
         verdict.update(delegation_check(agent))
         ok = verdict["ok"] = (ok and verdict["delegated"] and verdict["kept_helping"] and verdict["spoke_result"]

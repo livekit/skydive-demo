@@ -39,6 +39,9 @@ VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
 # long after their final words to replace it (speech end → its first command: p50 1.2 s).
 RESUME_S = 2.5
+# "Yes, ... but use my work email": Deepgram ends "Yes." at the pause, so the answer is all the user
+# says until they have been quiet this long.
+ANSWER_GAP_S = 0.6
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -64,7 +67,7 @@ To pick from a dropdown, click the option's text directly, e.g. click "Training"
 Rules:
 - The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act or do for them; just continue.
 - If the user corrects you mid-task, drop the old plan immediately and follow the new instruction.
-- The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. If they say yes, the step runs by itself and you will be told; never call act or do for it again.
+- The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. So never ask for permission yourself: when the user asked for such a step, call act or do for it. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. If they say yes, the step runs by itself and you will be told; never call act or do for it again.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
 
@@ -118,14 +121,16 @@ class ScreenPump(vio.VideoInput):
             return self.latest
 
 
-# Gemini sometimes answers a request with "Opening Wikipedia for you." and no act call. It
-# also narrates steps it already took in the same words ("Let me switch that search"), so only
-# a request with no act yet counts.
-ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
+# Gemini sometimes answers a request with "Opening Wikipedia for you." and no act call, or a
+# step's result with "Submitting your registration now." and no act (t2y, 2 of 3 runs). It also
+# narrates steps it already took in the same words ("Let me switch that search"): only an
+# announcement that started after its last act counts, once per request, and the nudge lets it
+# answer that the request is done.
+ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating|submitting)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|go ahead|do it|confirm(ed)?|please do)\b", re.I)
 NO = re.compile(r"\b(no|nope|not|don'?t|never|wait|stop|cancel|but)\b", re.I)
-NUDGE = ("If the user's request is not finished, call act or do for the next step now (unless it needs "
-         "their confirmation). If it is finished, say so in a few words.")
+NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
+         "say so in a few words.")
 
 
 class Controller:
@@ -137,6 +142,7 @@ class Controller:
         self.instant_confirmed = False  # the final transcript was exactly the instant phrase
         self.stopped_at = 0.0
         self.speech_onset = 0.0  # when the agent last heard the user start speaking
+        self.talking = False  # the user's mic is loud right now
         self.input_at = 0.0  # the user's last mouse/keyboard input on the computer
         self.last_act_at = 0.0
         self.state, self.state_at, self.speaking_at = "", 0.0, 0.0
@@ -163,16 +169,17 @@ class Controller:
             frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
         self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts, ok_id=ok_id)
         payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source}
-        if ok_id is not None:
-            payload |= {"ok_id": ok_id, "confirmed": True}  # "confirmed" until every computer knows ok_id
+        if ok_id:
+            payload["ok_id"] = ok_id
         resp = await self.ctx.room.local_participant.perform_rpc(
             destination_identity=COMPUTER, method=RPC_ACT, payload=json.dumps(payload), response_timeout=60
         )
         out = json.loads(resp)
         self.log("cmd_result", cmd_id=cid, status=out["status"], results=out["results"], timing=out["timing"])
         if out["status"] == "needs_ok":
-            self.pending = {"ok_id": out.get("ok_id", ""), "lines": lines, "ask": out.get("ask") or out["results"][-1],
-                            "source": source, "frame_ts": frame_ts, "at": time.time(), "asked": 0.0}
+            self.pending = {"ok_id": out["ok_id"], "lines": lines, "ask": out.get("ask") or out["results"][-1],
+                            "source": source, "frame_ts": frame_ts, "at": time.time(), "asked": 0.0,
+                            "heard": "", "heard_at": 0.0}
             self.log("ok_pending", ok_id=self.pending["ok_id"], ask=self.pending["ask"])
         return out
 
@@ -209,9 +216,11 @@ class Controller:
         done, at = self.instant
         if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
-        if self.pending and lines == self.pending["lines"]:
-            return self.ask_user()
-        if lines == self.ok_done[1] and time.time() - self.ok_done[0] < 10:
+        # Hearing the yes itself, Gemini resends the step, often just its last line.
+        if (p := self.pending) and (p["heard"] or set(lines) <= set(p["lines"])):
+            return ("It runs by itself if the user's answer is yes; do not call act for it." if p["heard"]
+                    else self.ask_user())
+        if set(lines) <= set(self.ok_done[1]) and time.time() - self.ok_done[0] < 10:
             return f"Already done on the user's yes: {self.ok_done[2]}"
         if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
             self.log("do_replaced_by_act")
@@ -259,8 +268,17 @@ class Controller:
                     + ". Go on with the user's request, or tell them in a few words that it is done.")
         self.session.generate_reply(instructions=news)
 
-    async def _run_on_yes(self, p: dict) -> None:
-        self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"])
+    async def _answer(self, p: dict) -> None:
+        """Once the user stops talking: their whole answer runs the held-back step or drops it."""
+        while self.pending is p and (self.talking or time.time() - p["heard_at"] < ANSWER_GAP_S):
+            await asyncio.sleep(0.1)
+        if self.pending is not p:
+            return  # a stop, or a new refusal
+        self.pending = None
+        if not (YES.search(p["heard"]) and not NO.search(p["heard"])):
+            self.log("ok_dropped", ok_id=p["ok_id"], heard=p["heard"])
+            return
+        self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])
         out = await self.send(p["lines"], p["source"], frame_ts=p["frame_ts"], ok_id=p["ok_id"])
         result = f"{out['status']}: " + "; ".join(out["results"])
         if out["status"] == "needs_ok":
@@ -283,7 +301,7 @@ class Controller:
             asyncio.create_task(self._nudge_if_silent(self.state_at))
 
     def _may_nudge(self, since: float) -> bool:
-        return (not self.paused and not self.acting and not (self.fast and self.fast.busy)
+        return (not self.paused and not self.acting and not (self.fast and self.fast.busy) and not self.pending
                 and self.speech_onset < since  # the user hasn't spoken since
                 and self.input_at < self.speech_onset  # nor taken over during this request
                 and self.nudged_at < self.speech_onset  # once per request
@@ -297,7 +315,7 @@ class Controller:
     async def _nudge_if_announced(self, at: float) -> None:
         await asyncio.sleep(2.5)
         start, text = self.said
-        if (self.state_at == at and self._may_nudge(start) and self.last_act_at < self.speech_onset
+        if (self.state_at == at and self._may_nudge(start) and self.last_act_at < start
                 and ANNOUNCES.search(text.strip())):
             self._nudge("announced a step and ended its turn")
 
@@ -380,10 +398,13 @@ class Controller:
             if final:
                 asyncio.create_task(self._resume_after(self.speech_onset))
         if final and self.pending and self.speech_onset > self.pending["at"]:
-            p, self.pending = self.pending, None
-            if self.speech_onset > p["asked"] > 0 and YES.search(text) and not NO.search(text):
-                asyncio.create_task(self._run_on_yes(p))
+            p = self.pending
+            if self.speech_onset > p["asked"] > 0:
+                if not p["heard"]:
+                    asyncio.create_task(self._answer(p))
+                p["heard"], p["heard_at"] = (p["heard"] + " " + text).strip(), time.time()
             else:
+                self.pending = None  # they spoke before being asked: that is no answer
                 self.log("ok_dropped", ok_id=p["ok_id"], heard=text)
         # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
         # final. If the final turns out longer, the extra scroll is harmless, and the model's
@@ -474,12 +495,13 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 quiet_since = None
                 if not loud:
                     loud, finalized = True, False
+                    ctrl.talking = True
                     ctrl.speech_onset = now
                     ctrl.log("mic_loud")
             elif loud:
                 quiet_since = quiet_since or now
                 if now - quiet_since >= 0.1:
-                    loud = False
+                    loud = ctrl.talking = False
                     ctrl.log("mic_quiet", since=quiet_since)
                     stream.flush()
                     finalized = True
