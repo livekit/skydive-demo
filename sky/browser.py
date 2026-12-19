@@ -96,6 +96,7 @@ FIND_JS = """
   for (const sel of document.querySelectorAll('select')) {
     if (!visible(sel)) continue;
     for (const o of sel.options) {
+      if (!o.value) continue;  // the "Choose a track" placeholder is not a choice
       const t = norm(o.text), score = t === want ? 3.6 : (t.includes(want) && want.length > 2 ? 1.6 : 0);
       if (score > bestScore) { bestScore = score; opt = [sel, o]; best = null; }
     }
@@ -106,6 +107,9 @@ FIND_JS = """
     return {found: true, selected: true, desc: `${o.text} in ${sel.name || sel.id || 'select'}`};
   }
   if (!best) return {found: false, seen: [...new Set(seen)].slice(0, 15)};
+  if (best.tagName === 'SELECT')  // its native popup is invisible to the model; list the choices instead
+    return {found: true, dropdown: true, desc: textOf(best)[0] || 'select',
+            options: [...best.options].filter(o => o.value).map(o => o.text)};
   best.scrollIntoView({block: 'nearest', inline: 'nearest'});
   const r = best.getBoundingClientRect();
   return {found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, tag: best.tagName.toLowerCase(),
@@ -179,12 +183,18 @@ class BrowserBackend:
             await self.page.goto(url, wait_until="commit")
 
     def _on_screencast(self, ev: dict) -> None:
-        asyncio.create_task(self._cdp.send("Page.screencastFrameAck", {"sessionId": ev["sessionId"]}))
+        asyncio.create_task(self._ack(ev["sessionId"]))
         img = Image.open(io.BytesIO(base64.b64decode(ev["data"]))).convert("RGB")
         if img.size != (W, H):
             img = img.resize((W, H))
         self._last_page = img
         asyncio.create_task(self._emit())
+
+    async def _ack(self, session_id: int) -> None:
+        try:
+            await self._cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+        except Exception:
+            pass  # browser closing
 
     async def _heartbeat(self) -> None:
         while True:
@@ -231,6 +241,9 @@ class BrowserBackend:
                     raise ValueError(f"nothing visible matches {cmd.target!r}; visible: {r['seen']}")
                 if r.get("selected"):
                     return f"selected {r['desc']!r}"
+                if r.get("dropdown"):
+                    return (f"{r['desc']!r} is a dropdown with options {r['options']}; "
+                            f"pick one with click \"<option>\" (do not press enter)")
                 x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
             await self._cursor(x, y)
             await self._expect((x, y))

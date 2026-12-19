@@ -43,6 +43,7 @@ Command lines for `act`, one action per line:
   scroll down 2 | scroll up 1
   open example.com           go straight to a website
   back | forward | wait 500
+To pick from a dropdown, click the option's text directly, e.g. click "Training". Never press enter in a dropdown.
 
 Rules:
 - The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act for them; just continue.
@@ -98,6 +99,7 @@ class Controller:
         self.session: AgentSession | None = None
         self.paused = False
         self.instant: tuple[set[str], float] = (set(), 0.0)
+        self.instant_confirmed = False  # the final transcript was exactly the instant phrase
 
     async def send(self, lines: list[str], source: str) -> dict:
         ready = time.time()
@@ -122,7 +124,7 @@ class Controller:
         except ValueError as e:
             return f"Not run, bad command line: {e}"
         done, at = self.instant
-        if keys <= done and time.time() - at < 3:
+        if self.instant_confirmed and keys <= done and time.time() - at < 3:
             return "Already done automatically."
         out = await self.send(lines, "model")
         return f"{out['status']}: " + "; ".join(out["results"])
@@ -149,14 +151,18 @@ class Controller:
                 self.log("instant", text=text, action="stop", final=final)
                 await self.stop("spoken stop")
             return
-        if not final:
-            return  # "scroll down" may still become "scroll down to the comments"
-        if grammar.normalize(text):
+        if final and grammar.normalize(text):
             self.paused = False
-        if action and time.time() - self.instant[1] > 1.5:
+        # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
+        # final. If the final turns out longer, the extra scroll is harmless, and the model's
+        # own action is not swallowed because instant_confirmed stays False.
+        sentence_done = final or text.rstrip().endswith((".", "!", "?", "。"))
+        if action and sentence_done and time.time() - self.instant[1] > 1.5:
             self.instant = ({_key(line) for line in action}, time.time())
             self.log("instant", text=text, action=action, final=final)
             asyncio.create_task(self._send_logged(action))
+        if final:
+            self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
 
     async def _send_logged(self, lines: list[str]) -> None:
         try:
@@ -166,8 +172,8 @@ class Controller:
 
 
 def _key(line: str) -> str:
-    c = parse_line(line)  # amount included: "scroll down 5" from the model is not the instant "scroll down 1"
-    return " ".join(str(v) for v in (c.verb, c.target, c.text, c.amount, c.x, c.y) if v is not None).lower()
+    c = parse_line(line)  # amount ignored: the model echoing "scroll down 2" for the same words is a repeat
+    return " ".join(str(v) for v in (c.verb, c.target, c.text) if v is not None).lower()
 
 
 class Sky(Agent):
@@ -279,4 +285,6 @@ async def _read_screen(track: rtc.Track, pump: ScreenPump) -> None:
 
 
 if __name__ == "__main__":
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
+    # One local demo machine that is often busy: the default 0.7 CPU threshold made the worker
+    # refuse most test rooms while other work ran.
+    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, load_threshold=float("inf"), num_idle_processes=1))

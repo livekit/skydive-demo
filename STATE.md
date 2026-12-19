@@ -1,6 +1,6 @@
-# #47 LiveKit Skydive demo: waiting on you
-Now: everything that needs no model key is built and checked; desktop backend worker still running; the model route waits on 1Password
-Next for you: approve the 1Password prompt on screen (the op CLI reading the Gemini and Deepgram keys)
+# #47 LiveKit Skydive demo: running
+Now: Roy approved 1Password at 03:04 UTC; agent up; full suite T1–T6 × 3 running (started 03:06 UTC)
+Next for you: nothing
 
 ## Plan
 - [x] Workspace, BRIEF, local LiveKit server, venv (lead)
@@ -28,7 +28,7 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 
 ## Waiting on you
 - Desktop mode (optional, for driving your real Mac): open Terminal (not the Claude app, whose grant is tied to a versioned Claude Code path), grant Terminal both System Settings > Privacy & Security > Screen & System Audio Recording and > Accessibility, restart Terminal, then `cd ~/Desktop/livekit/skydive-demo && python -m sky.desktop --check` should say OK, then `./run.sh desktop`.
-- 1Password approval for `op read 'op://staging environment/inference/gemini_api_key'` and `.../deepgram_api_key`. The first read at 02:23 UTC timed out; the second retry loop also got no approval. Now `scripts/await_keys_and_start_agent.sh` retries once a minute for up to 7 hours and starts the agent the moment you approve; the tests start right after.
+- (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
 - Keep-awake held for this session.
@@ -37,6 +37,7 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 - Voice page server on :8765 (`pkill -f web.server`).
 
 ## Results
+- First live T1 (03:05 UTC): pass in 13.7 s; speech end → first action 1.12 s (open wikipedia.org); second command batched click+type+enter, executed in 34 ms → out/agent/t-t1-9508662.jsonl
 - Model-free client check, 16/16 true after fixes: fill by label, select option by name, stale command nacked, input or Esc in the middle of a command stops its remaining lines, the agent's own clicks/keys/scrolls never count as the user, Esc registered in 2 ms, scroll RPC round trip 28–51 ms → out/check/checks.json, `python -m tests.check_client`
 - Unit tests 90/90 (grammar, parser, desktop pure logic) → `pytest tests`
 
