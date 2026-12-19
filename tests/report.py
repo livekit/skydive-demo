@@ -46,6 +46,10 @@ def main(root: str) -> None:
             s1 = starts[k + 1] if k + 1 < len(starts) else float("inf")
             mine = [a for a in actions if s0 < recv.get(a["cmd_id"], 0) < s1]
             for kind in ("instant", "model"):
+                # After the first request, the next model command may still belong to the old
+                # one (T4's correction), so the model route is timed on a run's first utterance.
+                if kind == "model" and k > 0:
+                    continue
                 first = [a for a in mine if src.get(a["cmd_id"]) == kind]
                 if first:
                     speech_to_action[kind].append(1000 * (first[0]["start"] - end))
