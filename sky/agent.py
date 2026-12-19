@@ -122,11 +122,11 @@ class ScreenPump(vio.VideoInput):
 
 
 # Gemini sometimes answers a request with "Opening Wikipedia for you." and no act call, or a
-# step's result with "Submitting your registration now." and no act (t2y, 2 of 3 runs). It also
-# narrates steps it already took in the same words ("Let me switch that search"): only an
-# announcement that started after its last act counts, once per request, and the nudge lets it
-# answer that the request is done.
-ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating|submitting)\b", re.I)
+# step's result with "Submitting your registration now." (t2y, 2 of 3 runs) or "Going to
+# Wikipedia to search." (live_path) and no act. It also narrates steps it already took in the
+# same words ("Let me switch that search"): only an announcement that started after its last
+# act counts, once per request, and the nudge lets it answer that the request is done.
+ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(going|heading|opening|selecting|searching|clicking|typing|filling|entering|navigating|submitting|switching)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|go ahead|do it|confirm(ed)?|please do)\b", re.I)
 NO = re.compile(r"\b(no|nope|not|don'?t|never|wait|stop|cancel|but)\b", re.I)
 NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
