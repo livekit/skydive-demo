@@ -365,12 +365,17 @@ def test_near_misses_need_no_ok(h):
 
 def test_fast_clicks_on_the_background_are_refused(h):
     h.load("bg", FIRE + """<div style="position:absolute;left:0;top:0;width:100%;height:100%"></div>
-   <button id=b style="position:absolute;left:300px;top:300px" onclick="F('clicked')">Go</button>""")
+   <button id=b style="position:absolute;left:300px;top:300px" onclick="F('clicked')">Go</button>
+   <div id=s style="position:absolute;left:600px;top:300px;width:40px;height:40px;border:6px solid #ddd;border-radius:50%"></div>
+   <div id=t style="position:absolute;left:600px;top:500px;width:40px;height:40px"></div><script>t.addEventListener('click', () => F('t'))</script>""")
     empty = "click 100 900"
     r = h.act([empty], source="fast")
-    assert r["status"] == "error" and r["results"] == ["failed: nothing clicked: that point is the page's background; look again"], r
+    assert r["status"] == "error" and r["results"] == [
+        "failed: nothing clicked: nothing to click there (the page's background or an empty box); look again"], r
     assert h.act([empty], source="model")["status"] == "ok"  # Gemini may click anywhere, e.g. to close a menu
+    assert h.act([h.coords("#s")], source="fast")["status"] == "error"  # a spinner: an empty box no script listens on
     assert h.act([h.coords("#b")], source="fast")["status"] == "ok" and h.fired() == ["clicked"]
+    assert h.act([h.coords("#t")], source="fast")["status"] == "ok" and h.fired() == ["clicked", "t"]
     assert not h.user_input_seen()
 
 

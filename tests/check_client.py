@@ -152,7 +152,7 @@ async def main() -> None:
     r = await act([at], frame_ts=captured[-1], source="fast")
     checks["same_spot_runs"] = r["status"] == "ok"
     r = await act([f"click 30 {(400 + BAR) / h * 1000:.0f}"], source="fast")
-    checks["fast_background_refused"] = r["status"] == "error" and "background" in r["results"][0]
+    checks["fast_background_refused"] = r["status"] == "error" and "nothing to click there" in r["results"][0]
     checks["spot_check_ms_max"] = max(e.get("spot_ms", 0) for e in map(json.loads, open(out / "client.jsonl"))
                                       if e["kind"] in ("action", "action_error") and e.get("spot_ms") is not None)
 

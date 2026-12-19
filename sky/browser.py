@@ -52,11 +52,13 @@ SPY_JS = """
 (() => {
   if (window.__skySpy) return; window.__skySpy = true;
   const send = window.__skyUserInput || (ev => window.__skyUserInput(ev));  // kept: a page may overwrite it
-  // Which elements run a script on change, input or click: one that submits makes a checkbox or an
-  // option a send button (GATE_JS).
+  // Which elements (or documents, where React 16 and jQuery delegate) run a script on a change or a
+  // click: one that submits makes a checkbox or an option a send button, and a box with none and
+  // nothing on it is nothing to click (GATE_JS).
   const L = Symbol.for('sky.listeners'), add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function (type, fn, ...rest) {
-    if (fn && /^(change|input|click)$/.test(type) && this instanceof Element) (this[L] ||= []).push(fn);
+    if (fn && /^(change|input|click|mousedown|mouseup|pointerdown|pointerup)$/.test(type)
+        && (this instanceof Element || this instanceof Document)) (this[L] ||= []).push(fn);
     return add.call(this, type, fn, ...rest); };
   const toTop = (x, y) => { let w = window;
     try { while (w !== w.top) { const fe = w.frameElement; if (!fe) return null;
@@ -119,12 +121,12 @@ const iconOf = e => {
   }
   return null;
 };
-// A short name such as a wastebasket says nothing of what goes: the ask names the row it sits in.
+// A one-word name or a wastebasket says nothing of what goes: the ask names the row it sits in.
 const near = (e, label) => {
-  if (label.split(' ').length > 2) return '';
+  if (label.includes(' ') && /\\p{L}/u.test(label)) return '';
   for (let a = up(e), n = 0; a && n < 4; a = up(a), n++) {
-    const t = squash(a.innerText).replace(label, '').trim();
-    if (t.length > 2) return t.length <= 100 ? ` next to "${t}"` : '';
+    const t = squash(squash(a.innerText).replace(label, ''));
+    if (t.length > 2) return t.length <= 60 ? ` next to "${t}"` : '';
   }
   return '';
 };
@@ -218,11 +220,13 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
   }
   return null;
 };
-// Nothing to click: the page itself, or a box over most of the window that nothing marks as clickable.
+// Nothing to click: the page itself, a box over most of the window, or an empty box (a spinner) that
+// nothing marks as clickable and no script listens on.
 const background = el => {
   if (/^(BODY|HTML)$/.test(el.tagName)) return true;
   if (textEntry(el) || /^(CANVAS|VIDEO|IMG|IFRAME|FRAME|OBJECT|EMBED|svg)$/.test(el.tagName)) return false;
-  for (let a = el; a; a = up(a)) if (clickable(a)) return false;
+  for (let a = el; a; a = up(a)) if (clickable(a) || a.onclick || a.onmousedown || a.onpointerdown || a[LISTENERS]) return false;
+  if (!el.ownerDocument[LISTENERS] && !squash(el.innerText) && !generated(el).length && !el.querySelector('img,svg,canvas,video')) return true;
   const r = el.getBoundingClientRect(), w = el.ownerDocument.defaultView;
   const seen = Math.max(0, Math.min(r.right, w.innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, w.innerHeight) - Math.max(r.top, 0));
   return seen >= 0.6 * w.innerWidth * w.innerHeight;
@@ -519,9 +523,9 @@ class BrowserBackend:
         for n in range(1, count + 1):
             hit = await self._hit(x, y)
             if n == 1:
-                # The executor clicked empty screen where a target had just gone (T7s), four times in a row.
+                # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
                 if fast and hit["bg"]:
-                    raise ValueError("nothing clicked: that point is the page's background; look again")
+                    raise ValueError("nothing clicked: nothing to click there (the page's background or an empty box); look again")
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key = f"{hit['risk']} [{hit['id']}]" if hit["risk"] else None
