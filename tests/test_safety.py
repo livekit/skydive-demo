@@ -486,6 +486,18 @@ def test_click_where_a_same_looking_row_slid_in_is_refused(h):
     assert h.act([line], source="fast")["status"] == "ok" and h.fired() == ["1042"]  # decided on the new frame
 
 
+def test_click_on_a_row_rewritten_in_place_is_refused(h):
+    h.load("rows", FIRE + ROWS)
+    h.run(asyncio.sleep(0.3))
+    decided, line = time.time(), h.coords("#o1")
+    h.run(asyncio.sleep(0.05))
+    h.run(h.page.evaluate("() => { r1.firstChild.textContent = 'Invoice 1040' }"))  # same "Open", another invoice
+    h.run(asyncio.sleep(0.3))
+    r = h.act([line], source="fast", frame_ts=decided)
+    assert r["status"] == "error" and "row was rewritten" in r["results"][0] and h.fired() == [], r
+    assert h.act([line], source="fast")["status"] == "ok" and h.fired() == ["1041"]  # decided on the new frame
+
+
 def test_click_on_a_spot_that_changed_since_the_frame_is_refused(h):
     h.load("spot", FIRE + """<button id=b style="position:absolute;left:300px;top:300px;padding:20px" onclick="F('clicked')">Go</button>""")
     h.run(asyncio.sleep(0.3))

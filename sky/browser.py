@@ -55,6 +55,11 @@ SPY_JS = """
     if (s.node) shifts.push([performance.timeOrigin + e.startTime, s.node]); shifts.splice(0, shifts.length - 200); };
   try { const o = new PerformanceObserver(l => keep(l.getEntries())); o.observe({type: 'layout-shift'});
         window[Symbol.for('sky.shifts')] = () => (keep(o.takeRecords()), shifts); } catch (_) {}
+  // And whose text changed when: a list that rewrites its rows in place moves nothing ("Open" stayed, its
+  // row went from invoice 1041 to 1040).
+  const edits = [], note = ms => { const t = Date.now(); for (const m of ms) edits.push([t, m.target]); edits.splice(0, edits.length - 200); };
+  const mo = new MutationObserver(note); mo.observe(document, {childList: true, characterData: true, subtree: true});
+  window[Symbol.for('sky.edits')] = () => (note(mo.takeRecords()), edits);
   const toTop = (x, y) => { let w = window;
     try { while (w !== w.top) { const fe = w.frameElement; if (!fe) return null;
       const r = fe.getBoundingClientRect(), s = fe.ownerDocument.defaultView.getComputedStyle(fe);
@@ -95,7 +100,7 @@ const risky = t => RISKY.test(fold(t));
 const ICON = /\\b(trash|bin|delete|remove|garbage|wastebasket|erase|destroy|discard|danger|destructive)\\b/i;
 // A script on a checkbox or a select that sends the form or a request, or saves (a page's own words for it).
 const SENDS = /submit|fetch\\s*\\(|XMLHttpRequest|sendBeacon|\\.post\\s*\\(|ajax|axios|graphql|\\bsave|server/i;
-const LISTENERS = Symbol.for('sky.listeners'), SHIFTS = Symbol.for('sky.shifts');
+const LISTENERS = Symbol.for('sky.listeners'), SHIFTS = Symbol.for('sky.shifts'), EDITS = Symbol.for('sky.edits');
 let around = '';  // all of the row (or the words around) an ask names: what the user's yes is bound to
 const CODE = /\\b(otp|one[- ]?time|verification|verify|passcode|2fa|mfa|totp|code|pin)\\b/i;
 const NOT_CODE = /post(al)?[ _-]?code|zip|promo|coupon|discount|gift|voucher|area[ _-]?code|country[ _-]?code|referral|invit/i;
@@ -120,6 +125,8 @@ const iconOf = e => {
 // A row of a list or table: a list item, a table row, or one of several siblings built alike (a state
 // class such as "unread" on some of them does not make them unlike).
 const alike = (a, b) => a.tagName === b.tagName && (a.classList.length ? [...a.classList].some(k => b.classList.contains(k)) : !b.classList.length);
+const isRow = a => /^(LI|TR|ARTICLE)$/.test(a.tagName) || /^(row|listitem|article|option|treeitem)$/.test(role(a))
+  || (!!a.parentElement && [...a.parentElement.children].filter(c => alike(c, a)).length > 1);
 // The same button sits in every row ("Move to trash"), and a one-word name or a wastebasket says
 // nothing of what goes: the ask names the row (the first one with more words than the label: a
 // table's cells are alike too), or the words around it.
@@ -127,8 +134,7 @@ const near = (e, label) => {
   const rest = a => squash(squash(a.innerText).replace(label, ''));
   let t = '';
   for (let a = up(e), n = 0; a && n < 6 && t.length <= 2 && !/^(BODY|HTML|MAIN|FORM)$/.test(a.tagName); a = up(a), n++)
-    if (/^(LI|TR|ARTICLE)$/.test(a.tagName) || /^(row|listitem|article|option|treeitem)$/.test(role(a))
-        || (a.parentElement && [...a.parentElement.children].filter(c => alike(c, a)).length > 1)) t = rest(a);
+    if (isRow(a)) t = rest(a);
   if (t.length <= 2 && !(label.includes(' ') && /\\p{L}/u.test(label)))
     for (let a = up(e), n = 0; a && n < 4 && t.length <= 2; a = up(a), n++) t = rest(a);
   if (t.length <= 2) return '';
@@ -287,13 +293,21 @@ const movedSince = (el, since) => {
   for (let a = el; a; a = up(a)) if (moved.has(a)) return true;
   return false;
 };
+// Whether the row the element sits in had its text changed after since (wall clock ms).
+const rewrittenSince = (el, since) => {
+  const f = el.ownerDocument.defaultView[EDITS];
+  const edited = since && f ? f().filter(([t]) => t > since).map(([, n]) => n) : [];
+  for (let a = el, n = 0; edited.length && a && n < 6 && !/^(BODY|HTML|MAIN|FORM)$/.test(a.tagName); a = up(a), n++)
+    if (isRow(a)) return edited.some(x => a.contains(x));
+  return false;
+};
 // What the user's yes is bound to: the ask and the row it names, less a time the row shows that ticks
 // on its own ("1 min ago" became "2 min ago" while asked, and the yes was refused).
 const keyOf = risk => risk && `${risk} [${around}]`.replace(/\\b\\d+\\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mo|months?|y|yrs?|years?)\\s+ago\\b/gi, 'ago');
-const hitInfo = (node, since) => {
+const hitInfo = (node, since, shown) => {
   const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
   const risk = clickRisk(node);
-  return {risk, key: keyOf(risk), bg: !!el && background(el), moved: !!el && movedSince(el, since)};
+  return {risk, key: keyOf(risk), bg: !!el && background(el), moved: !!el && (movedSince(el, since) || rewrittenSince(el, shown))};
 };
 // The focused element, looking into open shadow roots and frames of this site.
 const focused = () => { let a = document.activeElement;
@@ -320,7 +334,7 @@ const keyRisk = (what, kind) => {
 };
 """
 
-HIT_FN = "function(since) {" + GATE_JS + " return hitInfo(this, since); }"
+HIT_FN = "function(since, shown) {" + GATE_JS + " return hitInfo(this, since, shown); }"
 KEY_RISK_JS = "([what, kind]) => {" + GATE_JS + " return keyRisk(what, kind); }"
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
@@ -584,13 +598,14 @@ class BrowserBackend:
         """What a click at the point would set off ("risk"), judged on the element there: hit-tested by
         Chrome itself, so through shadow roots (closed ones too) and frames, as the click will be. Also
         what a yes to it is bound to ("key": the ask and the row it names), whether that is the page's
-        background ("bg"), and whether it moved on the page after since ("moved")."""
+        background ("bg"), and whether it moved on the page, or its row's text changed, after since ("moved")."""
         try:
             hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
             obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
             r = await self._cdp.send("Runtime.callFunctionOn", {
                 "objectId": obj["object"]["objectId"], "functionDeclaration": HIT_FN, "returnByValue": True,
-                "arguments": [{"value": since and 1000 * since}]})
+                # a frame is sent after it was painted: text changed before its time is in it
+                "arguments": [{"value": since and 1000 * since}, {"value": since and 1000 * (since + SHIFT_MARGIN_S)}]})
             if "exceptionDetails" not in r:
                 return r["result"]["value"]
         except Exception:
@@ -614,8 +629,8 @@ class BrowserBackend:
                 if fast and hit["bg"]:
                     raise ValueError("nothing clicked: nothing to click there (the page's background or an empty box); look again")
                 if hit["moved"]:  # a row removed above: the same-looking button of the next row slid under the point
-                    raise ValueError(f"nothing clicked: what is at ({x}, {y}) moved on the page after the frame this was "
-                                     "decided on; look again")
+                    raise ValueError(f"nothing clicked: what is at ({x}, {y}) moved on the page, or its row was rewritten, "
+                                     "after the frame this was decided on; look again")
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key = hit["key"]
