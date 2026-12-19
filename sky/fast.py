@@ -33,10 +33,6 @@ done                 the goal is reached. Never submit or send anything the goal
 
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
-# Irreversible clicks go back to Gemini, which asks the user: the 4B clicked "Submit registration"
-# in 3 of 4 runs whose goal said "Do not submit". A click by coordinates is not caught here.
-_RISKY = re.compile(r'^(click|double) ".*\b(submit|send|buy|pay|purchase|order|checkout|delete|remove|confirm)\b',
-                    re.IGNORECASE | re.MULTILINE)
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
@@ -207,8 +203,6 @@ class FastExecutor:
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")
-            if _RISKY.search(s.line):
-                return f"needs the user's OK before: {s.line}; done so far: " + ("; ".join(history) or "nothing")
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)
@@ -219,6 +213,10 @@ class FastExecutor:
                 raise
             if out["status"] == "nack":
                 return "stopped: " + out["results"][-1]
+            # The computer refuses a submit/send/buy/delete click (the 4B clicked "Submit registration" in
+            # 3 of 4 runs whose goal said not to); Gemini asks the user and does that step itself.
+            if out["status"] == "needs_ok":
+                return f"needs the user's OK: {out['results'][-1]}; done so far: " + ("; ".join(history) or "nothing")
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             if len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
                 return f"stuck: {history[-1]} had no visible effect {REPEATS} times; " + "; ".join(history[:-REPEATS])

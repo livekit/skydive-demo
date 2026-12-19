@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from livekit import api, rtc
 
-from .backend import Frame
+from .backend import Frame, NeedsOK
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
 
@@ -133,6 +133,8 @@ class Computer:
         self.log("cmd_recv", cmd_id=cid, lines=req["lines"], source=req.get("source"), frame_ts=frame_ts,
                  ready_ts=req.get("ready_ts"))
         results: list[str] = []
+        # A model's click can land on "Submit" by mistake; only the user's spoken yes lets it through.
+        guard = req.get("source") in ("fast", "model") and not req.get("confirmed")
         async with self.lock:
             start = time.time()
             status = "ok"
@@ -148,7 +150,7 @@ class Computer:
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
-                    self.running = asyncio.create_task(self.backend.execute(cmd))
+                    self.running = asyncio.create_task(self.backend.execute(cmd, guard))
                     await asyncio.wait([self.running])
                     if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
                         status = "nack"
@@ -158,6 +160,11 @@ class Computer:
                     res = self.running.result()
                     self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res)
                     results.append(res)
+                except NeedsOK as e:
+                    status = "needs_ok"
+                    results.append(f"not run: {line} would {e}; it needs the user's spoken yes first")
+                    self.log("cmd_needs_ok", cmd_id=cid, i=i, line=line, risk=str(e))
+                    break
                 except Exception as e:
                     status = "error"
                     results.append(f"failed: {e}")
@@ -170,7 +177,7 @@ class Computer:
             "execution_ms": round(1000 * (end - start)),
         }
         self.log("cmd_done", cmd_id=cid, status=status, timing=timing)
-        if status != "nack":  # a refused or stopped command is not an action to time
+        if status not in ("nack", "needs_ok"):  # a refused or stopped command is not an action to time
             await self.room.local_participant.publish_data(json.dumps({
                 "type": "timing", "cmd_id": cid, "source": req.get("source"), "lines": req["lines"], **timing,
                 "screen_to_action_ms": round(1000 * (start - frame_ts))}), reliable=True, topic=TOPIC_EVENTS)

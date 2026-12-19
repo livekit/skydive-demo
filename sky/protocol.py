@@ -1,10 +1,13 @@
 """Wire protocol between the agent and the computer client.
 
 Agent -> computer RPC `computer.act`, payload:
-    {"cmd_id": str, "lines": [str], "frame_ts": float, "ready_ts": float, "source": "model"|"instant"}
-  reply: {"cmd_id", "status": "ok"|"nack"|"error", "results": [str], "timing": {...}}
+    {"cmd_id": str, "lines": [str], "frame_ts": float, "ready_ts": float, "source": "model"|"fast"|"instant",
+     "confirmed": bool}
+  reply: {"cmd_id", "status": "ok"|"nack"|"needs_ok"|"error", "results": [str], "timing": {...}}
   `frame_ts` is the wall time of the newest frame the model could have seen when it decided.
-  The client refuses (nack) a command decided before the user's last input.
+  The client refuses (nack) a command decided before the user's last input. For "model" and
+  "fast" commands it also refuses (needs_ok) a click or Enter that would submit a form or press
+  a send/submit/buy/pay/order/delete/confirm control, unless "confirmed" says the user said yes.
 
 Agent -> computer RPC `computer.stop`: drop queued commands, release held input.
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.

@@ -455,3 +455,16 @@ def test_wait(backend):
 def test_permissions_never_prompt_and_report_bools():
     assert set(d.permissions()) == {"Screen Recording", "Accessibility", "Input Monitoring"}
     assert all(isinstance(v, bool) for v in d.permissions().values())
+
+
+# ---- clicks that need the user's yes ----
+
+@pytest.mark.parametrize("node,risky", [
+    ({"role": "AXButton", "title": "Send"}, True),
+    ({"role": "AXButton", "description": "Submit registration"}, True),
+    ({"role": "AXLink", "title": "Order of the Garter"}, False),  # a long label is a title, not an action
+    ({"role": "AXTextField", "title": "Delete reason"}, False),  # typing into it deletes nothing
+    ({"role": "AXButton", "title": "Search"}, False),
+])
+def test_risk(node, risky):
+    assert bool(d.risk(node)) == risky

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from livekit import rtc
 
-from sky.browser import BrowserBackend
+from sky.browser import BAR, BrowserBackend
 from sky.client import Computer, token
 from sky.log import EventLog
 from sky.protocol import RPC_ACT, RPC_STATE, RPC_STOP
@@ -44,10 +44,10 @@ async def main() -> None:
     await agent.connect(URL, token("agent-fake", room_name))
     await asyncio.sleep(3)
 
-    async def act(lines, frame_ts=None):
+    async def act(lines, frame_ts=None, source="check", confirmed=False):
         t0 = time.time()
         payload = {"cmd_id": f"c{len(results)}", "lines": lines, "frame_ts": frame_ts or time.time(),
-                   "ready_ts": time.time(), "source": "check"}
+                   "ready_ts": time.time(), "source": source, "confirmed": confirmed}
         r = json.loads(await agent.local_participant.perform_rpc(
             destination_identity="computer", method=RPC_ACT, payload=json.dumps(payload), response_timeout=30))
         r["rtt_ms"] = round(1000 * (time.time() - t0))
@@ -131,6 +131,32 @@ async def main() -> None:
     s = await state()
     checks["select_option_by_name"] = r["status"] == "ok" and s["fields"]["track"] == "Training"
 
+    # Model and fast-executor clicks that would submit, send, buy or delete need the user's yes.
+    page = pc.backend.page
+    box = await page.evaluate("() => { const r = document.querySelector('button[type=submit]').getBoundingClientRect();"
+                              " return [r.left + r.width / 2, r.top + r.height / 2]; }")
+    w, h = pc.frame_size
+    submit_xy = f"click {box[0] / w * 1000:.0f} {(box[1] + BAR) / h * 1000:.0f}"
+    guarded = {}
+    for name, lines, source in [("submit_by_label", ['click "Submit registration"'], "fast"),
+                                ("submit_by_coords", [submit_xy], "model"),
+                                ("enter_in_form", ['click "Full name"', 'type "Ada"', 'press enter'], "fast")]:
+        r = await act(lines, source=source)
+        s = await state()
+        guarded[name] = r["status"] == "needs_ok" and not s["submitted"]
+    checks["enter_in_form_ran_lines_before_it"] = s["fields"]["name"] == "Ada"
+    await page.evaluate("() => document.body.insertAdjacentHTML('beforeend',"
+                        " '<button onclick=\"window.__deleted = true\">Delete account</button>')")
+    r = await act(['click "Delete account"'], source="model")
+    guarded["risky_word_outside_form"] = r["status"] == "needs_ok" and not await page.evaluate("() => !!window.__deleted")
+    checks["guarded"] = guarded
+    r = await act([submit_xy], source="model", confirmed=True)
+    checks["confirmed_submit_runs"] = r["status"] == "ok" and (await state())["submitted"]
+
+    await page.evaluate("() => document.activeElement.blur()")
+    r = await act(['type "x"'], source="fast")
+    checks["type_without_focus_fails"] = r["status"] == "error" and "nothing editable" in r["results"][-1]
+
     # Instant-style command latency: RPC round trip for a scroll on a long page.
     await act(['open https://en.wikipedia.org/wiki/WebRTC'])
     await asyncio.sleep(2)
@@ -144,6 +170,13 @@ async def main() -> None:
 
     n0 = len(frames); await asyncio.sleep(4)
     checks["idle_fps"] = round((len(frames) - n0) / 4, 2)
+
+    # Enter in a search form is no submission to ask about.
+    await act(['open https://en.wikipedia.org/wiki/WebRTC'])
+    await asyncio.sleep(2)
+    r = await act(['click "Search Wikipedia"', 'type "Opus codec"', 'press enter'], source="model")
+    await asyncio.sleep(2)
+    checks["search_enter_runs"] = r["status"] == "ok" and "WebRTC" not in (await state())["url"]
 
     stop = await agent.local_participant.perform_rpc(destination_identity="computer", method=RPC_STOP, payload="check")
     checks["stop_rpc"] = stop

@@ -12,6 +12,7 @@ import ctypes
 import difflib
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -27,7 +28,7 @@ from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttac
 from Foundation import NSURL, NSArray, NSObject
 from PIL import Image, ImageChops
 
-from .backend import Frame, OnFrame, OnUserInput
+from .backend import RISKY_WORDS, Frame, NeedsOK, OnFrame, OnUserInput
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -148,6 +149,16 @@ def node_labels(node: dict) -> list[str]:
     if node.get("role") in EDITABLE:
         keys = ("title", "description", "placeholder", "help")
     return [node[k] for k in keys if node.get(k)]
+
+
+def risk(node: dict) -> str | None:
+    """What pressing this element would set off, or None. Accessibility has no notion of a form,
+    so only the label of a button, link or menu item counts here, and only a short one."""
+    label = next(iter(node_labels(node)), "")
+    if (node.get("role") in ("AXButton", "AXLink", "AXMenuItem", "AXPopUpButton") and len(label.split()) <= 3
+            and re.search(RISKY_WORDS, label, re.IGNORECASE)):
+        return f'press "{label}"'
+    return None
 
 
 def _contains(rect: tuple, point: tuple) -> bool:
@@ -299,6 +310,20 @@ def _find(label: str) -> dict:
     roots = [r for r in (window, _ax(app, "AXMenuBar")) if r is not None]
     rects = [f for f in (_ax_node(r).get("frame") for r in roots) if f]
     return match_element(bfs(roots, _ax_node), label, rects)
+
+
+def _node_at(x: float, y: float) -> dict:
+    """The element under a screen point, or the button or link it sits in."""
+    err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
+    node = {}
+    for _ in range(3):
+        if err or el is None:
+            break
+        node = _ax_node(el)
+        if node.get("role") in INTERACTIVE:
+            break
+        el = _ax(el, "AXParent")
+    return node
 
 
 def _focused_window_frame():
@@ -505,7 +530,9 @@ class DesktopBackend:
             self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
             await asyncio.sleep(0.015)
 
-    async def execute(self, cmd: Command) -> str:
+    async def execute(self, cmd: Command, guard: bool = False) -> str:
+        # Only clicks are guarded: accessibility can't tell a form (for Enter), and Chrome hides its
+        # fields until a label click asks (for type without focus).
         match cmd.verb:
             case "click" | "double":
                 count, done = (2, "double-clicked") if cmd.verb == "double" else (1, "clicked")
@@ -513,9 +540,14 @@ class DesktopBackend:
                     fw, fh = self.frame_size
                     if not (0 <= cmd.x < fw and 0 <= cmd.y < fh):
                         raise ValueError(f"({cmd.x:.0f}, {cmd.y:.0f}) is outside the {fw}x{fh} frame")
-                    await self._click(*frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size), count)
+                    x, y = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
+                    if guard and (why := risk(await asyncio.to_thread(_node_at, x, y))):
+                        raise NeedsOK(why)
+                    await self._click(x, y, count)
                     return f"{done} at ({cmd.x:.0f}, {cmd.y:.0f})"
                 node = await asyncio.to_thread(_find, cmd.target)
+                if guard and (why := risk(node)):
+                    raise NeedsOK(why)
                 x, y = center(node["frame"])
                 await self._click(x, y, count)
                 fx, fy = screen_to_frame(x, y, self.display, self.frame_size)

@@ -14,7 +14,7 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
-from .backend import Frame, OnFrame, OnUserInput
+from .backend import RISKY_WORDS, Frame, NeedsOK, OnFrame, OnUserInput
 from .protocol import Command
 
 W, H = 1280, 800
@@ -57,10 +57,30 @@ SPY_JS = """
 EXPECT_JS = """([pt, keys]) => { const now = performance.now();
   window.__skyExp = (window.__skyExp || []).filter(x => x.until > now).concat([{pt, keys, until: now + 800}]); }"""
 
+# What clicking el (or pressing Enter on it) would set off, or null. Search forms are exempt:
+# a search is the commonest Enter there is and changes nothing. A label counts only when short,
+# so a link titled "Order of Malta" is not taken for an order button.
+RISK_FN = """
+const riskOf = (el, enter) => {
+  if (!el) return null;
+  const form = el.closest('form');
+  const search = !!form && (form.getAttribute('role') === 'search' || !!form.querySelector('input[type=search]')
+                            || /search/i.test(form.id + ' ' + form.getAttribute('action')));
+  const ctl = el.closest('button,input,a,[role=button],[role=link],[role=menuitem]') || el;
+  if (form && !search && (enter ? ctl.tagName !== 'TEXTAREA' && !el.isContentEditable
+      : (ctl.tagName === 'BUTTON' && ctl.type === 'submit') || (ctl.tagName === 'INPUT' && /^(submit|image)$/.test(ctl.type))))
+    return 'submit a form';
+  const label = (ctl.getAttribute('aria-label') || (ctl.tagName === 'INPUT'
+    ? (/^(submit|button|image)$/.test(ctl.type) ? ctl.value : '') : ctl.innerText) || '').trim().replace(/\\s+/g, ' ');
+  return label && label.split(' ').length <= 3 && new RegExp('""" + RISKY_WORDS.replace("\\", "\\\\") + """', 'i').test(label)
+    ? `press "${label}"` : null;
+};
+"""
+
 # Finds the visible element that best matches a spoken label, scrolls it into view and
 # returns its box, in one round trip.
 FIND_JS = """
-(label) => {
+(label) => {""" + RISK_FN + """
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
   const sel = 'a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable=true],[tabindex]';
@@ -113,21 +133,32 @@ FIND_JS = """
   best.scrollIntoView({block: 'nearest', inline: 'nearest'});
   const r = best.getBoundingClientRect();
   return {found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, tag: best.tagName.toLowerCase(),
-          desc: (textOf(best)[0] || '').slice(0, 60)};
+          desc: (textOf(best)[0] || '').slice(0, 60), risk: riskOf(best, false)};
 }
 """
 
-# A ring where the agent acts, so both the person watching and the model see it.
+# A ring where the agent acts, so both the person watching and the model see it. Returns what
+# a click there would set off (the ring has pointer-events: none, so it is not what is hit).
 CURSOR_JS = """
-([x, y]) => {
+([x, y]) => {""" + RISK_FN + """
   let c = document.getElementById('__skyCursor');
   if (!c) { c = document.createElement('div'); c.id = '__skyCursor';
     c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:left .12s,top .12s,opacity .6s';
     document.documentElement.appendChild(c); }
   c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
   clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);
+  return riskOf(document.elementFromPoint(x, y), false);
 }
 """
+
+ENTER_RISK_JS = "() => {" + RISK_FN + " return riskOf(document.activeElement, true); }"
+
+# Selects the focused field's text so typing replaces it, and says whether anything editable
+# has focus (focus inside an iframe can't be seen from here, so it counts).
+FOCUS_JS = """() => { const e = document.activeElement;
+  if (e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select();
+  return !!e && (e.isContentEditable || /^(TEXTAREA|IFRAME)$/.test(e.tagName) || (e.tagName === 'INPUT'
+    && !/^(checkbox|radio|button|submit|reset|image|file|range|color|hidden)$/.test(e.type))); }"""
 
 
 def _font(size: int) -> ImageFont.ImageFont:
@@ -222,19 +253,22 @@ class BrowserBackend:
         except Exception:
             pass  # page mid-navigation: no input events will reach it either
 
-    async def _cursor(self, x: float, y: float) -> None:
+    async def _cursor(self, x: float, y: float, guard: bool) -> str | None:
         try:
-            await self.page.evaluate(CURSOR_JS, [x, y])
+            return await self.page.evaluate(CURSOR_JS, [x, y])
         except Exception:
-            pass  # page mid-navigation; the ring is cosmetic
+            if guard:  # page mid-navigation: what is under the point can't be told
+                raise ValueError("the page is changing; look at the new screen first") from None
+            return None
 
-    async def execute(self, cmd: Command) -> str:
+    async def execute(self, cmd: Command, guard: bool = False) -> str:
         p = self.page
         if cmd.verb in ("click", "double"):
             if cmd.x is not None:
                 x, y, what = cmd.x, cmd.y - BAR, f"({cmd.x:.0f}, {cmd.y:.0f})"
                 if y < 0:
                     raise ValueError("that point is on the address bar; use: open URL")
+                risk = await self._cursor(x, y, guard)
             else:
                 r = await p.evaluate(FIND_JS, cmd.target)
                 if not r["found"]:
@@ -244,8 +278,10 @@ class BrowserBackend:
                 if r.get("dropdown"):
                     return (f"{r['desc']!r} is a dropdown with options {r['options']}; "
                             f"pick one with click \"<option>\" (do not press enter)")
-                x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
-            await self._cursor(x, y)
+                x, y, what, risk = r["x"], r["y"], f"{r['tag']} {r['desc']!r}", r["risk"]
+                await self._cursor(x, y, False)
+            if guard and risk:
+                raise NeedsOK(risk)
             await self._expect((x, y))
             if cmd.verb == "double":
                 await p.mouse.dblclick(x, y)
@@ -255,13 +291,15 @@ class BrowserBackend:
         if cmd.verb == "type":
             # Replace, not append: a query left in a search box after a stop became
             # "Raspberry PiOpus audio format".
-            await p.evaluate("() => { const e = document.activeElement;"
-                             " if (e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select(); }")
+            if not await p.evaluate(FOCUS_JS):
+                raise ValueError("nothing editable has focus; click the field first")
             await p.keyboard.insert_text(cmd.text)
             return f"typed {cmd.text!r}"
         if cmd.verb == "press":
             keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
             chord = "+".join(keys)
+            if guard and keys[-1] == "Enter" and (risk := await p.evaluate(ENTER_RISK_JS)):
+                raise NeedsOK(risk)
             await self._expect(keys=keys + [k.upper() for k in keys if len(k) == 1] + [" "] * (keys[-1] == "Space"))
             await p.keyboard.press(chord)
             return f"pressed {chord}"

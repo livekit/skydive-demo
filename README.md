@@ -22,6 +22,8 @@ Open http://localhost:8765, press "Start talking", allow the mic, and say for ex
 
 Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
 
+Clicks and Enter decided by a model never submit, send, buy, pay, order, delete or confirm on their own: the computer refuses them (a form's submit button, Enter in a form other than a search box, or a short label with one of those words) until the user says yes out loud to the agent's question. `type` fails when no field has focus.
+
 The page shows a latency panel once the computer runs commands: screen → action for each one, with the capture → ready, ready → start and execution split. To see the panel without running anything, open http://localhost:8765/?fake-timing=1.
 
 ### Hand-offs to Claude Code

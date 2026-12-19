@@ -60,7 +60,7 @@ To pick from a dropdown, click the option's text directly, e.g. click "Training"
 Rules:
 - The user's simple commands "scroll down", "scroll up", "go back", "go forward" and "stop" are executed automatically. Never call act for them; just continue.
 - If the user corrects you mid-task, drop the old plan immediately and follow the new instruction.
-- Before submitting a form, sending a message, buying or deleting anything, stop and ask the user to confirm.
+- Before submitting a form, sending a message, buying or deleting anything, stop and ask the user to confirm, as a question. Only after they say yes, call act for that step with confirmed=true. The computer refuses such a step without it.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
 
@@ -109,6 +109,8 @@ class ScreenPump(vio.VideoInput):
 # also narrates steps it already took in the same words ("Let me switch that search"), so only
 # a request with no act yet counts.
 ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(opening|selecting|searching|clicking|typing|filling|entering|navigating)\b", re.I)
+YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|go ahead|do it|confirm(ed)?|please do)\b", re.I)
+NO = re.compile(r"\b(no|not|don't|never|wait|stop|cancel)\b", re.I)
 NUDGE = ("If the user's request is not finished, call act for the next step now (unless it needs "
          "their confirmation). If it is finished, say so in a few words.")
 
@@ -128,15 +130,18 @@ class Controller:
         self.acting, self.result = False, (0.0, "")  # (time, status) of the last model act
         self.said = (0.0, "")  # (start, text) of the model's last utterance
         self.nudged_at = 0.0
+        self.asked_at = 0.0  # when the model last asked the user a question
+        self.heard = (0.0, "")  # (time, text) of the user's final transcripts since that question
 
-    async def send(self, lines: list[str], source: str) -> dict:
+    async def send(self, lines: list[str], source: str, confirmed: bool = False) -> dict:
         ready = time.time()
         cid = uuid.uuid4().hex[:8]
         self.pump.last_act = ready
         # A spoken instant command is the user's fresh intent, not a reading of the screen.
         frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
         self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts)
-        payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source}
+        payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source,
+                   "confirmed": confirmed}
         resp = await self.ctx.room.local_participant.perform_rpc(
             destination_identity=COMPUTER, method=RPC_ACT, payload=json.dumps(payload), response_timeout=60
         )
@@ -144,10 +149,18 @@ class Controller:
         self.log("cmd_result", cmd_id=cid, status=out["status"], results=out["results"], timing=out["timing"])
         return out
 
-    async def act(self, lines: list[str]) -> str:
+    def user_said_yes(self) -> bool:
+        at, text = self.heard
+        return at > self.asked_at > 0 and bool(YES.search(text)) and not NO.search(text)
+
+    async def act(self, lines: list[str], confirmed: bool = False) -> str:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
+        # The model has set the flag on its own before; the computer must hear it from the user.
+        if confirmed and not self.user_said_yes():
+            self.log("confirm_dropped", heard=self.heard[1])
+            confirmed = False
         try:
             keys = {_key(line) for line in lines}
         except ValueError as e:
@@ -157,7 +170,7 @@ class Controller:
             return "Already done automatically."
         self.acting = True
         try:
-            out = await self.send(lines, "model")
+            out = await self.send(lines, "model", confirmed=confirmed)
         finally:
             self.acting = False
         self.result = (time.time(), out["status"])
@@ -266,6 +279,8 @@ class Controller:
             self.log("instant", text=text, action=action, final=final)
             asyncio.create_task(self._send_logged(action))
         if final:
+            at, said = self.heard
+            self.heard = (time.time(), (said + " " if at > self.asked_at else "") + text)
             self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
 
     async def _send_logged(self, lines: list[str]) -> None:
@@ -286,13 +301,14 @@ class Sky(Agent):
         self.ctrl = ctrl
 
     @function_tool
-    async def act(self, lines: list[str]) -> str:
+    async def act(self, lines: list[str], confirmed: bool = False) -> str:
         """Run command lines on the user's computer, in order, and return what happened.
 
         Args:
             lines: one command per item, e.g. ['click "Search"', 'type "WebRTC"', 'press enter']
+            confirmed: true only right after the user said yes to this submit, send, buy or delete step
         """
-        return await self.ctrl.act(lines)
+        return await self.ctrl.act(lines, confirmed)
 
     @function_tool
     async def delegate(self, task: str) -> str:
@@ -433,6 +449,8 @@ async def entrypoint(ctx: JobContext) -> None:
             log("say_" + item.role, text=getattr(item, "text_content", ""))
             if item.role == "assistant":
                 ctrl.said = (ctrl.speaking_at, item.text_content or "")
+                if "?" in ctrl.said[1]:
+                    ctrl.asked_at = ctrl.speaking_at
             else:
                 ctrl.on_user_turn()
 
