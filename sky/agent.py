@@ -36,6 +36,9 @@ BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
+# A one-off executor goal holds its next command while the user talks, until Gemini has had this
+# long after their final words to replace it (speech end → its first command: p50 1.2 s).
+RESUME_S = 2.5
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -370,6 +373,12 @@ class Controller:
         if self.held_at and self.speech_onset > self.held_at and grammar.normalize(text):
             self.log("hold_released", text=text)
             self.held_at = 0.0
+        if (self.fast and self.fast.busy and not self.fast.repeat and self.speech_onset > self.last_act_at
+                and grammar.normalize(text)):
+            # "No, wait, search for X instead": the old goal's next steps must not run meanwhile.
+            self.fast.pause()
+            if final:
+                asyncio.create_task(self._resume_after(self.speech_onset))
         if final and self.pending and self.speech_onset > self.pending["at"]:
             p, self.pending = self.pending, None
             if self.speech_onset > p["asked"] > 0 and YES.search(text) and not NO.search(text):
@@ -386,6 +395,11 @@ class Controller:
             asyncio.create_task(self._send_logged(action))
         if final:
             self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
+
+    async def _resume_after(self, onset: float) -> None:
+        await asyncio.sleep(RESUME_S)
+        if self.speech_onset == onset and self.fast:  # the user said no more, and Gemini kept the goal
+            self.fast.resume()
 
     async def _send_logged(self, lines: list[str]) -> None:
         try:

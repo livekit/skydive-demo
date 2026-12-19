@@ -20,9 +20,12 @@ pgrep -f "sky.agent start" >/dev/null || { (source env.sh; exec python -m sky.ag
 # SIGINT, like Ctrl-C, lets the old computer close its browser.
 pkill -INT -f "sky.client .*--room $SKY_ROOM( |$)" || true
 for pid in $(lsof -ti "tcp:$SKY_WEB_PORT" -sTCP:LISTEN || true); do
-  cmd=$(ps -o command= -p "$pid")
-  [[ $cmd == *web.server* ]] || { echo "port $SKY_WEB_PORT is taken by: $cmd"; exit 1; }
-  kill "$pid"
+  # The old run's page server may be exiting right now: gone (empty) or shown as "(python3.12)".
+  cmd=$(ps -o command= -p "$pid" || true)
+  case $cmd in
+    ""|"("*|*web.server*) kill "$pid" 2>/dev/null || true ;;
+    *) echo "port $SKY_WEB_PORT is taken by: $cmd"; exit 1 ;;
+  esac
 done
 for _ in $(seq 50); do
   pgrep -f "sky.client .*--room $SKY_ROOM( |$)" >/dev/null || lsof -ti "tcp:$SKY_WEB_PORT" -sTCP:LISTEN >/dev/null || break

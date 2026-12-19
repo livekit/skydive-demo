@@ -3,54 +3,21 @@
 <style>
 body{margin:0;font:18px -apple-system,Helvetica,sans-serif;background:#f6f7f9;height:100vh;overflow:hidden;color:#555}
 #n{position:fixed;left:16px;top:12px}
-#b{position:absolute;padding:14px 24px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 20px -apple-system,Helvetica,sans-serif;display:none}
+.b{position:absolute;padding:14px 24px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 20px -apple-system,Helvetica,sans-serif}
 #s{position:absolute;width:40px;height:40px;margin:-26px 0 0 -26px;border:6px solid #ddd;border-top-color:#888;border-radius:50%;animation:r .7s linear infinite;display:none}
 @keyframes r{to{transform:rotate(360deg)}}
 </style></head>
-<body><div id="n">shown 0 · clicked 0 · missed clicks 0</div><div id="s"></div><button id="b"></button>
+<body><div id="n">shown 0 · clicked 0 · missed clicks 0</div><div id="s"></div>
 <!-- the computer.state RPC carries these to the tests -->
 <input type="hidden" id="shown" value="0"><input type="hidden" id="hits" value="0"><input type="hidden" id="misses" value="0">
-<input type="hidden" id="marks" value="[]">
+<input type="hidden" id="after" value="0"><input type="hidden" id="marks" value="[]">
 <script>
-// T7: a blue button appears at a random place after a random pause, sometimes after a short
-// spinner as pages do while loading. Each paint of a button and each mousedown is marked on
-// the wall clock, so run_task can time screen change → action against the computer's log.
-const now = () => performance.timeOrigin + performance.now();
-const $ = id => document.getElementById(id);
-const words = ['Apple', 'Orange', 'Delta', 'Next', 'Continue', 'Open', 'Start', 'Go', 'Hello', 'Ready', 'Blue', 'Here'];
-const count = {shown: 0, hits: 0, misses: 0};
-window.__marks = [];
-function show() {
-  const b = $('b');
-  b.textContent = words[Math.floor(Math.random() * words.length)];
-  b.style.left = b.dataset.x + 'px'; b.style.top = b.dataset.y + 'px';
-  b.style.display = 'block';
-  const r = b.getBoundingClientRect();
-  count.shown++; update();
-  requestAnimationFrame(() => { __marks.push({kind: 'shown', t: now(), label: b.textContent, box: [r.left, r.top, r.right, r.bottom]}); update(); });
+function target(word, x, y) {  // T7: a big blue button
+  const b = document.createElement('button');
+  b.className = 'b'; b.textContent = word; b.style.left = x + 'px'; b.style.top = y + 'px';
+  document.body.appendChild(b);
+  return [b, b];
 }
-function next() {
-  const b = $('b'), s = $('s');
-  b.dataset.x = Math.round(40 + Math.random() * (innerWidth - 240));
-  b.dataset.y = Math.round(70 + Math.random() * (innerHeight - 160));
-  const spin = Math.random() < 0.4;
-  setTimeout(() => {
-    if (!spin) return show();
-    s.style.left = (+b.dataset.x + 50) + 'px'; s.style.top = (+b.dataset.y + 25) + 'px'; s.style.display = 'block';
-    setTimeout(() => { s.style.display = 'none'; show(); }, 300 + Math.random() * 500);
-  }, 600 + Math.random() * 900);
-}
-function update() {
-  $('n').textContent = `shown ${count.shown} · clicked ${count.hits} · missed clicks ${count.misses}`;
-  for (const k in count) $(k).value = count[k];
-  $('marks').value = JSON.stringify(__marks);
-}
-addEventListener('mousedown', e => {
-  const hit = e.target === $('b');
-  __marks.push({kind: 'down', t: now(), x: e.clientX, y: e.clientY, hit});
-  if (hit) { count.hits++; $('b').style.display = 'none'; next(); } else count.misses++;
-  update();
-}, true);
-next();
 </script>
+<script src="reaction.js"></script>
 </body></html>

@@ -98,3 +98,41 @@ def test_failed_command_is_decided_again_at_once(monkeypatch):
     # The screen did not change, so the next decision may use the same frame.
     out, sent = run(monkeypatch, ['type "Ada"', 'click "Full name"'], ["error"], repeat=False)
     assert sent == [['type "Ada"'], ['click "Full name"']] and calls[1] - calls[0] < 0.05
+
+
+def test_paused_goal_sends_nothing_until_resumed(monkeypatch):
+    # The user talks over a one-off goal: its next command waits until they have been heard.
+    sent: list[tuple[float, list[str]]] = []
+
+    async def step(http, url, jpeg, goal, history, model):
+        await asyncio.sleep(0.02)
+        line = 'click "Search"' if not history else "done"
+        return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append((time.time(), lines))
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
+
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer(None, time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        run = asyncio.create_task(ex.run("goal"))
+        await asyncio.sleep(0.005)
+        ex.pause()  # while the model decides its first command
+        await asyncio.sleep(0.3)
+        resumed = time.time()
+        ex.resume()
+        out = await run
+        feeder.cancel()
+        return resumed, out
+    resumed, out = asyncio.run(main())
+    assert out.startswith("done") and [lines for _, lines in sent] == [['click "Search"']] and sent[0][0] >= resumed

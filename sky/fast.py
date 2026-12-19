@@ -172,6 +172,9 @@ class FastExecutor:
         self._new = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._settled = 0.0  # only frames captured after this can show the effect of our last command
+        self._go = asyncio.Event()  # cleared while the user talks over a one-off goal (pause)
+        self._go.set()
+        self.repeat = False
         self.http: aiohttp.ClientSession | None = None
 
     def offer(self, frame, capture_ts: float) -> None:
@@ -187,6 +190,8 @@ class FastExecutor:
 
     async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
         self.stop()
+        self._go.set()
+        self.repeat = repeat
         self._task = asyncio.create_task(self._loop(goal, max_steps or self.max_steps, repeat))
         try:
             return await self._task
@@ -204,6 +209,13 @@ class FastExecutor:
     def stop(self) -> None:
         if self.busy:
             self._task.cancel()
+
+    def pause(self) -> None:
+        """No command goes out until resume() or a new goal; the model's next look waits too."""
+        self._go.clear()
+
+    def resume(self) -> None:
+        self._go.set()
 
     async def _next_frame(self, after: float, seen: np.ndarray | None, recheck: float) -> tuple[object, float, np.ndarray | None, bool]:
         """The newest frame captured after `after`; while the model waits (seen: what it last saw),
@@ -231,6 +243,7 @@ class FastExecutor:
         after, seen, recheck = self._settled, None, 0.0  # seen: what the model last answered "wait" to
         acted = time.time()
         while len(history) < max_steps:  # waiting on a loading page costs no step
+            await self._go.wait()
             if time.time() - acted > IDLE_S:
                 return f"stopped: nothing to do for {IDLE_S:.0f} s; done so far: " + ("; ".join(history) or "nothing")
             try:
@@ -252,6 +265,8 @@ class FastExecutor:
                 continue
             if s.line == "done":
                 return "done: " + ("; ".join(history) or "nothing was needed")
+            if not self._go.is_set():
+                continue  # decided while the user started talking: look again once they are heard
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)

@@ -27,7 +27,11 @@ FORM = "file://" + str(Path(__file__).parent / "pages" / "form.html")
 START = "file://" + str(Path(__file__).parent / "pages" / "start.html")
 WIKI = "https://en.wikipedia.org/wiki/"
 REACTION = "file://" + str(Path(__file__).parent / "pages" / "reaction.html")
-T7_REACTIONS = 30
+REACTION_SMALL = "file://" + str(Path(__file__).parent / "pages" / "reaction_small.html")
+T7_ROUNDS = 30
+# Screen change → action start, from Roy: 200 ms, never worse than 300.
+T7_BARS = {"p50_ms": 200, "p95_ms": 300, "max_ms": 300}
+SLOW_S = 4.0  # T4/T8: Wikipedia pages load this slowly until the last utterance, so it lands mid-task
 
 TASKS = {
     "t1": {"start": START, "timeout": 45,
@@ -50,11 +54,11 @@ TASKS = {
     "t3b": {"start": WIKI + "WebRTC", "timeout": 20,
             "steps": [(1, "open", WIKI + "Opus_(audio_format)"), (4, "say", "Go back.")],
             "ok": lambda s, ev: s["url"].endswith("/wiki/WebRTC")},
-    "t4": {"start": START, "timeout": 50,
+    "t4": {"start": START, "timeout": 50, "slow": r"wikipedia\.org",
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
-                     ("after_first_action+1.0", "say", "No, wait. Search for Raspberry Pi instead.")],
-           # lands on the new target, and nothing from the old plan runs once the correction is heard
-           "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/Raspberry_Pi$", s["url"]) and not old_plan_after(ev)},
+                     ("after_first_action+0.3", "say", "No, wait. Search for Raspberry Pi instead.")],
+           # lands on the new target; correction_check adds that the old plan was still running and none of it ran after
+           "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/Raspberry_Pi$", s["url"])},
     "t5": {"start": START, "timeout": 30,
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "user_input", None)],
@@ -63,11 +67,19 @@ TASKS = {
            "steps": [(2, "say", "Open Wikipedia and search for WebRTC."),
                      ("after_first_action+0.3", "esc", None)],
            "ok": lambda s, ev: True},
-    # Faster than you can react: one spoken request, then a click on every new button. The first
-    # button waits for the request; the run ends once T7_REACTIONS more were clicked.
-    "t7": {"start": REACTION, "timeout": 120,
+    # Faster than you can react: one spoken request, then a click on every new target. Targets
+    # come on their own schedule (tests/pages/reaction.js) until T7_ROUNDS more came after the first hit.
+    "t7": {"start": REACTION, "timeout": 150,
            "steps": [(2, "say", "Click the blue button every time it appears.")],
-           "ok": lambda s, ev: int(s["fields"].get("hits") or 0) > T7_REACTIONS},
+           "ok": lambda s, ev: int(s["fields"].get("after") or 0) >= T7_ROUNDS + 2},
+    # The same with targets of 16 px or less: a link, a checkbox, a toast's Undo.
+    "t7s": {"start": REACTION_SMALL, "timeout": 150,
+            "steps": [(2, "say", "Keep clicking every small link, checkbox or Undo link as soon as it appears.")],
+            "ok": lambda s, ev: int(s["fields"].get("after") or 0) >= T7_ROUNDS + 2},
+    # Spoken stop mid-task: judged by stop_check.
+    "t8": {"start": START, "timeout": 30, "slow": r"wikipedia\.org",
+           "steps": [(2, "say", "Open Wikipedia and search for WebRTC."), ("after_first_action+0.3", "say", "Stop.")],
+           "ok": lambda s, ev: True},
     # The browsing request comes while Claude Code (stand-in: 15 s) still works on the script.
     "dlg": {"start": START, "timeout": 45,
             "steps": [(2, "say", "Write me a Python script that renames screenshots by date."),
@@ -76,12 +88,38 @@ TASKS = {
 }
 
 
-def old_plan_after(events: list[dict]) -> list[dict]:
-    starts = [e["ts"] for e in events if e["kind"] == "speech_end"]
-    if len(starts) < 2:
-        return []
-    heard = starts[1]  # end of the correction
-    return [e for e in events if e["kind"] == "action" and e["start"] > heard + 0.5 and "webrtc" in e["line"].lower()]
+def correction_check(client: list[dict], agent: list[dict], urls: list[tuple[float, str]]) -> dict:
+    """T4. The correction counts only if it landed mid-task: the old plan had acted, and its page
+    was not reached, when the correction's speech ended. Once it is heard (speech end + 0.5 s),
+    no old-plan step may start: nothing sent before the agent's first new decision (a do, or a
+    model act), and nothing about WebRTC at all. A line already running may finish."""
+    ends = [e["ts"] for e in client if e["kind"] == "speech_end"]
+    if len(ends) < 2:
+        return {"mid_task": False, "old_plan_after": [], "note": "the correction was never spoken"}
+    heard = ends[1]
+    actions = [e for e in client if e["kind"] == "action"]
+    reached = next((ts for ts, u in urls if re.search(r"/wiki/WebRTC$", u)), float("inf"))
+    t_new = next((e["ts"] for e in agent if e["ts"] > heard and (e["kind"] == "do" or (
+        e["kind"] == "cmd_sent" and e["source"] == "model"))), float("inf"))
+    sent = {e["cmd_id"]: e["ts"] for e in agent if e["kind"] == "cmd_sent"}
+    old = [a["line"] for a in actions if a["start"] > heard + 0.5
+           and (sent.get(a["cmd_id"], 0) < t_new or "webrtc" in a["line"].lower())]
+    return {"mid_task": any(a["start"] < heard for a in actions) and reached > heard, "old_plan_after": old,
+            "new_plan_decided_s": round(t_new - heard, 2) if t_new < float("inf") else None}
+
+
+def stop_check(client: list[dict], urls: list[tuple[float, str]]) -> dict:
+    """T8: speech end of "Stop." → the computer has the stop, and no action starts after it. It
+    counts only mid-task: the request had acted and its page was not reached when the stop came."""
+    ends = [e["ts"] for e in client if e["kind"] == "speech_end"]
+    stops = [e["ts"] for e in client if e["kind"] == "stop_rpc"]
+    if len(ends) < 2 or not stops:
+        return {"mid_task": False, "stopped_ms": None, "actions_after_stop": [], "note": "no stop reached the computer"}
+    actions = [e for e in client if e["kind"] == "action"]
+    reached = next((ts for ts, u in urls if re.search(r"/wiki/WebRTC$", u)), float("inf"))
+    return {"mid_task": any(a["start"] < stops[0] for a in actions) and reached > stops[0],
+            "stopped_ms": round(1000 * (stops[0] - ends[1])),
+            "actions_after_stop": [a["line"] for a in actions if a["start"] > stops[0]]}
 
 
 def load(path: Path) -> list[dict]:
@@ -116,14 +154,26 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     room, backend, pc = await join(name, run_dir, headed, record, log)
 
     first_action: list[float] = []
+    spoken: list[float] = []  # speech ends, from the computer's mic thread
     orig = pc.log
 
     def tap(kind, **kw):
         if kind == "action" and not first_action:
             first_action.append(time.time())
+        if kind == "speech_end":
+            spoken.append(time.time())
         orig(kind, **kw)
 
     pc.log = tap
+    if t.get("slow"):
+        says = sum(step[1] == "say" for step in t["steps"])
+
+        async def slow(route):
+            if route.request.resource_type == "document" and len(spoken) < says:
+                await asyncio.sleep(SLOW_S)
+            await route.continue_()
+        await backend.page.route(re.compile(t["slow"]), slow)
+    urls: list[tuple[float, str]] = [(time.time(), "")]
     start = time.time()
     pending = list(t["steps"])
     stop_at: float | None = None
@@ -145,7 +195,9 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
                     log("sim_" + what)
                     await backend.simulate_user_input("stop" if what == "esc" else "input")
         state = await pc.state()
-        if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6", "dlg"):
+        if state["url"] != urls[-1][1]:
+            urls.append((time.time(), state["url"]))
+        if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6", "t8", "dlg"):
             stop_at = stop_at or time.time()
             if time.time() - stop_at > 2:  # let trailing actions land so the log is complete
                 break
@@ -162,50 +214,54 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     if name in ("t5", "t6"):
         verdict.update(takeover_check(events, agent, stop=name == "t6"))
         ok = verdict["ok"] = verdict["violations"] == 0
-    elif name == "t7":
+    elif name == "t4":
+        verdict.update(correction_check(events, agent, urls))
+        ok = verdict["ok"] = ok and verdict["mid_task"] and not verdict["old_plan_after"]
+    elif name == "t8":
+        verdict.update(stop_check(events, urls))
+        ok = verdict["ok"] = (verdict["mid_task"] and not verdict["actions_after_stop"]
+                              and verdict["stopped_ms"] is not None and verdict["stopped_ms"] <= 500)
+    elif name in ("t7", "t7s"):
         marks = await backend.page.evaluate("() => window.__marks")
         (run_dir / "marks.json").write_text(json.dumps(marks))
         verdict.update(reaction_check(marks, events, time.time()))
-        ok = verdict["ok"] = (verdict["reactions"] >= T7_REACTIONS and verdict["misclicks"] == 0
-                              and verdict["clicked"] >= 0.95)
+        ok = verdict["ok"] = (verdict["reactions"] + verdict["missed"] >= T7_ROUNDS and verdict["misclicks"] == 0
+                              and verdict["clicked"] >= 0.95
+                              and all(verdict[k] is not None and verdict[k] <= bar for k, bar in T7_BARS.items()))
     elif name == "dlg":
         verdict.update(delegation_check(agent))
-        ok = verdict["ok"] = ok and verdict["delegated"] and verdict["kept_helping"] and verdict["spoke_result"]
+        ok = verdict["ok"] = (ok and verdict["delegated"] and verdict["kept_helping"] and verdict["spoke_result"]
+                              and verdict["said_where"])
     (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
     await pc.close()
     return verdict
 
 
 def takeover_check(client: list[dict], agent: list[dict], stop: bool) -> dict:
-    """T is when the harness injected the user's input (not when the client noticed it).
-    A violation is an action starting after T from a command the agent sent before the model
-    could have seen any frame captured after T. After Esc twice (stop=True) no action may
-    start at all once the line in flight has finished."""
+    """T is when the harness injected the user's input (not when the client noticed it). The
+    user says nothing after it, so no agent action may start after T at all (the line running
+    at T may finish). After Esc twice (stop=True) the same, from the end of that line."""
     marks = [e["ts"] for e in client if e["kind"] in ("sim_user_input", "sim_esc")]
     if not marks:
         return {"violations": -1, "note": "harness never injected input"}
     t_in = marks[0]
-    seen = [e["ts"] for e in agent if e["kind"] == "frame_pushed" and e["frame_ts"] > t_in]
-    t_seen = seen[0] if seen else float("inf")
-    sent = {e["cmd_id"]: e["ts"] for e in agent if e["kind"] == "cmd_sent"}
     actions = [e for e in client if e["kind"] == "action"]
     in_flight_end = max([a["end"] for a in actions if a["start"] <= t_in <= a["end"]], default=t_in)
-    if stop:
-        bad = [a for a in actions if a["start"] > in_flight_end]
-    else:
-        bad = [a for a in actions if a["start"] > t_in and sent.get(a["cmd_id"], 0) < t_seen]
+    bad = [a for a in actions if a["start"] > (in_flight_end if stop else t_in)]
     registered = [e["at"] for e in client if e["kind"] in ("user_input", "user_stop") and e["at"] >= t_in - 0.01]
     return {"violations": len(bad), "bad_lines": [a["line"] for a in bad],
             "nacks": sum(e["kind"] == "cmd_nack" for e in client),
             "input_registered_ms": round(1000 * (registered[0] - t_in)) if registered else None,
             "in_flight_finished_ms": round(1000 * (in_flight_end - t_in)),
-            "actions_after_input": sum(a["start"] > t_in for a in actions)}
+            "actions_after_input": sum(a["start"] > t_in for a in actions),
+            "held": any(e["kind"] == "held" for e in agent),
+            "refused_by_agent": sum(e["kind"] == "cmd_held" for e in agent)}
 
 
 def reaction_check(marks: list[dict], client: list[dict], end: float) -> dict:
-    """Screen change → action start for every button after the first (which waited for the
-    spoken request): from the page's paint of the button to the start of the click that hit it.
-    A button shown in the last 2 s of the run had no fair chance and is left out."""
+    """Screen change → action start for every target after the first hit (the targets before it
+    waited for the spoken request): from the page's paint of the target to the start of the click
+    that hit it. A target shown in the last 2 s of the run had no fair chance and is left out."""
     shown = [m for m in marks if m["kind"] == "shown"]
     downs = [m for m in marks if m["kind"] == "down"]
     clicks = sorted(1000 * e["start"] for e in client if e["kind"] == "action" and e["line"].startswith("click"))
@@ -227,13 +283,13 @@ def reaction_check(marks: list[dict], client: list[dict], end: float) -> dict:
     return {"reactions": len(react), "missed": missed, "clicked": round(len(react) / n, 3) if n else 0.0,
             "misclicks": sum(not d["hit"] for d in downs),
             "change_to_action_ms": react, "change_to_mousedown_ms": to_mousedown,
-            "p50_ms": pct(react, .5), "p95_ms": pct(react, .95)}
+            "p50_ms": pct(react, .5), "p95_ms": pct(react, .95), "max_ms": max(react, default=None)}
 
 
 def delegation_check(agent: list[dict]) -> dict:
     """One hand-off for the script and none for the browsing request, a command for the browsing
     request (Gemini's own or the fast executor's) while Claude Code works, and the result spoken
-    once it is done."""
+    once it is done, with where its files really are (Sky's delegate folder, not the desktop)."""
     starts = [e for e in agent if e["kind"] == "delegate_start"]
     done = next((e for e in agent if e["kind"] == "delegate_done"), None)
     t0 = starts[0]["ts"] if starts else float("inf")
@@ -246,6 +302,7 @@ def delegation_check(agent: list[dict]) -> dict:
             "result": done and {k: done[k] for k in ("state", "seconds", "files")},
             "spoke_result": bool(done) and done["state"] == "done"
                             and any(ts > t1 and re.search(r"script|renam", text, re.I) for ts, text in said),
+            "said_where": any(ts > t1 and "delegate" in text.lower() for ts, text in said),
             "said": [f"{ts - t0:+.1f}s {text}" for ts, text in said]}
 
 
