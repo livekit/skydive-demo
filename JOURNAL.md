@@ -6,3 +6,4 @@
 - 02:20, lead: BRIEF written.
 - 02:45, lead: browser backend + computer client + agent + harness written. 1Password read timed out (needs Roy's approval); retry loop running in background. Model-free check (tests/check_client.py) passes: fill by label, 0-1000 coords, missing-label error, stale command nacked, fresh runs, Esc registered in 2 ms, after-stop nacked, scroll RPC round trip 32-49 ms. Committed.
 - 02:31, lead: 1Password retry loop ended without approval. Voice page checked in the built-in browser: joins the room, shows the computer's screen track (1280 wide, address bar drawn); mic blocked in the pane (expected) → page now reports it instead of throwing.
+- 02:35, worker: desktop backend done (sky/desktop.py, 604 lines), 86 pure tests pass, self-check names the app that needs the grant. Committed bb82f0e.

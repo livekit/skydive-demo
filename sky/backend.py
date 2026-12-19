@@ -29,9 +29,6 @@ class Backend(Protocol):
     async def execute(self, cmd: Command) -> str:
         """Run one command and return a short result for the model. Raise on failure."""
 
-    async def release(self) -> None:
-        """Release any held keys or buttons (called on takeover and stop)."""
-
     async def state(self) -> dict:
         """Facts for tests: url, title, scroll_y, form values, ..."""
 

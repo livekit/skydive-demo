@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+from collections import deque
 
 from google.genai import types
 from livekit import rtc
@@ -28,6 +29,7 @@ COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
 BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
+REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
 
@@ -58,15 +60,21 @@ class ScreenPump(vio.VideoInput):
         super().__init__(label="computer-screen")
         self.log = log
         self.latest: rtc.VideoFrame | None = None
-        self.latest_ts = 0.0
-        self.pushed_ts = 0.0  # receive time of the newest frame the model has been sent
+        self.latest_capture = 0.0
+        self.pushed: deque[tuple[float, float]] = deque(maxlen=64)  # (push time, capture time)
         self.last_push = 0.0
         self.last_act = 0.0
         self.new_frame = asyncio.Event()
 
-    def offer(self, frame: rtc.VideoFrame) -> None:
-        self.latest, self.latest_ts = frame, time.time()
+    def offer(self, frame: rtc.VideoFrame, capture_ts: float) -> None:
+        self.latest, self.latest_capture = frame, capture_ts
         self.new_frame.set()
+
+    def decision_ts(self, now: float) -> float:
+        """Capture time of the newest frame the model had for at least REACTION_S: a tool call
+        can't reflect a frame it received a moment ago."""
+        seen = [cap for push, cap in self.pushed if push <= now - REACTION_S]
+        return seen[-1] if seen else 0.0
 
     async def __anext__(self) -> rtc.VideoFrame:
         while True:
@@ -74,12 +82,13 @@ class ScreenPump(vio.VideoInput):
             fps = BURST_FPS if time.time() - self.last_act < BURST_S else BASE_FPS
             wait = self.last_push + 1 / fps - time.time()
             if wait > 0:
-                await asyncio.sleep(wait)
+                # Short sleeps so an action that starts a burst is noticed right away.
+                await asyncio.sleep(min(wait, 1 / BURST_FPS))
                 continue
             self.new_frame.clear()
             self.last_push = time.time()
-            self.pushed_ts = self.latest_ts
-            self.log("frame_pushed", frame_ts=self.latest_ts, fps=fps)
+            self.pushed.append((self.last_push, self.latest_capture))
+            self.log("frame_pushed", frame_ts=self.latest_capture, fps=fps)
             return self.latest
 
 
@@ -94,9 +103,10 @@ class Controller:
         ready = time.time()
         cid = uuid.uuid4().hex[:8]
         self.pump.last_act = ready
-        self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=self.pump.pushed_ts)
-        payload = {"cmd_id": cid, "lines": lines, "frame_ts": self.pump.pushed_ts or ready,
-                   "ready_ts": ready, "source": source}
+        # A spoken instant command is the user's fresh intent, not a reading of the screen.
+        frame_ts = ready if source == "instant" else self.pump.decision_ts(ready)
+        self.log("cmd_sent", cmd_id=cid, lines=lines, source=source, frame_ts=frame_ts)
+        payload = {"cmd_id": cid, "lines": lines, "frame_ts": frame_ts, "ready_ts": ready, "source": source}
         resp = await self.ctx.room.local_participant.perform_rpc(
             destination_identity=COMPUTER, method=RPC_ACT, payload=json.dumps(payload), response_timeout=60
         )
@@ -107,45 +117,57 @@ class Controller:
     async def act(self, lines: list[str]) -> str:
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
-        keys = {_key(line) for line in lines}
+        try:
+            keys = {_key(line) for line in lines}
+        except ValueError as e:
+            return f"Not run, bad command line: {e}"
         done, at = self.instant
         if keys <= done and time.time() - at < 3:
             return "Already done automatically."
-        for line in lines:
-            try:
-                parse_line(line)
-            except ValueError as e:
-                return f"Not run, bad command line: {e}"
         out = await self.send(lines, "model")
         return f"{out['status']}: " + "; ".join(out["results"])
 
     async def stop(self, why: str) -> None:
         self.paused = True
         self.log("stop", why=why)
+        try:
+            await self.ctx.room.local_participant.perform_rpc(
+                destination_identity=COMPUTER, method=RPC_STOP, payload=why, response_timeout=5
+            )
+        except Exception as e:
+            self.log("stop_rpc_failed", error=str(e))
         if self.session:
-            self.session.interrupt()
-        await self.ctx.room.local_participant.perform_rpc(
-            destination_identity=COMPUTER, method=RPC_STOP, payload=why, response_timeout=5
-        )
+            try:
+                self.session.interrupt()
+            except RuntimeError:
+                pass  # session not running yet or already closed
 
     async def on_transcript(self, text: str, final: bool) -> None:
         action = grammar.match(text)
         if action == grammar.STOP:
-            if not self.paused:
+            if not self.paused:  # stopping on an interim is safe, and every ms counts here
                 self.log("instant", text=text, action="stop", final=final)
                 await self.stop("spoken stop")
             return
-        if final and grammar.normalize(text):
+        if not final:
+            return  # "scroll down" may still become "scroll down to the comments"
+        if grammar.normalize(text):
             self.paused = False
         if action and time.time() - self.instant[1] > 1.5:
             self.instant = ({_key(line) for line in action}, time.time())
             self.log("instant", text=text, action=action, final=final)
-            await self.send(action, "instant")
+            asyncio.create_task(self._send_logged(action))
+
+    async def _send_logged(self, lines: list[str]) -> None:
+        try:
+            await self.send(lines, "instant")
+        except Exception as e:
+            self.log("instant_failed", error=str(e))
 
 
 def _key(line: str) -> str:
-    c = parse_line(line)
-    return f"{c.verb} {c.text or ''}".strip()
+    c = parse_line(line)  # amount included: "scroll down 5" from the model is not the instant "scroll down 1"
+    return " ".join(str(v) for v in (c.verb, c.target, c.text, c.amount, c.x, c.y) if v is not None).lower()
 
 
 class Sky(Agent):
@@ -164,7 +186,7 @@ class Sky(Agent):
 
 
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
-    dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=50)
+    dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
     stream = dg.stream()
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
@@ -180,7 +202,10 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 final = ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT
                 if text:
                     ctrl.log("stt", text=text, final=final)
-                    await ctrl.on_transcript(text, final)
+                    try:
+                        await ctrl.on_transcript(text, final)
+                    except Exception as e:  # one bad event must not end the instant route
+                        ctrl.log("instant_error", error=str(e))
             elif ev.type == stt.SpeechEventType.END_OF_SPEECH:
                 ctrl.log("stt_end_of_speech")
     finally:
@@ -219,6 +244,8 @@ async def entrypoint(ctx: JobContext) -> None:
         temperature=0.4,
         image_encode_options=images.EncodeOptions(format="JPEG", quality=80),
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
+        # One act at a time: a second call decided before the first result lands can repeat it.
+        tool_behavior=types.Behavior.BLOCKING,
         context_window_compression=types.ContextWindowCompressionConfig(
             trigger_tokens=100_000, sliding_window=types.SlidingWindow(target_tokens=60_000)
         ),
@@ -247,7 +274,8 @@ async def entrypoint(ctx: JobContext) -> None:
 
 async def _read_screen(track: rtc.Track, pump: ScreenPump) -> None:
     async for ev in rtc.VideoStream(track):
-        pump.offer(ev.frame)
+        md = getattr(ev, "metadata", None)
+        pump.offer(ev.frame, md.user_timestamp / 1e6 if md is not None and md.user_timestamp else time.time())
 
 
 if __name__ == "__main__":

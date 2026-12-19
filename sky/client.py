@@ -70,6 +70,9 @@ class Computer:
             video_encoding=rtc.VideoEncoding(max_bitrate=3_000_000, max_framerate=15),
             simulcast=False,
         )
+        # Each frame carries its capture time, so the agent can say exactly which screen a
+        # command was decided on.
+        opts.frame_metadata_features.append(rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP)
         await self.room.local_participant.publish_track(track, opts)
         if with_mic:
             self.mic = rtc.AudioSource(SAMPLE_RATE, 1)
@@ -90,15 +93,15 @@ class Computer:
     async def _on_frame(self, f: Frame) -> None:
         img = f.image.convert("RGBA")
         self.frame_size = img.size
-        self.video.capture_frame(rtc.VideoFrame(img.width, img.height, rtc.VideoBufferType.RGBA, img.tobytes()))
+        self.video.capture_frame(rtc.VideoFrame(img.width, img.height, rtc.VideoBufferType.RGBA, img.tobytes()),
+                                 metadata=rtc.FrameMetadata(user_timestamp=int(f.capture_ts * 1e6)))
         self.frames += 1
 
     async def _on_user_input(self, kind: str, ts: float) -> None:
-        self.last_input_ts = ts
+        self.last_input_ts = max(self.last_input_ts, ts)
         if kind == "stop":
-            self.stop_ts = ts
-        await self.backend.release()
-        self.log("user_" + kind, at=ts)
+            self.stop_ts = max(self.stop_ts, ts)
+        self.log("user_" + kind, at=ts, what=getattr(self.backend, "last_input_what", ""))
         await self.room.local_participant.publish_data(
             json.dumps({"type": "stop" if kind == "stop" else "user_input", "ts": ts}),
             reliable=True, topic=TOPIC_EVENTS,
@@ -152,12 +155,19 @@ class Computer:
 
     async def _rpc_stop(self, data: rtc.RpcInvocationData) -> str:
         self.stop_ts = time.time()
-        await self.backend.release()
         self.log("stop_rpc", reason=data.payload)
         return "stopped"
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
-        return json.dumps(await self.backend.state())
+        return json.dumps(await self.state())
+
+    async def state(self) -> dict:
+        for _ in range(20):
+            try:
+                return await self.backend.state()
+            except Exception:  # page mid-navigation
+                await asyncio.sleep(0.2)
+        return await self.backend.state()
 
     async def _mic_loop(self) -> None:
         # Real-time paced 10 ms frames: silence unless an utterance is queued.

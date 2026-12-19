@@ -96,6 +96,31 @@ async def main() -> None:
     r = await act(['click "Submit registration"'], frame_ts=before)
     checks["after_stop_nacked"] = r["status"] == "nack"
 
+    # Input while a command is running must stop its remaining lines (verifier repro 1).
+    await pc.backend.page.reload()
+    await asyncio.sleep(1)
+    pc.stop_ts = pc.last_input_ts = 0.0
+    task = asyncio.create_task(act(['wait 1500', 'click "Submit registration"'], frame_ts=time.time()))
+    await asyncio.sleep(0.5)
+    await pc.backend.simulate_user_input("input")
+    r = await task
+    s = await state()
+    checks["input_mid_command_stops_rest"] = r["status"] == "nack" and not s["submitted"]
+    task = asyncio.create_task(act(['wait 1500', 'click "Submit registration"'], frame_ts=time.time()))
+    await asyncio.sleep(0.5)
+    await pc.backend.simulate_user_input("stop")
+    r = await task
+    s = await state()
+    checks["esc_mid_command_stops_rest"] = r["status"] == "nack" and not s["submitted"]
+    # Our own clicks, keys and scrolls must not count as the user (no false takeovers).
+    before_inputs = pc.last_input_ts
+    r = await act(['click "Full name"', 'type "x"', 'press backspace', 'press escape', 'press escape',
+                   'scroll down 1', 'click 500 500'], frame_ts=time.time())
+    checks["own_actions_not_user"] = r["status"] == "ok" and pc.last_input_ts == before_inputs
+    r = await act(['click "Training"'], frame_ts=time.time())
+    s = await state()
+    checks["select_option_by_name"] = r["status"] == "ok" and s["fields"]["track"] == "Training"
+
     # Instant-style command latency: RPC round trip for a scroll on a long page.
     await act(['open https://en.wikipedia.org/wiki/WebRTC'])
     await asyncio.sleep(2)

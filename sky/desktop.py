@@ -209,7 +209,9 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
 
 def permissions() -> dict[str, bool]:
     """Whether this process has each permission. Never prompts."""
-    return {"Screen Recording": bool(Q.CGPreflightScreenCaptureAccess()), "Accessibility": bool(AS.AXIsProcessTrusted())}
+    # Input Monitoring is what lets the listen-only tap see key events, so Esc twice depends on it.
+    return {"Screen Recording": bool(Q.CGPreflightScreenCaptureAccess()), "Accessibility": bool(AS.AXIsProcessTrusted()),
+            "Input Monitoring": bool(Q.CGPreflightListenEventAccess())}
 
 
 def _pointer() -> tuple[float, float]:
@@ -433,6 +435,7 @@ class DesktopBackend:
         return event
 
     def _user_input(self, kind: str, ts: float) -> None:
+        self._last_input = ts
         task = self._loop.create_task(self._on_user_input(kind, ts))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -473,8 +476,15 @@ class DesktopBackend:
         for m in reversed(mods):
             self._key(m, False)
 
+    def _check_takeover(self, since: float) -> None:
+        # A long line must not keep typing into whatever the user just focused.
+        if getattr(self, "_last_input", 0.0) > since:
+            raise RuntimeError("interrupted: the user took over")
+
     async def _type(self, text: str) -> None:
+        start = time.time()
         for seg in type_segments(text):
+            self._check_takeover(start)
             if isinstance(seg, int):
                 self._key(seg, True)
                 self._key(seg, False)
@@ -489,7 +499,9 @@ class DesktopBackend:
         if frame and not _contains(frame, _pointer()):
             self._mouse(Q.kCGEventMouseMoved, *center(frame))
         step = -100 if direction == "down" else 100
+        start = time.time()
         for _ in range(max(1, round(amount * 5))):
+            self._check_takeover(start)
             self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
             await asyncio.sleep(0.015)
 
@@ -582,7 +594,8 @@ def check() -> int:
 
     app = _responsible_app()
     name = os.path.basename(app).removesuffix(".app")
-    panes = {"Screen Recording": ("Screen & System Audio Recording", "Privacy_ScreenCapture"), "Accessibility": ("Accessibility", "Privacy_Accessibility")}
+    panes = {"Screen Recording": ("Screen & System Audio Recording", "Privacy_ScreenCapture"), "Accessibility": ("Accessibility", "Privacy_Accessibility"),
+             "Input Monitoring": ("Input Monitoring", "Privacy_ListenEvent")}
     print(f"\nmacOS checks these permissions against the app that launched this process:\n  {name}  ({app})\n\nTo grant them:")
     step = 0
     for perm, ok in perms.items():

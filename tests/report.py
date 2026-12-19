@@ -35,23 +35,26 @@ def main(root: str) -> None:
         v = json.loads((run / "verdict.json").read_text())
         verdicts.setdefault(v["task"], []).append(v.get("ok", False))
         ev = load(run / "client.jsonl")
+        starts = [e["ts"] for e in ev if e["kind"] == "speech_start"]
         ends = [e["ts"] for e in ev if e["kind"] == "speech_end"]
         src = {e["cmd_id"]: e.get("source") for e in ev if e["kind"] == "cmd_recv"}
+        recv = {e["cmd_id"]: e["ts"] for e in ev if e["kind"] == "cmd_recv"}
         actions = [e for e in ev if e["kind"] == "action"]
-        for end in ends:
-            nxt = [a for a in actions if a["start"] > end - 3.0]  # model may act before speech ends
+        for k, (s0, end) in enumerate(zip(starts, ends)):
+            # Utterance k owns commands received after it began and before the next one began;
+            # a negative latency means the agent acted before the user finished speaking.
+            s1 = starts[k + 1] if k + 1 < len(starts) else float("inf")
+            mine = [a for a in actions if s0 < recv.get(a["cmd_id"], 0) < s1]
             for kind in ("instant", "model"):
-                first = [a for a in nxt if src.get(a["cmd_id"]) == kind]
+                first = [a for a in mine if src.get(a["cmd_id"]) == kind]
                 if first:
                     speech_to_action[kind].append(1000 * (first[0]["start"] - end))
         for e in ev:
             if e["kind"] == "cmd_done" and src.get(e["cmd_id"]) == "model" and e["status"] == "ok":
                 for k in split:
                     split[k].append(e["timing"][k])
-        stops = [e["at"] for e in ev if e["kind"] == "user_stop"]
-        if stops:
-            after = [a["end"] for a in actions if a["start"] <= stops[0] <= a["end"]]
-            stop_to_block.append(1000 * (max(after) - stops[0]) if after else 0.0)
+        if "in_flight_finished_ms" in v and v["task"] == "t6":
+            stop_to_block.append(v["in_flight_finished_ms"])
 
     lines = ["| Task | Passed |", "| --- | --- |"]
     for t, oks in sorted(verdicts.items()):
@@ -61,7 +64,7 @@ def main(root: str) -> None:
         lines.append(f"| speech end → first {k} action | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
     for k, xs in split.items():
         lines.append(f"| model command {k} | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
-    lines.append(f"| Esc×2 → executor idle | {pct(stop_to_block, .5)} | {pct(stop_to_block, .95)} | {len(stop_to_block)} |")
+    lines.append(f"| Esc×2 → last running line done | {pct(stop_to_block, .5)} | {pct(stop_to_block, .95)} | {len(stop_to_block)} |")
     print("\n".join(lines))
     summary = {"verdicts": verdicts, "speech_to_action": speech_to_action, "split": split,
                "stop_to_block": stop_to_block,

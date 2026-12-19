@@ -453,5 +453,5 @@ def test_wait(backend):
 
 
 def test_permissions_never_prompt_and_report_bools():
-    assert set(d.permissions()) == {"Screen Recording", "Accessibility"}
+    assert set(d.permissions()) == {"Screen Recording", "Accessibility", "Input Monitoring"}
     assert all(isinstance(v, bool) for v in d.permissions().values())

@@ -7,7 +7,7 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 - [x] Protocol between agent and computer client (lead)
 - [x] Computer client, browser backend: screen track, RPC executor, takeover, timings (lead) — tests/check_client.py passes
 - [~] Agent: Gemini Live + video sampler + tools + instant grammar + stale-frame guard (lead) — written, not yet run (needs keys)
-- [ ] Desktop backend: capture, CGEvent injection, event tap, permission self-check (worker)
+- [x] Desktop backend: capture, CGEvent injection, event tap, permission self-check (worker) — 86 pure tests pass; live run needs your permissions
 - [x] Voice web page + run.sh (lead) — page joins the room and shows the computer's screen; mic untested (blocked in the built-in browser)
 - [ ] Test harness: say → WAV → mic track, T1–T4, takeover tests, latency table (lead)
 - [ ] Verifier pass, fixes, re-verify (verifier)
@@ -18,8 +18,11 @@ Next for you: approve the 1Password prompt on screen (the op CLI reading the Gem
 2. Python computer client instead of a Swift app: same LiveKit protocol, hours faster to build and test. A Swift client is a later polish step.
 3. Local `livekit-server --dev` instead of a LiveKit Cloud project. Switching costs a URL and key.
 4. Gemini 4 Live as the model (route A). Self-hosted route B is out of scope for this run.
+5. Click coordinates from the model are 0-1000 normalized (Gemini's native convention), mapped to frame pixels by the client. Switching to pixel coordinates is a one-line change in client.py.
+6. Desktop-mode worker's choices (16, listed in its report) accepted as is; notable: label clicks set AXManualAccessibility on the frontmost app (Chrome turns on its accessibility tree), scroll counts as user input, and the agent's cursor is drawn into frames.
 
 ## Waiting on you
+- Desktop mode (optional, for driving your real Mac): open Terminal (not the Claude app, whose grant is tied to a versioned Claude Code path), grant Terminal both System Settings > Privacy & Security > Screen & System Audio Recording and > Accessibility, restart Terminal, then `cd ~/Desktop/livekit/skydive-demo && python -m sky.desktop --check` should say OK, then `./run.sh desktop`.
 - 1Password approval for `op read 'op://staging environment/inference/gemini_api_key'` and `.../deepgram_api_key`. The first read at 02:23 UTC timed out; the second retry loop also got no approval. Now `scripts/await_keys_and_start_agent.sh` retries once a minute for up to 7 hours and starts the agent the moment you approve; the tests start right after.
 
 ## Running jobs and resources

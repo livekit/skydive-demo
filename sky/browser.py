@@ -28,25 +28,34 @@ KEYS = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "option": "Alt", "shift": "Shift",
 }
 
-# Reports real user input to Python. Moves with zero movement are Chrome's synthetic
-# hover updates after a scroll, not a person.
+# Reports real user input to Python. Our own CDP input is trusted too, so we announce each
+# injected event first (__skyExp) and skip exactly those. Moves with zero movement are
+# Chrome's synthetic hover updates after a scroll, not a person.
 SPY_JS = """
 (() => {
   if (window.__skySpy) return; window.__skySpy = true;
-  const report = (k) => window.__skyUserInput && window.__skyUserInput(k, Date.now() / 1000);
+  const report = (k, e) => window.__skyUserInput && window.__skyUserInput(k, Date.now() / 1000, `${e.type} ${e.key || ''} ${e.clientX ?? ''},${e.clientY ?? ''}`);
+  // Wheel events arrive after CDP returns, so several announcements may be live at once.
+  const ours = e => (window.__skyExp || []).some(x => performance.now() <= x.until && (e.type === 'keydown'
+    ? x.keys.includes(e.key)
+    : !!x.pt && Math.abs(e.clientX - x.pt[0]) <= 3 && Math.abs(e.clientY - x.pt[1]) <= 3));
   let lastMove = 0, lastEsc = 0;
   addEventListener('mousemove', e => {
-    if (!e.movementX && !e.movementY) return;
-    const t = performance.now(); if (t - lastMove < 100) return; lastMove = t; report('input');
+    if ((!e.movementX && !e.movementY) || ours(e)) return;
+    const t = performance.now(); if (t - lastMove < 100) return; lastMove = t; report('input', e);
   }, {capture: true, passive: true});
-  addEventListener('mousedown', () => report('input'), true);
-  addEventListener('wheel', () => report('input'), {capture: true, passive: true});
+  addEventListener('mousedown', e => { if (!ours(e)) report('input', e); }, true);
+  addEventListener('wheel', e => { if (!ours(e)) report('input', e); }, {capture: true, passive: true});
   addEventListener('keydown', e => {
-    if (e.key === 'Escape') { const t = performance.now(); if (t - lastEsc < 1000) { report('stop'); return; } lastEsc = t; }
-    report('input');
+    if (ours(e)) return;
+    if (e.key === 'Escape') { const t = performance.now(); if (t - lastEsc < 1000) { report('stop', e); return; } lastEsc = t; }
+    report('input', e);
   }, true);
 })();
 """
+
+EXPECT_JS = """([pt, keys]) => { const now = performance.now();
+  window.__skyExp = (window.__skyExp || []).filter(x => x.until > now).concat([{pt, keys, until: now + 800}]); }"""
 
 # Finds the visible element that best matches a spoken label, scrolls it into view and
 # returns its box, in one round trip.
@@ -81,6 +90,20 @@ FIND_JS = """
     const r = el.getBoundingClientRect();
     if (r.top >= 0 && r.bottom <= innerHeight) score += 0.25;
     if (score > bestScore) { best = el; bestScore = score; }
+  }
+  // Native <select> popups never appear in the screencast, so options are picked by name.
+  let opt = null;
+  for (const sel of document.querySelectorAll('select')) {
+    if (!visible(sel)) continue;
+    for (const o of sel.options) {
+      const t = norm(o.text), score = t === want ? 3.6 : (t.includes(want) && want.length > 2 ? 1.6 : 0);
+      if (score > bestScore) { bestScore = score; opt = [sel, o]; best = null; }
+    }
+  }
+  if (opt) {
+    const [sel, o] = opt; sel.value = o.value;
+    sel.dispatchEvent(new Event('input', {bubbles: true})); sel.dispatchEvent(new Event('change', {bubbles: true}));
+    return {found: true, selected: true, desc: `${o.text} in ${sel.name || sel.id || 'select'}`};
   }
   if (!best) return {found: false, seen: [...new Set(seen)].slice(0, 15)};
   best.scrollIntoView({block: 'nearest', inline: 'nearest'});
@@ -118,8 +141,6 @@ class BrowserBackend:
         self.start_url = start_url
         self.record_dir = record_dir
         self._font = _font(18)
-        self._executing = False
-        self._exec_end = 0.0
         self._last_page: Image.Image | None = None
         self._last_emit = 0.0
         self._tasks: list[asyncio.Task] = []
@@ -181,12 +202,15 @@ class BrowserBackend:
         frame.paste(self._last_page, (0, BAR))
         await self._on_frame(Frame(frame, self._last_emit))
 
-    async def _dom_input(self, _source, kind: str, ts: float) -> None:
-        # Our own CDP input also arrives here as trusted events; skip anything during or
-        # just after a command we are running.
-        if self._executing or time.time() - self._exec_end < 0.2:
-            return
+    async def _dom_input(self, _source, kind: str, ts: float, what: str = "") -> None:
+        self.last_input_what = what
         await self._on_user_input("stop" if kind == "stop" else "input", ts)
+
+    async def _expect(self, pt: tuple[float, float] | None = None, keys: list[str] | None = None) -> None:
+        try:
+            await self.page.evaluate(EXPECT_JS, [list(pt) if pt else None, keys or []])
+        except Exception:
+            pass  # page mid-navigation: no input events will reach it either
 
     async def _cursor(self, x: float, y: float) -> None:
         try:
@@ -195,14 +219,6 @@ class BrowserBackend:
             pass  # page mid-navigation; the ring is cosmetic
 
     async def execute(self, cmd: Command) -> str:
-        self._executing = True
-        try:
-            return await self._run(cmd)
-        finally:
-            self._executing = False
-            self._exec_end = time.time()
-
-    async def _run(self, cmd: Command) -> str:
         p = self.page
         if cmd.verb in ("click", "double"):
             if cmd.x is not None:
@@ -213,8 +229,11 @@ class BrowserBackend:
                 r = await p.evaluate(FIND_JS, cmd.target)
                 if not r["found"]:
                     raise ValueError(f"nothing visible matches {cmd.target!r}; visible: {r['seen']}")
+                if r.get("selected"):
+                    return f"selected {r['desc']!r}"
                 x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
             await self._cursor(x, y)
+            await self._expect((x, y))
             if cmd.verb == "double":
                 await p.mouse.dblclick(x, y)
             else:
@@ -224,10 +243,13 @@ class BrowserBackend:
             await p.keyboard.insert_text(cmd.text)
             return f"typed {cmd.text!r}"
         if cmd.verb == "press":
-            chord = "+".join(KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+"))
+            keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
+            chord = "+".join(keys)
+            await self._expect(keys=keys + [k.upper() for k in keys if len(k) == 1] + [" "] * (keys[-1] == "Space"))
             await p.keyboard.press(chord)
             return f"pressed {chord}"
         if cmd.verb == "scroll":
+            await self._expect((W / 2, H / 2))
             await p.mouse.move(W / 2, H / 2)
             await p.mouse.wheel(0, (1 if cmd.text == "down" else -1) * 500 * cmd.amount)
             return f"scrolled {cmd.text} {cmd.amount:g}"
@@ -244,11 +266,6 @@ class BrowserBackend:
             await asyncio.sleep(cmd.amount / 1000)
             return f"waited {cmd.amount:g} ms"
         raise ValueError(f"unsupported {cmd.verb}")
-
-    async def release(self) -> None:
-        for key in ("Meta", "Control", "Alt", "Shift"):
-            await self.page.keyboard.up(key)
-        await self.page.mouse.up()
 
     async def state(self) -> dict:
         info = await self.page.evaluate(
