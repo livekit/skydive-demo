@@ -92,3 +92,9 @@ def test_wait_on_a_new_screen_gets_a_second_look(monkeypatch):
     out, sent = run(monkeypatch, ["wait", "wait", "click 1 1"], [], repeat=False,
                     thumb=lambda frame: np.full((2, 2), 0.0 if time.time() < t0 + 0.15 else 100.0))
     assert sent == [["click 1 1"]] and calls[2] - calls[1] < 0.5
+
+
+def test_failed_command_is_decided_again_at_once(monkeypatch):
+    # The screen did not change, so the next decision may use the same frame.
+    out, sent = run(monkeypatch, ['type "Ada"', 'click "Full name"'], ["error"], repeat=False)
+    assert sent == [['type "Ada"'], ['click "Full name"']] and calls[1] - calls[0] < 0.05

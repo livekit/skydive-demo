@@ -183,7 +183,7 @@ class FastExecutor:
         if self.http is None:
             self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         async with self.http.get(f"{self.url}/health") as r:
-            await r.read()
+            r.raise_for_status()  # a stopped GPU's tunnel still answers, with an error
 
     async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
         self.stop()
@@ -270,6 +270,11 @@ class FastExecutor:
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             if not repeat and len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
                 return f"stuck: {history[-1]} had no visible effect {REPEATS} times; " + "; ".join(history[:-REPEATS])
+            if out["status"] == "error" and len(out["results"]) == 1:
+                # Nothing ran (type with no field focused, a label not on screen): the screen the model
+                # saw is still the current one, so decide again now rather than wait up to 1 s for a frame.
+                after = ts - 1e-3
+                continue
             t = out["timing"]
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.
