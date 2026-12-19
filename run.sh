@@ -1,30 +1,60 @@
 #!/usr/bin/env bash
 # Start the whole demo on this Mac:  ./run.sh browser   or   ./run.sh desktop
-# Then open http://localhost:8765, press "Start talking" and talk.
+# Then open http://localhost:8765, press "Start talking" and talk. Ctrl-C stops the page and
+# the computer; the LiveKit server and the agent keep running for the next start.
+# Extra arguments go to the computer client, e.g.  ./run.sh browser --headless --record-dir out/rec
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE=${1:-browser}
+shift || true
+export SKY_ROOM=${SKY_ROOM:-skydive} SKY_WEB_PORT=${SKY_WEB_PORT:-8765}
+export LIVEKIT_URL=ws://localhost:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret
 source .venv/bin/activate
-source env.sh
 mkdir -p out/live
 
 pgrep -f "livekit-server --dev" >/dev/null || { livekit-server --dev > out/server.log 2>&1 & sleep 1; }
-pgrep -f "sky.agent start" >/dev/null || { python -m sky.agent start > out/agent.log 2>&1 & }
+# env.sh asks 1Password for the model keys, so only when the agent has to be started.
+pgrep -f "sky.agent start" >/dev/null || { (source env.sh; exec python -m sky.agent start) > out/agent.log 2>&1 & }
+
+# A computer or page server left from an earlier start would hold the room or the port.
+# SIGINT, like Ctrl-C, lets the old computer close its browser.
+pkill -INT -f "sky.client .*--room $SKY_ROOM( |$)" || true
+for pid in $(lsof -ti "tcp:$SKY_WEB_PORT" -sTCP:LISTEN || true); do
+  cmd=$(ps -o command= -p "$pid")
+  [[ $cmd == *web.server* ]] || { echo "port $SKY_WEB_PORT is taken by: $cmd"; exit 1; }
+  kill "$pid"
+done
+for _ in $(seq 50); do
+  pgrep -f "sky.client .*--room $SKY_ROOM( |$)" >/dev/null || lsof -ti "tcp:$SKY_WEB_PORT" -sTCP:LISTEN >/dev/null || break
+  sleep 0.2
+done
+pkill -KILL -f "sky.client .*--room $SKY_ROOM( |$)" || true
+
+# The agent is dispatched only when a room is created, so start from a fresh room.
+python -c "
+import asyncio, os
+from livekit import api
+async def main():
+    async with api.LiveKitAPI('http://localhost:7880', 'devkey', 'secret') as lk:
+        await lk.room.delete_room(api.DeleteRoomRequest(room=os.environ['SKY_ROOM']))
+asyncio.run(main())" 2>/dev/null || true
+
+# Job control puts each background process in its own process group, so Ctrl-C reaches only
+# this script. The client then gets SIGINT alone and closes its browser itself; with the
+# terminal's SIGINT, Playwright's driver dies under it (traceback, unsaved recording).
+set -m
+CLIENT=
 python -m web.server > out/web.log 2>&1 &
 WEB=$!
-trap 'kill $WEB 2>/dev/null' EXIT
-
+stop() { set +e; [ -n "$CLIENT" ] && kill -INT $CLIENT 2>/dev/null && wait $CLIENT; kill $WEB 2>/dev/null; }
+trap stop EXIT
+trap exit INT TERM HUP
+echo "voice page: http://localhost:$SKY_WEB_PORT"
 if [ "$MODE" = desktop ]; then
   python -m sky.desktop --check
 fi
-# Agents are auto-dispatched only when a room is created, so start from a fresh room.
-python -c "
-import asyncio
-from livekit import api
-async def main():
-    lk = api.LiveKitAPI('http://localhost:7880', 'devkey', 'secret')
-    await lk.room.delete_room(api.DeleteRoomRequest(room='skydive'))
-    await lk.aclose()
-asyncio.run(main())" 2>/dev/null || true
-echo "voice page: http://localhost:8765"
-python -m sky.client --backend "$MODE" --room skydive --start-url https://www.google.com --log out/live/client.jsonl
+python -m sky.client --backend "$MODE" --room "$SKY_ROOM" --start-url https://www.google.com \
+  --log out/live/client.jsonl "$@" &
+CLIENT=$!
+set +m  # groups are set; skip bash's job notices
+wait $CLIENT
