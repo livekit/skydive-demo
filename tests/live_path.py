@@ -306,7 +306,7 @@ async def _speech(page: VoicePage, n: int):
 async def stop_scenario(page: VoicePage, rs: RunSh, nth: int, how: str, res: dict) -> None:
     """Speech nth asks for a new search, then the user stops it from the page: the STOP button
     the moment the first command reaches the computer (mid-task), or Esc Esc right after the
-    speech ends (before the agent acts). After that no action may start, beyond a line in flight."""
+    speech ends (before the agent acts). Once the computer has the stop no action may start."""
     sp = await wait_for(lambda: _speech(page, nth), 90)
     if not sp:
         res["error"] = "no speech heard"
@@ -332,14 +332,18 @@ async def stop_scenario(page: VoicePage, rs: RunSh, nth: int, how: str, res: dic
     client = load(rs.client_log)
     agent = load(ROOT / "out/agent" / f"{rs.room}.jsonl")
     actions = [e for e in client if e["kind"] == "action" and e["start"] >= end - 0.5]
-    in_flight_end = max([a["end"] for a in actions if a["start"] <= t_stop <= a["end"]], default=t_stop)
-    after = [a["line"] for a in actions if a["start"] > in_flight_end]
     stop_rpc = [e for e in client if e["kind"] == "stop_rpc" and e["ts"] >= t_stop]
+    # Lines that start while the stop is on the wire (~50 ms) may finish; once the computer has
+    # the stop, nothing may start.
+    t_recv = stop_rpc[0]["ts"] if stop_rpc else t_stop
+    after = [a["line"] for a in actions if a["start"] > t_recv]
+    on_wire = [f'{a["line"]} -> {a["result"]}' for a in actions if t_stop < a["start"] <= t_recv]
     agent_stop = [e for e in agent if e["kind"] == "stop" and e["ts"] >= t_stop]
     snap = await page.snap()
     st = await page.computer_state() or {}
     res.update({
         "actions_before_stop": [f'{a["line"]} -> {a["result"]}' for a in actions if a["start"] <= t_stop],
+        "started_while_stop_on_wire": on_wire,
         "actions_after_stop": after,
         "computer_got_stop_ms": round(1000 * (stop_rpc[0]["ts"] - t_stop)) if stop_rpc else None,
         "agent_got_stop_ms": round(1000 * (agent_stop[0]["ts"] - t_stop)) if agent_stop else None,
