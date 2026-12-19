@@ -56,8 +56,12 @@ $('join').onclick = async () => {
     if (text.trim()) line(who === 'you' ? 'u' : 'a', `${who}: ${text}`);
   });
   await room.connect(url, token);
-  await room.localParticipant.setMicrophoneEnabled(true);
-  $('status').textContent = 'connected — just talk';
+  try {
+    await room.localParticipant.setMicrophoneEnabled(true);
+    $('status').textContent = 'connected — just talk';
+  } catch (e) {
+    $('status').textContent = 'connected, but the microphone is blocked: ' + e.message;
+  }
   $('join').disabled = true; $('mute').disabled = false; $('stop').disabled = false;
 };
 $('mute').onclick = async () => {

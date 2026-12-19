@@ -1,0 +1,604 @@
+"""macOS desktop backend: ScreenCaptureKit frames, CGEvent input, accessibility label clicks, takeover tap.
+
+Needs Screen Recording and Accessibility for the app that launched this process.
+`python -m sky.desktop --check` says which are missing and how to grant them, without prompting.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ctypes
+import difflib
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+import ApplicationServices as AS
+import objc
+import Quartz as Q
+import ScreenCaptureKit as SCK
+from AppKit import NSWorkspace
+from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttachmentsArray, CMTimeMake
+from Foundation import NSURL, NSArray, NSObject
+from PIL import Image, ImageChops
+
+from .backend import Frame, OnFrame, OnUserInput
+from .protocol import Command
+
+log = logging.getLogger(__name__)
+
+MAGIC = 0x5C7D  # kCGEventSourceUserData on every event we post, so the takeover tap skips them
+LONG_EDGE = 1280
+
+# ---- pure logic (no permissions needed, unit tested) ----
+
+# Index is the kVK_ANSI_* virtual keycode; \0 marks codes that are not plain characters.
+_ANSI = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`"
+KEYCODES = {c: i for i, c in enumerate(_ANSI) if c != "\0"} | {
+    "enter": 36, "return": 36, "tab": 48, "space": 49, "backspace": 51, "delete": 117,
+    "esc": 53, "escape": 53, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "left": 123, "right": 124, "down": 125, "up": 126,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+    "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+}
+_CMD, _CTRL, _ALT, _SHIFT = (55, Q.kCGEventFlagMaskCommand), (59, Q.kCGEventFlagMaskControl), (58, Q.kCGEventFlagMaskAlternate), (56, Q.kCGEventFlagMaskShift)
+MODIFIERS = {
+    "cmd": _CMD, "command": _CMD, "meta": _CMD,
+    "ctrl": _CTRL, "control": _CTRL,
+    "alt": _ALT, "option": _ALT, "opt": _ALT,
+    "shift": _SHIFT,
+}
+
+
+def parse_chord(chord: str) -> tuple[list[int], int, int]:
+    """'cmd+shift+t' -> (modifier keycodes, keycode, event flags). Accepts Playwright names like ArrowDown."""
+    *mods, key = (p.strip().lower().replace("_", "") for p in chord.split("+"))
+    codes, flags = [], 0
+    for m in mods:
+        if m not in MODIFIERS:
+            raise ValueError(f"unknown modifier {m!r} in {chord!r}, use cmd, ctrl, alt or shift")
+        codes.append(MODIFIERS[m][0])
+        flags |= MODIFIERS[m][1]
+    key = key.removeprefix("arrow")
+    if key not in KEYCODES:
+        raise ValueError(f"unknown key {key!r} in {chord!r}")
+    return codes, KEYCODES[key], flags
+
+
+def type_segments(text: str, max_units: int = 20) -> list[str | int]:
+    """Unicode-string chunks of at most max_units UTF-16 units (the CGEvent limit); newline and tab become keycodes."""
+    out: list[str | int] = []
+    chunk, units = "", 0
+    for ch in text:
+        if ch in "\n\t":
+            if chunk:
+                out.append(chunk)
+                chunk, units = "", 0
+            out.append(KEYCODES["enter" if ch == "\n" else "tab"])
+            continue
+        n = 2 if ord(ch) > 0xFFFF else 1
+        if units + n > max_units:
+            out.append(chunk)
+            chunk, units = "", 0
+        chunk += ch
+        units += n
+    if chunk:
+        out.append(chunk)
+    return out
+
+
+def capture_size(width_pt: float, height_pt: float, scale: float, long_edge: int = LONG_EDGE) -> tuple[int, int]:
+    """Frame size for a display: its native pixels, downscaled (never up) so the long edge fits long_edge."""
+    w, h = width_pt * scale, height_pt * scale
+    k = min(1.0, long_edge / max(w, h))
+    return round(w * k), round(h * k)
+
+
+def frame_to_screen(x: float, y: float, display: tuple, frame: tuple) -> tuple[float, float]:
+    """Frame pixel -> global screen point. display is (x, y, w, h) in points, frame is (w, h) in pixels."""
+    dx, dy, dw, dh = display
+    return dx + x * dw / frame[0], dy + y * dh / frame[1]
+
+
+def screen_to_frame(x: float, y: float, display: tuple, frame: tuple) -> tuple[float, float]:
+    dx, dy, dw, dh = display
+    return (x - dx) * frame[0] / dw, (y - dy) * frame[1] / dh
+
+
+def luma_thumb(img: Image.Image) -> Image.Image:
+    return img.reduce(8).convert("L")
+
+
+def frame_changed(prev: Image.Image | None, cur: Image.Image, threshold: int = 8) -> bool:
+    """True when any 8x8 cell's mean brightness moved more than threshold (0-255): a typed letter does, noise does not."""
+    return prev is None or ImageChops.difference(prev, cur).getextrema()[1] > threshold
+
+
+class DoublePress:
+    """Fires on the second press within `window` seconds; a third press starts over."""
+
+    def __init__(self, window: float = 1.0):
+        self.window, self.last = window, None
+
+    def press(self, ts: float) -> bool:
+        fired = self.last is not None and ts - self.last <= self.window
+        self.last = None if fired else ts
+        return fired
+
+
+INTERACTIVE = {
+    "AXButton", "AXLink", "AXTextField", "AXSearchField", "AXTextArea", "AXComboBox", "AXMenuItem",
+    "AXMenuBarItem", "AXCheckBox", "AXPopUpButton", "AXRadioButton", "AXTab",
+}
+# An editable field's value is what the user typed, not its label.
+EDITABLE = {"AXTextField", "AXSearchField", "AXTextArea", "AXComboBox"}
+
+
+def _norm(s: str) -> str:
+    return " ".join(s.split()).casefold()
+
+
+def node_labels(node: dict) -> list[str]:
+    keys = ("title", "description", "placeholder", "value", "help")
+    if node.get("role") in EDITABLE:
+        keys = ("title", "description", "placeholder", "help")
+    return [node[k] for k in keys if node.get(k)]
+
+
+def _contains(rect: tuple, point: tuple) -> bool:
+    x, y, w, h = rect
+    return x <= point[0] < x + w and y <= point[1] < y + h
+
+
+def center(rect: tuple) -> tuple[float, float]:
+    x, y, w, h = rect
+    return x + w / 2, y + h / 2
+
+
+def bfs(roots, expand, max_nodes: int = 2000, budget_s: float = 0.15):
+    """Yield expand(node) breadth-first under each root in turn, within max_nodes and budget_s seconds."""
+    deadline = time.monotonic() + budget_s
+    count = 0
+    for root in roots:
+        queue = deque([root])
+        while queue and count < max_nodes and time.monotonic() < deadline:
+            node = expand(queue.popleft())
+            count += 1
+            yield node
+            queue.extend(node["children"])
+
+
+def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
+    """Best node for label: visible before offscreen, exact before substring, interactive before not,
+    first in BFS order on ties. Raises ValueError with the closest visible labels when nothing matches."""
+    want = _norm(label)
+    best, best_key, seen = None, None, {}
+    for node in nodes:
+        texts = node_labels(node)
+        if not texts:
+            continue
+        frame = node.get("frame")
+        visible = bool(frame) and frame[2] > 0 and frame[3] > 0 and any(_contains(r, center(frame)) for r in visible_rects)
+        if visible:
+            seen.setdefault(_norm(texts[0]), texts[0])
+        normed = [_norm(t) for t in texts]
+        exact = want in normed
+        if not exact and not any(want in t for t in normed):
+            continue
+        key = (visible, exact, node.get("role") in INTERACTIVE)
+        if best_key is None or key > best_key:
+            best, best_key = node, key
+            if all(key):
+                break
+    if best is None:
+        close = difflib.get_close_matches(want, list(seen), n=10, cutoff=0)
+        hint = ", ".join(f'"{seen[c]}"' for c in close) or "none (the app exposes no labels)"
+        raise ValueError(f'no element labeled "{label}"; closest visible labels: {hint}')
+    if not best_key[0]:
+        raise ValueError(f'"{label}" is outside the visible window, scroll to it first')
+    return best
+
+
+# ---- macOS glue ----
+
+
+def permissions() -> dict[str, bool]:
+    """Whether this process has each permission. Never prompts."""
+    return {"Screen Recording": bool(Q.CGPreflightScreenCaptureAccess()), "Accessibility": bool(AS.AXIsProcessTrusted())}
+
+
+def _pointer() -> tuple[float, float]:
+    p = Q.CGEventGetLocation(Q.CGEventCreate(None))
+    return p.x, p.y
+
+
+def _display_under_pointer() -> tuple[int, tuple, float]:
+    _, ids, n = Q.CGGetDisplaysWithPoint(_pointer(), 1, None, None)
+    did = ids[0] if n else Q.CGMainDisplayID()
+    b = Q.CGDisplayBounds(did)
+    mode = Q.CGDisplayCopyDisplayMode(did)
+    scale = Q.CGDisplayModeGetPixelWidth(mode) / Q.CGDisplayModeGetWidth(mode)
+    return did, (b.origin.x, b.origin.y, b.size.width, b.size.height), scale
+
+
+def pixel_buffer_to_image(pb) -> Image.Image:
+    """32BGRA CVPixelBuffer -> RGB PIL image (copied, so the buffer can go back to the pool)."""
+    Q.CVPixelBufferLockBaseAddress(pb, Q.kCVPixelBufferLock_ReadOnly)
+    w, h, stride = Q.CVPixelBufferGetWidth(pb), Q.CVPixelBufferGetHeight(pb), Q.CVPixelBufferGetBytesPerRow(pb)
+    data = bytes(Q.CVPixelBufferGetBaseAddress(pb).as_buffer(stride * h))
+    Q.CVPixelBufferUnlockBaseAddress(pb, Q.kCVPixelBufferLock_ReadOnly)
+    return Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", stride, 1)
+
+
+async def _completion(method, *args):
+    """Await an Objective-C call whose last argument is a completion handler ending in an NSError."""
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+
+    def handler(*res):
+        err = res[-1]
+        if err:
+            loop.call_soon_threadsafe(fut.set_exception, RuntimeError(str(err.localizedDescription())))
+        else:
+            loop.call_soon_threadsafe(fut.set_result, res[0] if len(res) > 1 else None)
+
+    method(*args, handler)
+    return await fut
+
+
+def _ax(el, attr: str):
+    err, value = AS.AXUIElementCopyAttributeValue(el, attr, None)
+    return None if err else value
+
+
+def _ax_struct(value, kind):
+    if Q.CFGetTypeID(value) == AS.AXValueGetTypeID():
+        ok, out = AS.AXValueGetValue(value, kind, None)
+        return out if ok else None
+
+
+_AX_ATTRS = ["AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue", "AXHelp", "AXPosition", "AXSize", "AXChildren"]
+
+
+def _ax_node(el) -> dict:
+    # One IPC round trip per node instead of nine; failed attributes come back as AXError values.
+    err, values = AS.AXUIElementCopyMultipleAttributeValues(el, _AX_ATTRS, 0, None)
+    if err:  # the element went away mid-walk
+        return {"children": []}
+    role, title, desc, placeholder, value, help_ = (v if isinstance(v, str) else None for v in values[:6])
+    pos, size, kids = values[6:]
+    pos, size = _ax_struct(pos, AS.kAXValueCGPointType), _ax_struct(size, AS.kAXValueCGSizeType)
+    return {
+        "role": role, "title": title, "description": desc, "placeholder": placeholder, "value": value, "help": help_,
+        "frame": (pos.x, pos.y, size.width, size.height) if pos and size else None,
+        # Closed menus would spend the node budget on hundreds of items nobody can see.
+        "children": list(kids) if isinstance(kids, NSArray) and role != "AXMenuBarItem" else [],
+    }
+
+
+def _frontmost():
+    """(app element, app name, focused window element or None) via accessibility.
+    NSWorkspace.frontmostApplication goes stale without a running Cocoa run loop, so it is not used."""
+    app = _ax(AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
+    if app is None:
+        raise RuntimeError("cannot reach the frontmost app over accessibility (permission missing?)")
+    return app, _ax(app, "AXTitle"), _ax(app, "AXFocusedWindow")
+
+
+def _find(label: str) -> dict:
+    app, _, window = _frontmost()
+    # Chromium and Electron build their web accessibility tree only after a client asks for it.
+    AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    roots = [r for r in (window, _ax(app, "AXMenuBar")) if r is not None]
+    rects = [f for f in (_ax_node(r)["frame"] for r in roots) if f]
+    return match_element(bfs(roots, _ax_node), label, rects)
+
+
+def _focused_window_frame():
+    window = _frontmost()[2]
+    return None if window is None else _ax_node(window).get("frame")
+
+
+class _StreamOutput(NSObject, protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")]):
+    def stream_didOutputSampleBuffer_ofType_(self, stream, sample, kind):
+        self.on_sample(sample)
+
+    def stream_didStopWithError_(self, stream, error):
+        log.warning("screen capture stopped: %s", error.localizedDescription())
+
+
+_MOVES = {Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDragged, Q.kCGEventRightMouseDragged, Q.kCGEventScrollWheel}
+_TAP_EVENTS = _MOVES | {Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCGEventOtherMouseDown, Q.kCGEventKeyDown}
+
+
+class DesktopBackend:
+    """Backend for the real Mac: the display under the pointer at construction time."""
+
+    def __init__(self):
+        self.display_id, self.display, scale = _display_under_pointer()
+        self.frame_size = capture_size(self.display[2], self.display[3], scale)
+        self._src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+        # Default suppression mutes the user's real mouse for 0.25 s after each event we post.
+        Q.CGEventSourceSetLocalEventsSuppressionInterval(self._src, 0.0)
+        # A hung app would otherwise block each accessibility call for 6 s.
+        AS.AXUIElementSetMessagingTimeout(AS.AXUIElementCreateSystemWide(), 1.0)
+        self._esc = DoublePress()
+        self._last_move = 0.0
+        self._latest = None
+        self._fresh = asyncio.Event()
+        self._tasks: set[asyncio.Task] = set()
+        self._loop = self._stream = self._output = self._tap = self._tap_loop = self._pump_task = None
+
+    async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
+        missing = [name for name, ok in permissions().items() if not ok]
+        if missing:
+            raise RuntimeError(f"missing macOS permission: {', '.join(missing)}. Run: python -m sky.desktop --check")
+        self._loop = asyncio.get_running_loop()
+        self._on_user_input = on_user_input
+
+        content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
+        display = next(d for d in content.displays() if d.displayID() == self.display_id)
+        cfg = SCK.SCStreamConfiguration.alloc().init()
+        cfg.setWidth_(self.frame_size[0])
+        cfg.setHeight_(self.frame_size[1])
+        cfg.setMinimumFrameInterval_(CMTimeMake(1, 4))
+        cfg.setPixelFormat_(Q.kCVPixelFormatType_32BGRA)
+        cfg.setShowsCursor_(True)
+        self._output = _StreamOutput.new()
+        self._output.on_sample = self._on_sample
+        flt = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, [])
+        self._stream = SCK.SCStream.alloc().initWithFilter_configuration_delegate_(flt, cfg, self._output)
+        ok, err = self._stream.addStreamOutput_type_sampleHandlerQueue_error_(self._output, SCK.SCStreamOutputTypeScreen, None, None)
+        if not ok:
+            raise RuntimeError(f"cannot add stream output: {err}")
+        await _completion(self._stream.startCaptureWithCompletionHandler_)
+        self._pump_task = self._loop.create_task(self._pump(on_frame))
+        self._start_tap()
+
+    def _on_sample(self, sample) -> None:
+        # Runs on a ScreenCaptureKit queue. Idle frames (nothing changed) carry no image.
+        ts = time.time()
+        info = CMSampleBufferGetSampleAttachmentsArray(sample, False)
+        if not info or info[0].get(SCK.SCStreamFrameInfoStatus) != SCK.SCFrameStatusComplete:
+            return
+        img = pixel_buffer_to_image(CMSampleBufferGetImageBuffer(sample))
+        # Clicks are mapped through frame_size, so the image must be exactly that size.
+        if img.size != self.frame_size:
+            img = img.resize(self.frame_size)
+        self._loop.call_soon_threadsafe(self._on_capture, img, ts)
+
+    def _on_capture(self, img: Image.Image, ts: float) -> None:
+        self._latest = (img, ts)
+        self._fresh.set()
+
+    async def _pump(self, on_frame: OnFrame) -> None:
+        """Send a frame when it visibly changed (ScreenCaptureKit caps arrivals at 4 fps), and at least once a second."""
+        await self._fresh.wait()
+        sent, sent_at = None, 0.0
+        while True:
+            self._fresh.clear()
+            img, ts = self._latest
+            thumb, now = luma_thumb(img), time.time()
+            if frame_changed(sent, thumb):
+                sent, sent_at = thumb, now
+                await on_frame(Frame(img, capture_ts=ts))
+            elif now - sent_at >= 1.0:
+                # Unchanged since capture, so the screen still looks like this now.
+                sent_at = now
+                await on_frame(Frame(img, capture_ts=now))
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._fresh.wait(), max(0.01, sent_at + 1.0 - time.time()))
+
+    def _start_tap(self) -> None:
+        mask = 0
+        for t in _TAP_EVENTS:
+            mask |= Q.CGEventMaskBit(t)
+        self._tap = Q.CGEventTapCreate(Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionListenOnly, mask, self._on_tap, None)
+        if self._tap is None:
+            raise RuntimeError("cannot create the input event tap; grant Accessibility (python -m sky.desktop --check)")
+        source = Q.CFMachPortCreateRunLoopSource(None, self._tap, 0)
+        ready = threading.Event()
+
+        def run():
+            self._tap_loop = Q.CFRunLoopGetCurrent()
+            Q.CFRunLoopAddSource(self._tap_loop, source, Q.kCFRunLoopCommonModes)
+            Q.CGEventTapEnable(self._tap, True)
+            ready.set()
+            Q.CFRunLoopRun()
+
+        threading.Thread(target=run, name="desktop-input-tap", daemon=True).start()
+        ready.wait()
+
+    def _on_tap(self, proxy, etype, event, refcon):
+        # Runs on the tap thread.
+        if etype == Q.kCGEventTapDisabledByTimeout:  # the system drops slow taps; a Python callback can be slow
+            Q.CGEventTapEnable(self._tap, True)
+            return event
+        if Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == MAGIC:
+            return event
+        ts = time.time()
+        if etype in _MOVES:
+            # A moving mouse fires ~120 events a second; one per 100 ms is plenty to mark a takeover.
+            if ts - self._last_move < 0.1:
+                return event
+            self._last_move = ts
+        esc = etype == Q.kCGEventKeyDown and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) == KEYCODES["esc"]
+        kind = "stop" if esc and self._esc.press(ts) else "input"
+        self._loop.call_soon_threadsafe(self._user_input, kind, ts)
+        return event
+
+    def _user_input(self, kind: str, ts: float) -> None:
+        task = self._loop.create_task(self._on_user_input(kind, ts))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    # ---- input ----
+
+    def _post(self, event) -> None:
+        Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MAGIC)
+        Q.CGEventPost(Q.kCGHIDEventTap, event)
+
+    def _mouse(self, kind: int, x: float, y: float, clicks: int = 1) -> None:
+        event = Q.CGEventCreateMouseEvent(self._src, kind, (x, y), Q.kCGMouseButtonLeft)
+        Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, clicks)
+        self._post(event)
+
+    def _key(self, code: int, down: bool, flags: int = 0, text: str | None = None) -> None:
+        event = Q.CGEventCreateKeyboardEvent(self._src, code, down)
+        Q.CGEventSetFlags(event, flags)
+        if text:
+            Q.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
+        self._post(event)
+
+    async def _click(self, x: float, y: float, count: int) -> None:
+        x0, y0 = _pointer()
+        for i in range(1, 9):
+            self._mouse(Q.kCGEventMouseMoved, x0 + (x - x0) * i / 8, y0 + (y - y0) * i / 8)
+            await asyncio.sleep(0.01)
+        for n in range(1, count + 1):
+            self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
+            self._mouse(Q.kCGEventLeftMouseUp, x, y, n)
+
+    def _press(self, chord: str) -> None:
+        mods, key, flags = parse_chord(chord)
+        for m in mods:
+            self._key(m, True, flags)
+        self._key(key, True, flags)
+        self._key(key, False, flags)
+        for m in reversed(mods):
+            self._key(m, False)
+
+    async def _type(self, text: str) -> None:
+        for seg in type_segments(text):
+            if isinstance(seg, int):
+                self._key(seg, True)
+                self._key(seg, False)
+            else:
+                self._key(0, True, text=seg)
+                self._key(0, False, text=seg)
+            await asyncio.sleep(0.01)
+
+    async def _scroll(self, direction: str, amount: float) -> None:
+        # Wheel events go to the window under the pointer, which may not be the app the model is working in.
+        frame = await asyncio.to_thread(_focused_window_frame)
+        if frame and not _contains(frame, _pointer()):
+            self._mouse(Q.kCGEventMouseMoved, *center(frame))
+        step = -100 if direction == "down" else 100
+        for _ in range(max(1, round(amount * 5))):
+            self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
+            await asyncio.sleep(0.015)
+
+    async def execute(self, cmd: Command) -> str:
+        match cmd.verb:
+            case "click" | "double":
+                count, done = (2, "double-clicked") if cmd.verb == "double" else (1, "clicked")
+                if cmd.target is None:
+                    fw, fh = self.frame_size
+                    if not (0 <= cmd.x < fw and 0 <= cmd.y < fh):
+                        raise ValueError(f"({cmd.x:.0f}, {cmd.y:.0f}) is outside the {fw}x{fh} frame")
+                    await self._click(*frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size), count)
+                    return f"{done} at ({cmd.x:.0f}, {cmd.y:.0f})"
+                node = await asyncio.to_thread(_find, cmd.target)
+                x, y = center(node["frame"])
+                await self._click(x, y, count)
+                fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
+                return f'{done} {node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
+            case "type":
+                await self._type(cmd.text)
+                return f"typed {len(cmd.text)} chars"
+            case "press":
+                self._press(cmd.text)
+                return f"pressed {cmd.text}"
+            case "scroll":
+                await self._scroll(cmd.text, cmd.amount)
+                return f"scrolled {cmd.text} {cmd.amount:g}"
+            case "open":
+                if not NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(cmd.target)):
+                    raise RuntimeError(f"could not open {cmd.target}")
+                return f"opened {cmd.target}"
+            case "back" | "forward":
+                self._press("cmd+[" if cmd.verb == "back" else "cmd+]")
+                return cmd.verb
+            case "wait":
+                await asyncio.sleep(cmd.amount / 1000)
+                return f"waited {cmd.amount:.0f} ms"
+        raise ValueError(f"unsupported verb {cmd.verb!r}")
+
+    async def release(self) -> None:
+        """Nothing to do: every down event is followed by its up event in the same synchronous step,
+        so no key or button stays held across an await where a takeover could interrupt."""
+
+    async def state(self) -> dict:
+        def app_and_title():
+            _, app, window = _frontmost()
+            return app, None if window is None else _ax(window, "AXTitle")
+
+        app, title = await asyncio.to_thread(app_and_title)
+        x, y = screen_to_frame(*_pointer(), self.display, self.frame_size)
+        return {"app": app, "title": title, "pointer": [round(x), round(y)]}
+
+    async def close(self) -> None:
+        if self._tap is not None:
+            Q.CGEventTapEnable(self._tap, False)
+            Q.CFMachPortInvalidate(self._tap)
+            Q.CFRunLoopStop(self._tap_loop)
+        if self._pump_task is not None:
+            self._pump_task.cancel()
+        if self._stream is not None:
+            # Fails when the stream already stopped on its own (display sleep, permission revoked).
+            with contextlib.suppress(RuntimeError):
+                await _completion(self._stream.stopCaptureWithCompletionHandler_)
+
+
+# ---- self-check ----
+
+_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?"
+
+
+def _responsible_app() -> str:
+    """Path of the app macOS checks permissions against: Terminal, iTerm, Claude Code's own bundle, ..."""
+    # Private but read-only libsystem call; it names exactly the process TCC charges, which a parent walk can miss.
+    fn = getattr(ctypes.CDLL(None), "responsibility_get_pid_responsible_for_pid", None)
+    pid = fn(os.getpid()) if fn else os.getppid()
+    path = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return path[: path.index(".app/") + 4] if ".app/" in path else path
+
+
+def check() -> int:
+    perms = permissions()
+    for name, ok in perms.items():
+        print(f"{name:<18} {'granted' if ok else 'MISSING'}")
+    did, (x, y, w, h), scale = _display_under_pointer()
+    fw, fh = capture_size(w, h, scale)
+    print(f"Display {did} at ({x:.0f}, {y:.0f}): {w:.0f}x{h:.0f} pt @{scale:g}x, frames {fw}x{fh} px")
+    if all(perms.values()):
+        print("\nDesktop mode is ready.")
+        return 0
+
+    app = _responsible_app()
+    name = os.path.basename(app).removesuffix(".app")
+    panes = {"Screen Recording": ("Screen & System Audio Recording", "Privacy_ScreenCapture"), "Accessibility": ("Accessibility", "Privacy_Accessibility")}
+    print(f"\nmacOS checks these permissions against the app that launched this process:\n  {name}  ({app})\n\nTo grant them:")
+    step = 0
+    for perm, ok in perms.items():
+        if ok:
+            continue
+        pane, anchor = panes[perm]
+        step += 1
+        print(f"  {step}. System Settings > Privacy & Security > {pane}: turn on \"{name}\".")
+        print("     If it is not listed, click +, press Cmd+Shift+G, paste the path above and click Open.")
+        print(f"     Shortcut: open \"{_SETTINGS}{anchor}\"")
+    print(f"  {step + 1}. Quit and reopen {name} (Screen Recording only takes effect after a restart),")
+    print("     then run again: python -m sky.desktop --check")
+    return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--check"]:
+        sys.exit("usage: python -m sky.desktop --check")
+    sys.exit(check())
