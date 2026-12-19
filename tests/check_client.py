@@ -108,10 +108,15 @@ async def main() -> None:
     checks["input_mid_command_stops_rest"] = r["status"] == "nack" and not s["submitted"]
     task = asyncio.create_task(act(['wait 1500', 'click "Submit registration"'], frame_ts=time.time()))
     await asyncio.sleep(0.5)
+    t_esc = time.time()
     await pc.backend.simulate_user_input("stop")
     r = await task
     s = await state()
     checks["esc_mid_command_stops_rest"] = r["status"] == "nack" and not s["submitted"]
+    checks["esc_cuts_running_line_ms"] = round(1000 * (time.time() - t_esc))
+    # A real agent in the room answers the Esc with its own stop RPC a moment later, which
+    # rightly refuses anything decided before it.
+    await asyncio.sleep(0.5)
     # Our own clicks, keys and scrolls must not count as the user (no false takeovers).
     before_inputs = pc.last_input_ts
     r = await act(['click "Full name"', 'type "x"', 'press backspace', 'press escape', 'press escape',

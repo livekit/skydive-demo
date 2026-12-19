@@ -58,6 +58,7 @@ class Computer:
         self.last_input_ts = 0.0
         self.stop_ts = 0.0
         self.lock = asyncio.Lock()
+        self.running: asyncio.Task | None = None
         self.frames = 0
         self.mic: rtc.AudioSource | None = None
 
@@ -75,7 +76,7 @@ class Computer:
         opts.frame_metadata_features.append(rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP)
         await self.room.local_participant.publish_track(track, opts)
         if with_mic:
-            self.mic = rtc.AudioSource(SAMPLE_RATE, 1)
+            self.mic = rtc.AudioSource(SAMPLE_RATE, 1, queue_size_ms=100)
             mic = rtc.LocalAudioTrack.create_audio_track("mic", self.mic)
             await self.room.local_participant.publish_track(
                 mic, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
@@ -101,6 +102,8 @@ class Computer:
         self.last_input_ts = max(self.last_input_ts, ts)
         if kind == "stop":
             self.stop_ts = max(self.stop_ts, ts)
+            if self.running:
+                self.running.cancel()
         self.log("user_" + kind, at=ts, what=getattr(self.backend, "last_input_what", ""))
         await self.room.local_participant.publish_data(
             json.dumps({"type": "stop" if kind == "stop" else "user_input", "ts": ts}),
@@ -136,7 +139,14 @@ class Computer:
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
-                    res = await self.backend.execute(cmd)
+                    self.running = asyncio.create_task(self.backend.execute(cmd))
+                    await asyncio.wait([self.running])
+                    if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
+                        status = "nack"
+                        results.append("stopped by the user in the middle of this line")
+                        self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result="stopped")
+                        break
+                    res = self.running.result()
                     self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res)
                     results.append(res)
                 except Exception as e:
@@ -155,6 +165,8 @@ class Computer:
 
     async def _rpc_stop(self, data: rtc.RpcInvocationData) -> str:
         self.stop_ts = time.time()
+        if self.running:
+            self.running.cancel()
         self.log("stop_rpc", reason=data.payload)
         return "stopped"
 

@@ -267,7 +267,11 @@ class BrowserBackend:
             await p.mouse.wheel(0, (1 if cmd.text == "down" else -1) * 500 * cmd.amount)
             return f"scrolled {cmd.text} {cmd.amount:g}"
         if cmd.verb == "open":
-            await p.goto(cmd.target, wait_until="commit", timeout=15000)
+            try:
+                await p.goto(cmd.target, wait_until="commit", timeout=15000)
+            except asyncio.CancelledError:  # stopped by the user: the browser would keep loading
+                await self._cdp.send("Page.stopLoading")
+                raise
             return f"opened {cmd.target}"
         if cmd.verb == "back":
             await p.go_back(wait_until="commit", timeout=10000)
