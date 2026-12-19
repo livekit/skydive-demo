@@ -76,9 +76,9 @@ def load(path: Path) -> list[dict]:
 
 
 async def join(name: str, run_dir: Path, headed: bool, record: bool, log: EventLog):
-    """The server dispatches the agent only when a room is created, and skips the dispatch when
-    the worker reports full CPU ("no servers available"), which happens on this busy Mac. So a
-    room the agent hasn't joined in 15 s is abandoned for a fresh one."""
+    """The server dispatches the agent only when a room is created, and a skipped dispatch never
+    comes back (it skipped them while the worker reported full CPU). So a room the agent hasn't
+    joined in 15 s is abandoned for a fresh one."""
     for _ in range(4):
         room = f"t-{name}-{int(time.time() * 1000) % 10_000_000}"
         backend = BrowserBackend(headless=not headed, start_url=TASKS[name]["start"],
