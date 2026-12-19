@@ -331,4 +331,5 @@ if __name__ == "__main__":
     # One local demo machine that other work keeps near 100% CPU: the server routes jobs by
     # (1 - load), and slow imports blew the 10 s process-init timeout, so rooms got no agent.
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, load_fnc=lambda *_: 0.0, load_threshold=float("inf"),
-                              initialize_process_timeout=60, num_idle_processes=2))
+                              initialize_process_timeout=60, num_idle_processes=2,
+                              port=0))  # a draining old worker keeps 8081 until its rooms end
