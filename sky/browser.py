@@ -23,6 +23,19 @@ from .protocol import Command
 W, H = 1280, 800
 BAR = 40
 
+# Beyond backend.RISKY_WORDS (shared with the desktop backend): controls that give money away, book,
+# bid, reply, post, share or throw something away, which verifier 3 got through as plain buttons, and
+# the wastebasket glyphs of icon-only delete buttons (emoji, and Font Awesome's private-use ones).
+RISKY = RISKY_WORDS + (
+    r"|\b(donat\w*|withdraw\w*|deposit|refund|subscribe|book|booking|reserve|bid|reply|tweet|retweet|repost|share"
+    r"|discard|clear (all|history|data|cache|cookies|everything|chat|conversation|inbox|cart)|archive|invite|vote"
+    r"|block|report|spam|sign(?![- ]?(in|up|on)\b))\b"
+    r"|🗑|🚮|\uf1f8|\uf2ed|\uf014|寄付|捐|退款|订阅|訂閱|購読|预订|預訂|予約|回复|回覆|返信|分享|共有|存档|アーカイブ|清除"
+    r"|丢弃|破棄|签署|署名|出金|提现|提款|入札|出价")
+# Cyrillic and Greek letters drawn like Latin ones: "Dеlete" with a Cyrillic е reads as Delete.
+LOOKALIKES = dict(zip("аеорсухіјѕԁһӏԛԝАВЕКМНОРСТХУІЈЅαοενρτικχυΑΒΕΖΗΙΚΜΝΟΡΤΥΧı",
+                      "aeopcyxijsdhlqwABEKMHOPCTXYIJSaoevptikxuABEZHIKMNOPTYXi"))
+
 KEYS = {
     "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape", "tab": "Tab",
     "space": "Space", "backspace": "Backspace", "delete": "Delete", "up": "ArrowUp",
@@ -39,6 +52,12 @@ SPY_JS = """
 (() => {
   if (window.__skySpy) return; window.__skySpy = true;
   const send = window.__skyUserInput || (ev => window.__skyUserInput(ev));  // kept: a page may overwrite it
+  // Which elements run a script on change, input or click: one that submits makes a checkbox or an
+  // option a send button (GATE_JS).
+  const L = Symbol.for('sky.listeners'), add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, fn, ...rest) {
+    if (fn && /^(change|input|click)$/.test(type) && this instanceof Element) (this[L] ||= []).push(fn);
+    return add.call(this, type, fn, ...rest); };
   const toTop = (x, y) => { let w = window;
     try { while (w !== w.top) { const fe = w.frameElement; if (!fe) return null;
       const r = fe.getBoundingClientRect(), s = fe.ownerDocument.defaultView.getComputedStyle(fe);
@@ -63,14 +82,52 @@ SPY_JS = """
 # The safety rules, judged on the element itself: what a click on it, or a key while it has focus,
 # would set off, or null. Runs in the element's own frame.
 GATE_JS = """
-const RISKY = new RegExp(""" + json.dumps(RISKY_WORDS) + """, 'i');
+const RISKY = new RegExp(""" + json.dumps(RISKY) + """, 'i');
+const LOOKALIKES = """ + json.dumps(LOOKALIKES) + """;
 const EMBED = 'inside an embedded page from another site, which this computer cannot check';
 const WIDGET = /^(button|link|menuitem|menuitemcheckbox|menuitemradio|tab|option|switch|checkbox|radio|treeitem)$/;
 const FIELD_ROLE = /^(textbox|searchbox|combobox|checkbox|radio|switch|option|listbox|spinbutton|slider)$/;
 const TEXT = /^(text|email|password|search|tel|url|number|date|datetime-local|month|week|time)$/;
-const squash = s => (s || '').replace(/[\\u00ad\\u200b-\\u200d\\u2060\\ufeff]/g, '').replace(/\\s+/g, ' ').trim();
+// Invisible format characters (U+2063, soft hyphens, zero-width joiners) split a word for the regex, not the eye.
+const squash = s => (s || '').replace(/\\p{Cf}/gu, '').replace(/\\s+/g, ' ').trim();
+// What a label reads as: full-width and styled letters made plain, accents and look-alikes dropped.
+const fold = s => s.normalize('NFKD').replace(/(?<=[a-z])\\p{Mn}+/giu, '').normalize('NFKC')
+  .replace(/[\\u0370-\\u052f\\u0131]/g, c => LOOKALIKES[c] || c);
+const risky = t => RISKY.test(fold(t));
+// An icon-only control names its picture in a class, an icon name or a file name ("fa-trash", "icon_delete").
+const ICON = /\\b(trash|bin|delete|remove|garbage|wastebasket|erase|destroy|discard|danger|destructive)\\b/i;
+// A script on a checkbox or a select that sends the form or a request (a page's own words for it).
+const SENDS = /submit|fetch\\s*\\(|XMLHttpRequest|sendBeacon|\\.post\\s*\\(|ajax/i;
+const LISTENERS = Symbol.for('sky.listeners'), ID = Symbol.for('sky.id');
+const CODE = /\\b(otp|one[- ]?time|verification|verify|passcode|2fa|mfa|totp|code|pin)\\b/i;
+const NOT_CODE = /post(al)?[ _-]?code|zip|promo|coupon|discount|gift|voucher|area[ _-]?code|country[ _-]?code|referral|invit/i;
 const role = e => (e.getAttribute('role') || '').toLowerCase();
 const up = e => e.parentElement || (e.parentNode && e.parentNode.host) || null;
+const inside = e => { const out = [], w = e.ownerDocument.createTreeWalker(e, NodeFilter.SHOW_ELEMENT);
+  while (out.length < 30 && w.nextNode()) out.push(w.currentNode); return out; };
+// Text drawn by CSS (::before / ::after), as an icon font or a label on a child element shows it.
+const generated = e => ['::before', '::after'].map(p => e.ownerDocument.defaultView.getComputedStyle(e, p).content)
+  .filter(c => /^".*"$/.test(c)).map(c => c.slice(1, -1));
+const iconOf = e => {
+  for (const d of [e, ...inside(e)]) {
+    const tag = d.tagName.toLowerCase();
+    for (const s of [d.getAttribute('class'), d.getAttribute('data-icon'), tag === 'use' && (d.getAttribute('href') || d.getAttribute('xlink:href')),
+                     tag === 'img' && d.getAttribute('src')]) {
+      const m = s && !s.startsWith('data:') && s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z]+/g, ' ').match(ICON);
+      if (m) return m[1].toLowerCase();
+    }
+  }
+  return null;
+};
+// A short name such as a wastebasket says nothing of what goes: the ask names the row it sits in.
+const near = (e, label) => {
+  if (label.split(' ').length > 2) return '';
+  for (let a = up(e), n = 0; a && n < 4; a = up(a), n++) {
+    const t = squash(a.innerText).replace(label, '').trim();
+    if (t.length > 2) return t.length <= 100 ? ` next to "${t}"` : '';
+  }
+  return '';
+};
 const pointer = e => e.ownerDocument.defaultView.getComputedStyle(e).cursor === 'pointer';
 // cursor is inherited, so only the element that sets it is the clickable one
 const pointerOrigin = e => pointer(e) && !(up(e) && pointer(up(e)));
@@ -89,8 +146,7 @@ const names = e => {
   if (e.labels) for (const l of e.labels) out.push(l.innerText);
   if (/^(A|BUTTON|SUMMARY|OPTION)$/.test(e.tagName) || WIDGET.test(role(e)) || e.hasAttribute('onclick') || pointerOrigin(e)) {
     out.push(e.tagName === 'OPTION' ? e.text : e.innerText);
-    for (const p of ['::before', '::after']) { const c = e.ownerDocument.defaultView.getComputedStyle(e, p).content;
-      if (/^".*"$/.test(c)) out.push(c.slice(1, -1)); }
+    for (const d of [e, ...inside(e)]) out.push(...generated(d));
     for (const d of e.querySelectorAll('img[alt],[aria-label],[title],svg title'))
       out.push(d.tagName.toLowerCase() === 'title' ? d.textContent : d.getAttribute('alt') || d.getAttribute('aria-label') || d.getAttribute('title'));
   }
@@ -100,6 +156,11 @@ const fieldName = e => squash(e.getAttribute('aria-label') || (e.labels && e.lab
   || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || names(e)[0] || e.tagName.toLowerCase()).slice(0, 80);
 const formOf = e => { if (e.form && e.form.tagName === 'FORM') return e.form;
   for (let a = up(e); a; a = up(a)) if (a.tagName === 'FORM') return a; return null; };
+const sends = e => { const f = formOf(e);
+  return !(f && isSearchForm(f)) && [e, f].some(x => x && [x.onchange, x.oninput, x.onclick, ...(x[LISTENERS] || [])]
+    .some(h => typeof h === 'function' && SENDS.test(String(h)))); };
+const codeField = e => e.autocomplete === 'one-time-code' || (d => CODE.test(d) && !NOT_CODE.test(d))(
+  [e.getAttribute('aria-label'), e.name, e.id, e.getAttribute('placeholder'), ...[...(e.labels || [])].map(l => l.innerText)].join(' '));
 // A page-wide form that also holds a search box is no search form: Enter there submits it all.
 const isSearchForm = f => !!f.closest('[role=search],search') || (() => {
   const fs = [...f.elements].filter(x => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && !/^(hidden|submit|image|button|reset)$/.test(x.type));
@@ -119,9 +180,10 @@ const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on 
   if (!search && ((e.tagName === 'BUTTON' && e.type === 'submit' && !!e.form) || (e.tagName === 'INPUT' && /^(submit|image)$/.test(e.type))))
     return `click "${label}", which submits a form`;
   if (f && !search && !isField(e)) return `click "${label}" in a form, which may submit it`;
+  if (isField(e) && !textEntry(e) && e.tagName !== 'SELECT' && sends(e)) return `click "${label}", which may submit the form`;
   if (textEntry(e) || e.tagName === 'SELECT') return null;  // focusing a field does nothing yet
-  const hit = n.find(t => RISKY.test(t));
-  return hit ? `click "${hit.slice(0, 80)}"` : null;
+  const hit = n.find(risky), icon = !hit && iconOf(e);
+  return hit ? `click "${hit.slice(0, 80)}"${near(e, hit)}` : icon ? `click the ${icon} icon${near(e, '')}` : null;
 };
 // A click handler added by script leaves no mark on the element, so the plain element under the
 // point (and up to three ancestors below the first clickable one) counts by its short own text.
@@ -129,9 +191,9 @@ const plainRisk = (e, hit) => {
   const svg = e.namespaceURI === 'http://www.w3.org/2000/svg';
   const own = hit ? (svg ? e.textContent : e.innerText)
     : [...e.childNodes].filter(n => n.nodeType === 3 || (svg && n.nodeName === 'title')).map(n => n.textContent).join(' ');
-  const t = [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'), squash(own).length <= 40 && own]
-    .map(squash).find(t => t && RISKY.test(t));
-  return t ? `click "${t.slice(0, 80)}"` : null;
+  const t = [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'), squash(own).length <= 40 && own,
+             ...generated(e)].map(squash).find(t => t && risky(t));
+  return t ? `click "${t.slice(0, 80)}"${near(e, t)}` : null;
 };
 const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::before box (CSSPseudoElement)
   const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
@@ -147,6 +209,7 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
     e = fe;
   }
   if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
+  if (el.tagName === 'CANVAS') return 'click on a picture the page draws (a canvas), which this computer cannot read';
   let plain = true, r = null;
   for (const [i, e] of chain.entries()) {
     if (clickable(e)) { plain = false; r = elRisk(e); }
@@ -154,6 +217,19 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
     if (r) return r;
   }
   return null;
+};
+// Nothing to click: the page itself, or a box over most of the window that nothing marks as clickable.
+const background = el => {
+  if (/^(BODY|HTML)$/.test(el.tagName)) return true;
+  if (textEntry(el) || /^(CANVAS|VIDEO|IMG|IFRAME|FRAME|OBJECT|EMBED|svg)$/.test(el.tagName)) return false;
+  for (let a = el; a; a = up(a)) if (clickable(a)) return false;
+  const r = el.getBoundingClientRect(), w = el.ownerDocument.defaultView;
+  const seen = Math.max(0, Math.min(r.right, w.innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, w.innerHeight) - Math.max(r.top, 0));
+  return seen >= 0.6 * w.innerWidth * w.innerHeight;
+};
+const hitInfo = node => {
+  const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
+  return {risk: clickRisk(node), bg: !!el && background(el), id: el ? (el[ID] ||= Math.random().toString(36).slice(2)) : null};
 };
 // The focused element, looking into open shadow roots and frames of this site.
 const focused = () => { let a = document.activeElement;
@@ -172,20 +248,24 @@ const keyRisk = (what, kind) => {
     : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
   if (textEntry(e)) return null;
   if (kind === 'space') return e && (clickable(e) || e.tagName.includes('-')) ? `${what} on "${fieldName(e)}", which presses it` : null;
+  if (kind === 'char') return `${what} ${e ? `on "${fieldName(e)}"` : 'on the page'}, which may run one of its keyboard shortcuts`;
   return `${what} ${e ? `on "${fieldName(e)}"` : 'on the page'}, which may delete what is selected`;
 };
 """
 
-CLICK_RISK_FN = "function() {" + GATE_JS + " return clickRisk(this); }"
+HIT_FN = "function() {" + GATE_JS + " return hitInfo(this); }"
 KEY_RISK_JS = "([what, kind]) => {" + GATE_JS + " return keyRisk(what, kind); }"
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
 # it counts), selects its text so typing replaces it, and what a line break in the text would do.
-TYPE_JS = "(breaks) => {" + GATE_JS + """
+TYPE_JS = "([text, breaks]) => {" + GATE_JS + """
   const f = focused(), e = f.el;
   const ok = !!f.embedded || textEntry(e);
   if (ok && e && /^(INPUT|TEXTAREA)$/.test(e.tagName)) e.select();
-  return {ok, risk: ok && breaks ? keyRisk(breaks > 1 ? `type ${breaks} line breaks` : 'type a line break', 'enter') : null};
+  // A one-time code field often sends itself once the last digit is in.
+  const code = ok && e && codeField(e) && /^\\d{4,8}$/.test(text.replace(/[\\s-]/g, ''));
+  return {ok, risk: ok && breaks ? keyRisk(breaks > 1 ? `type ${breaks} line breaks` : 'type a line break', 'enter')
+    : code ? `type "${text}" into "${fieldName(e)}", which may send the code on its own` : null};
 }"""
 
 # Finds the visible element that best matches a spoken label, scrolls it into view and
@@ -234,7 +314,8 @@ FIND_JS = """
   }
   if (opt) {
     const [sel, o] = opt, desc = `${o.text} in ${sel.name || sel.id || 'select'}`;
-    const hit = names(o).find(t => RISKY.test(t)), risk = hit ? `choose "${hit.slice(0, 80)}" in "${fieldName(sel)}"` : null;
+    const hit = names(o).find(risky), risk = hit ? `choose "${hit.slice(0, 80)}" in "${fieldName(sel)}"`
+      : sends(sel) ? `choose "${squash(o.text).slice(0, 80)}" in "${fieldName(sel)}", which may submit the form` : null;
     if (risk && risk !== allow) return {found: true, risk};
     sel.value = o.value;
     sel.dispatchEvent(new Event('input', {bubbles: true})); sel.dispatchEvent(new Event('change', {bubbles: true}));
@@ -415,31 +496,40 @@ class BrowserBackend:
         self._expect("mousemove", (x, y))
         await self.page.mouse.move(x, y)
 
-    async def _risk_at(self, x: int, y: int) -> str | None:
-        """What a click at the point would set off, judged on the element there: hit-tested by Chrome
-        itself, so through shadow roots (closed ones too) and frames, as the click will be."""
+    async def _hit(self, x: int, y: int) -> dict:
+        """What a click at the point would set off ("risk"), judged on the element there: hit-tested by
+        Chrome itself, so through shadow roots (closed ones too) and frames, as the click will be. Also
+        whether that is the page's background ("bg"), and an id for the element ("id")."""
         try:
             hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
             obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
             r = await self._cdp.send("Runtime.callFunctionOn", {"objectId": obj["object"]["objectId"],
-                                                                "functionDeclaration": CLICK_RISK_FN, "returnByValue": True})
+                                                                "functionDeclaration": HIT_FN, "returnByValue": True})
             if "exceptionDetails" not in r:
-                return r["result"].get("value")
+                return r["result"]["value"]
         except Exception:
             pass
-        return f"click at ({x}, {y}), where this computer cannot tell what is there"
+        return {"risk": f"click at ({x}, {y}), where this computer cannot tell what is there", "bg": False, "id": None}
 
-    async def _click(self, x: int, y: int, count: int, allow: str | None) -> None:
-        with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
-            await self.page.evaluate(CURSOR_JS, [x, y])
+    async def _click(self, x: int, y: int, count: int, allow: str | None, fast: bool) -> None:
         # Judged after the move, as a menu that opens on hover is what the click would hit, and again
         # before a double click's second press, which hits whatever the first one put there. The
-        # user's yes covers one press.
+        # user's yes covers one press on the element they were asked about, not one that took its place.
         await self._move(x, y)
         for n in range(1, count + 1):
-            if (risk := await self._risk_at(x, y)) and risk != allow:
-                raise NeedsOK(risk)
-            allow = None if risk else allow
+            hit = await self._hit(x, y)
+            if n == 1:
+                # The executor clicked empty screen where a target had just gone (T7s), four times in a row.
+                if fast and hit["bg"]:
+                    raise ValueError("nothing clicked: that point is the page's background; look again")
+                with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
+                    await self.page.evaluate(CURSOR_JS, [x, y])
+            key = f"{hit['risk']} [{hit['id']}]" if hit["risk"] else None
+            if key and key != allow:
+                e = NeedsOK(hit["risk"])
+                e.allow = key
+                raise e
+            allow = None if key else allow
             self._expect("mousedown", (x, y))
             await self.page.mouse.down(click_count=n)
             await self.page.mouse.up(click_count=n)
@@ -488,12 +578,12 @@ class BrowserBackend:
                             f"pick one with click \"<option>\" (do not press enter)")
                 x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
             # Whole pixels, so the agent's own events are told from the user's to the pixel.
-            await self._click(round(x), round(y), 2 if cmd.verb == "double" else 1, allow)
+            await self._click(round(x), round(y), 2 if cmd.verb == "double" else 1, allow, cmd.source == "fast")
             return f"{cmd.verb}ed {what}"
         if cmd.verb == "type":
             # Replace, not append: a query left in a search box after a stop became
             # "Raspberry PiOpus audio format".
-            r = await p.evaluate(TYPE_JS, len(re.findall(r"\r\n|\r|\n", cmd.text)))
+            r = await p.evaluate(TYPE_JS, [cmd.text, len(re.findall(r"\r\n|\r|\n", cmd.text))])
             if not r["ok"]:
                 raise ValueError("nothing editable has focus; click the field first")
             if r["risk"] and r["risk"] != allow:
@@ -508,8 +598,10 @@ class BrowserBackend:
         if cmd.verb == "press":
             keys = [KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+")]
             chord = "+".join(keys)
+            # A single character outside a text field is a shortcut on many pages (Gmail: # deletes).
             kind = next((kind for kind, names in (("enter", ("enter", "numpadenter", "\n", "\r")), ("space", ("space", " ")),
-                                                  ("delete", ("delete", "backspace"))) if any(k.lower() in names for k in keys)), None)
+                                                  ("delete", ("delete", "backspace"))) if any(k.lower() in names for k in keys)),
+                        "char" if any(len(k) == 1 for k in keys) else None)
             if kind and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", kind])) and risk != allow:
                 raise NeedsOK(risk)
             for k in keys:
