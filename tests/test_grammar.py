@@ -34,14 +34,25 @@ def test_parse_lines():
 
 def test_stop_in_everyday_words():
     for said in ["Okay, stop clicking now.", "That's enough, thanks.", "Stop that.", "Cancel that.", "Sky, stop.",
-                 "Please stop now.", "Wait, stop!", "Enough.", "Pause.", "Stop clicking the blue buttons", "请停下"]:
+                 "Please stop now.", "Wait, stop!", "Enough.", "Pause.", "Stop clicking the blue buttons", "请停下",
+                 "Whoa, stop!", "Hold on, stop.", "Stop the clicking."]:
         assert grammar.match(said) == grammar.STOP, said
 
 
 def test_no_stop_when_negated_or_asking_for_something():
     for said in ["Don't stop.", "Never stop", "That's not enough", "Pause the video", "Cancel my order",
-                 "Search for bus stops", "Quit Chrome", "Stop, and search for LiveKit instead"]:
+                 "Search for bus stops", "Quit Chrome", "Stop, and search for LiveKit instead",
+                 # verify4: these stopped the computer
+                 "Stop playing the video.", "Can you pause it?", "Pause it.", "Stop sharing my screen.",
+                 "Stop following him.", "Stop loading.", "Is that enough?"]:
         assert grammar.match(said) is None, said
+
+
+def test_words_that_keep_the_computer_waiting():
+    for said in ["Hold on.", "Wait.", "One sec.", "Hang on a second", "Pause it.", "Stop, that's the wrong one."]:
+        assert grammar.asks_to_wait(said), said
+    for said in ["Okay, go on.", "Nice, keep going.", "Don't stop.", "Click a second button"]:
+        assert not grammar.asks_to_wait(said), said
 
 
 def test_repeating_click_requests():

@@ -18,10 +18,18 @@ _RULES: list[tuple[re.Pattern, list[str]]] = [
 # Gemini, which has its own stop tool. "Don't stop" never gets here: "don" is no filler.
 _STOP_WORD = re.compile(r"\b(stop|halt|cancel|pause|quit|enough)\b")
 _BEFORE = set("okay ok sky hey please now alright all right just oh wait no so and that s thats it is yeah yes "
-              "hmm um uh actually well i said can could would will you".split())
+              "hmm um uh actually well i said can could would will you whoa hold hang on".split())
 _AFTER = set("it that this everything all now please thanks thank you sky right there here already for a second "
              "sec moment minute bit clicking typing scrolling doing working moving going what re are ok okay "
-             "then again too stop".split())
+             "then again too stop the".split())
+# "Stop clicking the buttons" asks for the work on the screen to stop; "Stop playing the video", "Stop sharing
+# my screen" or "Stop following him" ask for something on the screen, and go to Gemini.
+_WORK = set("clicking typing scrolling doing working moving going searching filling pressing opening selecting "
+            "submitting sending deleting tapping checking ticking navigating browsing writing entering".split())
+# Words asking for a pause, or a stop said in more words than the instant stop takes ("Stop, you're
+# clicking the wrong button."): the computer stays held until the user says more or Gemini acts on them.
+_WAIT = re.compile(r"\b(hold on|hold up|hang on|wait|(one|just a|give me a) (sec|second|moment|minute))\b")
+_NOT = re.compile(r"\b(don t|dont|do not|never|not)\b")
 _STOP_ZH = re.compile(r"(请)?(停|停下|停下来|别动|暂停|够了|取消)(吧|了)?")
 
 # "Click the blue button every time it appears": a request to repeat a click, said in so many words.
@@ -43,7 +51,16 @@ def is_stop(text: str) -> bool:
     if not m or not set(t[:m.start()].split()) <= _BEFORE:
         return False
     after = t[m.end():].split()
-    return set(after) <= _AFTER or after[0].endswith("ing")  # "stop clicking the buttons"
+    if m[0] == "pause" and set(after) & {"it", "that", "this"}:
+        return False  # "Pause it." is the video as often as the work; while work runs, the hold keeps it waiting
+    if m[0] == "enough" and "?" in text:
+        return False  # "Is that enough?"
+    return set(after) <= _AFTER or after[0] in _WORK
+
+
+def asks_to_wait(text: str) -> bool:
+    t = normalize(text)
+    return bool(_WAIT.search(t) or (_STOP_WORD.search(t) and not _NOT.search(t)))
 
 
 def repeating_click(text: str) -> bool:

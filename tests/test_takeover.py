@@ -176,20 +176,67 @@ def test_a_stop_said_while_held_wins(ctrl):
     assert [m for m, _ in comp.calls] == ["computer.hold", "computer.stop"] and not ctrl.fast.busy
 
 
-def test_no_hold_for_a_pause_inside_a_sentence_or_with_nothing_running(ctrl):
+def test_no_hold_with_nothing_running(ctrl):
     comp, ctrl.fast = Rpcs(), Repeating()
     ctrl.fast.stop()
     wire_rpcs(ctrl, comp)
+    ctrl.on_voice(False, time.time() - 1)
+    ctrl.on_voice(True, time.time())
+    assert not comp.calls and not ctrl.fast.paused
+
+
+def hear(c, text: str) -> None:
+    """The user says `text` in one breath; Deepgram's final comes as they go quiet."""
+    c.on_voice(True, time.time())
+    c.on_voice(False, time.time())
+    c.flushed_at = c.final_at = time.time()
+    return c.on_transcript(text, final=True)
+
+
+def test_hold_on_keeps_the_executor_waiting_through_the_stop(ctrl, monkeypatch):
+    # verify4: "Hold on." 0.4 s "Stop." during T7 clicked during "Stop." 4 of 4: the hold was let go after
+    # "Hold on." and, 0.4 s being too short a gap, not taken again.
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
 
     async def main():
-        ctrl.on_voice(False, time.time() - 1)
-        ctrl.on_voice(True, time.time())  # nothing runs
         await ctrl.do("Click the blue button every time it appears", True)
-        ctrl.on_voice(False, time.time() - 0.2)
-        ctrl.on_voice(True, time.time())  # 0.2 s: the same sentence goes on
-        await asyncio.sleep(0.01)
-    asyncio.run(main())
-    assert not [c for c in comp.calls if c[0] == "computer.hold"]
+        await real_sleep(0.01)
+        await hear(ctrl, "Hold on.")
+        await real_sleep(0.1)
+        waited = ctrl.fast.paused
+        ctrl.on_voice(True, time.time())  # "Stop." right after
+        held = ctrl.hearing
+        await ctrl.on_transcript("Stop.", final=False)
+        await real_sleep(0.01)
+        return waited, held
+    waited, held = asyncio.run(main())
+    assert waited and held and not ctrl.fast.busy
+    assert comp.calls[:2] == [("computer.hold", "on"), ("computer.hold", "off")]
+    assert sorted(comp.calls[2:]) == [("computer.hold", "on"), ("computer.stop", "spoken stop")]
+
+
+def test_after_hold_on_a_cough_is_no_go_ahead_but_words_are(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    monkeypatch.setattr(agent, "FINAL_WAIT_S", 0.05)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        await hear(ctrl, "Wait.")
+        await real_sleep(0.1)
+        ctrl.on_voice(True, time.time())  # a cough: no transcript
+        ctrl.on_voice(False, time.time())
+        ctrl.flushed_at = time.time()
+        await real_sleep(0.15)
+        after_cough = ctrl.fast.paused
+        await hear(ctrl, "Okay, go on.")
+        await real_sleep(0.1)
+        return after_cough
+    assert asyncio.run(main()) and not ctrl.fast.paused and ctrl.fast.busy
 
 
 def test_a_command_cut_off_by_the_hold_is_no_stop(ctrl, monkeypatch):

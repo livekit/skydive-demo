@@ -42,15 +42,16 @@ VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 RESUME_S = 7.0
 # "Yes, but wait.": Deepgram sends "Yes." and "But wait." as two finals, the second up to 0.36 s
 # after the user went quiet, so the answer is all they say until they have been quiet this long and
-# the last words' transcript is in.
-ANSWER_QUIET_S = 0.7
+# the last words' transcript is in. "Yes." 0.9 s "Actually, no, wait." is 1.17 s of quiet at the mic
+# here; at 0.7 s it submitted (verify4, 2 of 2).
+ANSWER_QUIET_S = 1.5
 # Deepgram sends nothing back for a flush with no words in it (a cough), so a missing final counts
 # as in after this long.
 FINAL_WAIT_S = 1.0
-# The user starting to talk after this much quiet, while something runs on the screen, holds the
-# computer until their words are in: "Stop." comes from Deepgram 0.22-0.42 s after its audible end,
-# too late for the 300 ms stop bar (verify3), and a stop must win over the next click.
-HOLD_GAP_S = 0.5
+# The user starting to talk while something runs on the screen holds the computer until their words
+# are in: "Stop." comes from Deepgram 0.22-0.42 s after its audible end, too late for the 300 ms stop
+# bar (verify3), and a stop must win over the next click. Taken only after 0.5 s of quiet, it was not
+# taken again for "Stop." 0.4 s after "Hold on." (verify4: a click during "Stop.", 4 of 4).
 HOLD_QUIET_S = 0.2
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
@@ -85,7 +86,7 @@ Rules:
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
 
-For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Grace Hopper" into "Name", type "grace@example.org" into "Email", pick "Workshop" in "Session" and click "Register"'). Include a submit or send step whenever the user asked for it: the computer holds it for their yes. For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later."""
+For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Grace Hopper" into "Name", type "grace@example.org" into "Email", pick "Workshop" in "Session" and click "Register"'). Include a submit or send step whenever the user asked for it: the computer holds it for their yes. For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later (after "hold on" or "wait", once they say more)."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
 TAKEN_OVER = ("The user took over the mouse and keyboard, so everything on the screen was stopped. Do not call act "
@@ -140,10 +141,13 @@ class ScreenPump(vio.VideoInput):
 ANNOUNCES = re.compile(r"\b(i'll|i will|let me|i'm going to)\b|^(going|heading|opening|selecting|searching|clicking|typing|filling|entering|navigating|submitting|switching)\b", re.I)
 # An answer runs a held step only when all of it is a plain yes: "Okay, hold on.", "Do it later." or
 # "Can you confirm the email first?" each ran it when any yes-word counted (verify3: 12 of 16).
-_YES = (r"(yes|yeah|yep|yup|sure|ok|okay|alright|all right|go|go ahead|go for it|do it|please do|please|absolutely|"
-        r"definitely|of course|sounds good|correct|right|fine|confirm|confirmed|"
-        r"(submit|send|delete|buy|pay|book|order|post|place|confirm|click|run|do) (it|that|this|them))")
-PLAIN_YES = re.compile(rf"{_YES}( ({_YES}|and|now))*")
+# "now" only after a step ("Do it now."): "Right now" and "Okay now" are no go-ahead.
+_YES = (r"(yes|yeah|yep|yup|sure|sure thing|ok|okay|alright|all right|please|absolutely|definitely|certainly|"
+        r"of course|sounds good|correct|right|fine|confirmed|why not|i m sure|i am sure|that s (right|correct|fine)|"
+        r"((go|go ahead|go on|go for it|do it|please do|proceed|confirm|"
+        r"(submit|send|delete|buy|pay|book|order|post|place|confirm|click|run|do) "
+        r"(it|that|this|them|the (form|message|email|order|payment|post|registration)))( now)?))")
+PLAIN_YES = re.compile(rf"((uh|um|er|hmm) )*{_YES}( (and )?{_YES})*")
 NO = re.compile(r"\b(no|nope|nah|not|don t|dont|never|cancel|stop|forget it|never mind|leave it)\b")
 NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
          "say so in a few words.")
@@ -157,6 +161,8 @@ class Controller:
     final_at = interim_at = 0.0  # the last final and interim transcript came
     hearing = 0.0  # the computer is held while the user talks since then (0: not held)
     held_since = 0.0  # the last such hold began
+    hold_heard = ""  # the final transcripts heard during it
+    waiting = False  # the user asked the executor to wait ("Hold on."): it does until they say more
     words_goal_at = 0.0  # a repeating goal started from the user's words, not yet taken up by Gemini
     state = ""
 
@@ -237,8 +243,9 @@ class Controller:
         gap, self.speech_onset = at - self.quiet_at, at
         busy = (self.fast and self.fast.busy) or self.acting
         telling = self.words_goal_at and at - self.words_at < 1.5  # the next sentence of the same request
-        if busy and gap >= HOLD_GAP_S and not (telling or self.hearing or self.paused or self.held_at):
+        if busy and not (telling or self.hearing or self.paused or self.held_at):
             self.hearing = self.held_since = at
+            self.hold_heard = ""
             if self.fast:
                 self.fast.pause()
             self.log("hold", gap=round(gap, 2))
@@ -261,11 +268,19 @@ class Controller:
         if self.hearing != at:
             return  # their words were a stop
         self.hearing = 0.0
+        await self._hold_rpc("off")  # Gemini's steps run again; the executor waits on below
+        words = max(self.final_at, self.interim_at) >= at
+        if grammar.asks_to_wait(self.hold_heard) or (self.waiting and not words):
+            # "Hold on." … "Stop.": let go after "Hold on.", the executor clicked during "Stop." (verify4, 4 of 4).
+            # It waits for their next words (a cough is none), a new goal or a stop.
+            self.waiting = True
+            self.log("hold_kept", heard=self.hold_heard)
+            return
+        self.waiting = False
         self.log("hold_released")
-        await self._hold_rpc("off")
         # A repeating goal, or one the user only coughed over, goes on; a one-off goal they talked over
         # waits for Gemini's new one, or RESUME_S.
-        if self.fast and (self.fast.repeat or max(self.final_at, self.interim_at) < at):
+        if self.fast and (self.fast.repeat or not words):
             self.fast.resume()
         else:
             asyncio.create_task(self._resume_after(self.speech_onset, self.final_at))
@@ -364,6 +379,7 @@ class Controller:
         return DO_STARTED
 
     async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
+        self.waiting = False
         result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
@@ -399,12 +415,17 @@ class Controller:
         self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])
         out = await self.send(p["lines"], p["source"], frame_ts=p["frame_ts"], ok_id=p["ok_id"])
         result = f"{out['status']}: " + "; ".join(out["results"])
-        if out["status"] == "needs_ok":
-            news = "The step was refused again. " + self.ask_user()
-        else:
+        if out["status"] == "ok":
             self.ok_done = (time.time(), p["lines"], result)
             news = (f"The user said yes, so this ran: {p['ask']} → {result}. Tell them in a few words, then go on "
                     "with their request if anything is left.")
+        elif out["status"] == "needs_ok":
+            # Refused before it ran, the user's mouse having moved after the question, say: told only the
+            # result, Sky said "I'll go ahead and submit that" (verify4, 2 of 2). send() made it pending again.
+            news = (f"The user said yes, but it did not run: {out['results'][0]}. Tell them plainly that it was not "
+                    "done yet and why, then ask again. " + self.ask_user())
+        else:
+            news = f"The user said yes, but it did not run: {result}. Tell them in a few words that it was not done."
         self.session.generate_reply(instructions=news)
 
     def on_state(self, state: str) -> None:
@@ -508,6 +529,8 @@ class Controller:
                 self.log("instant", text=text, action="stop", final=final)
                 await self.stop("spoken stop")
             return
+        if final and self.hearing:
+            self.hold_heard = f"{self.hold_heard} {text}".strip()
         if self.paused and self.speech_onset <= self.stopped_at:
             return  # a late transcript of words said before the stop must not undo it
         if final and grammar.normalize(text):
@@ -558,7 +581,7 @@ class Controller:
         await asyncio.sleep(RESUME_S)
         # The user said no more (counted from the first of "No. Wait. Search for ...", the old plan ran
         # on 4.5 s after the last), and Gemini kept the goal.
-        if self.speech_onset == onset and self.final_at == heard and self.fast:
+        if self.speech_onset == onset and self.final_at == heard and self.fast and not self.waiting:
             self.fast.resume()
 
     async def _send_logged(self, lines: list[str]) -> None:

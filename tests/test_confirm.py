@@ -83,6 +83,12 @@ def resent(comp) -> list[dict]:
     [(["Okay."], False)],
     [(["Yes."], False), (["Go ahead."], True)],
     [(["Sure, go ahead and submit it."], False)],
+    [(["Sure thing."], False)],  # verify4: 7 of 24 plain yeses were not taken
+    [(["Yes, I'm sure."], False)],
+    [(["Yes, that's right."], False)],
+    [(["Um, yeah, go ahead."], False)],
+    [(["Yes, submit the form."], False)],
+    [(["OK, do it now."], False)],
 ])
 def test_a_plain_yes_runs_it_once(ctrl, quick, breaths):
     comp = wire(ctrl)
@@ -109,12 +115,70 @@ def test_words_after_the_yes_count(ctrl, quick, breaths):
     "Can you confirm the email address first?", "Confirm the price first.", "Do it later.", "Is that okay?",
     "Okay so what does that do?", "Yes? Sorry, what was the question?", "Ok, actually, never mind.",
     "Yes, after I check it.", "Sure. Hmm, actually, leave it.", "Yeah, no.", "Yes, but wait.", "No, not yet.",
-    "Wait.", "Go back.",
+    "Wait.", "Go back.", "Right now", "Okay now", "Yes, send the other one.",
 ])
 def test_anything_but_a_plain_yes_runs_nothing(ctrl, quick, answer):
     comp = wire(ctrl)
     asyncio.run(asked_then_heard(ctrl, [([answer], False)]))
     assert not resent(comp)
+
+
+def test_words_begun_before_the_quiet_ends_count_however_late_their_transcript(ctrl, quick):
+    # verify4: "Yes." 0.9 s "Actually, no, wait." submitted: the answer was decided on "Yes." alone.
+    comp = wire(ctrl)
+
+    async def main():
+        await ctrl.act(SUBMIT)
+        ctrl.on_state("speaking")
+        await real_sleep(0.01)
+        await say(ctrl, ["Yes."])
+        await real_sleep(QUIET * 0.6)
+        ctrl.on_voice(True, time.time())
+        await real_sleep(QUIET * 2)  # still talking when the yes alone would have run
+        ctrl.on_voice(False, time.time())
+        ctrl.flushed_at = time.time()
+        await real_sleep(LATE)
+        ctrl.final_at = time.time()
+        await ctrl.on_transcript("Actually, no, wait.", final=True)
+        await real_sleep(QUIET + 0.1)
+    asyncio.run(main())
+    assert not resent(comp) and ctrl.pending is None
+
+
+class Refusing(Computer):
+    """Refuses the first resend with the ok_id, the user's mouse having moved after the question, and keeps it."""
+
+    async def perform_rpc(self, destination_identity, method, payload, response_timeout):
+        req = json.loads(payload)
+        if "ok_id" in req and not any("ok_id" in p for p in self.payloads):
+            self.payloads.append(req)
+            return json.dumps({"status": "needs_ok", "ok_id": req["ok_id"], "ask": ASK, "timing": {}, "results": [
+                "nothing ran: the user used the mouse or keyboard after being asked; ask them again",
+                f"needs the user's OK: {ASK}"]})
+        return await super().perform_rpc(destination_identity, method, payload, response_timeout)
+
+
+def test_a_yes_the_computer_refuses_is_said_and_asked_again(ctrl, quick):
+    # verify4: refused, Sky said "I'll go ahead and submit that for you" and nothing was submitted.
+    comp = Refusing()
+    wire(ctrl)
+    ctrl.ctx.room.local_participant = comp
+
+    async def main():
+        await asked_then_heard(ctrl, [(["Yes, go ahead."], False)])
+        told = ctrl.session.replies[-1]
+        gemini = await ctrl.act(SUBMIT)  # Gemini heard the yes too
+        ctrl.on_state("listening")
+        ctrl.on_state("speaking")  # asks again
+        await real_sleep(0.01)
+        await say(ctrl, ["Yes."])
+        await real_sleep(QUIET + 0.1)
+        return told, gemini
+    told, gemini = asyncio.run(main())
+    first, second = resent(comp)
+    assert told.startswith("The user said yes, but it did not run: nothing ran: the user used the mouse")
+    assert "Should I" in told and "Should I" in gemini and second["ok_id"] == first["ok_id"] == "ab12cd34"
+    assert ctrl.session.replies[-1].startswith("The user said yes, so this ran") and ctrl.pending is None
 
 
 def test_a_hedge_leaves_room_for_one_more_answer(ctrl, quick):
