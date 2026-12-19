@@ -1,0 +1,6 @@
+# Journal (append-only)
+
+- 2026-12-19 02:13 UTC, lead: kickoff. Roy handed over the demo with an 8-hour budget. Keep-awake on. Workspace created, livekit-server 1.14.1 installed via brew, venv with livekit-agents 1.9.6 (gemini-4-live supported).
+- 02:15, lead: permissions check: CGPreflightScreenCaptureAccess=false, AXIsProcessTrusted=false → browser mode first.
+- 02:16, lead: read the X article Roy sent (FishWoWaterA, 12-15) in the built-in browser; key design inputs recorded in STATE Surprises.
+- 02:20, lead: BRIEF written.

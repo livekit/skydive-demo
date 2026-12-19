@@ -1,0 +1,275 @@
+"""Browser backend: an isolated Chromium window the agent can see and drive.
+
+Frames come from the CDP screencast, which only emits when the page repaints, so change
+gating is free. A drawn address bar on top lets the model read the current URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import time
+
+from PIL import Image, ImageDraw, ImageFont
+from playwright.async_api import async_playwright
+
+from .backend import Frame, OnFrame, OnUserInput
+from .protocol import Command
+
+W, H = 1280, 800
+BAR = 40
+
+KEYS = {
+    "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape", "tab": "Tab",
+    "space": "Space", "backspace": "Backspace", "delete": "Delete", "up": "ArrowUp",
+    "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight", "home": "Home", "end": "End",
+    "pageup": "PageUp", "pagedown": "PageDown", "cmd": "Meta", "command": "Meta", "meta": "Meta",
+    "ctrl": "Control", "control": "Control", "alt": "Alt", "option": "Alt", "shift": "Shift",
+}
+
+# Reports real user input to Python. Moves with zero movement are Chrome's synthetic
+# hover updates after a scroll, not a person.
+SPY_JS = """
+(() => {
+  if (window.__skySpy) return; window.__skySpy = true;
+  const report = (k) => window.__skyUserInput && window.__skyUserInput(k, Date.now() / 1000);
+  let lastMove = 0, lastEsc = 0;
+  addEventListener('mousemove', e => {
+    if (!e.movementX && !e.movementY) return;
+    const t = performance.now(); if (t - lastMove < 100) return; lastMove = t; report('input');
+  }, {capture: true, passive: true});
+  addEventListener('mousedown', () => report('input'), true);
+  addEventListener('wheel', () => report('input'), {capture: true, passive: true});
+  addEventListener('keydown', e => {
+    if (e.key === 'Escape') { const t = performance.now(); if (t - lastEsc < 1000) { report('stop'); return; } lastEsc = t; }
+    report('input');
+  }, true);
+})();
+"""
+
+# Finds the visible element that best matches a spoken label, scrolls it into view and
+# returns its box, in one round trip.
+FIND_JS = """
+(label) => {
+  const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const want = norm(label);
+  const sel = 'a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable=true],[tabindex]';
+  const textOf = el => {
+    const parts = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('title'),
+                   el.getAttribute('alt'), el.getAttribute('name'), el.id];
+    if (el.labels) for (const l of el.labels) parts.push(l.innerText);
+    if (el.tagName === 'INPUT' && ['submit', 'button'].includes(el.type)) parts.push(el.value);
+    parts.push(el.innerText);
+    return parts.filter(Boolean).map(norm);
+  };
+  const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  let best = null, bestScore = 0; const seen = [];
+  for (const el of document.querySelectorAll(sel)) {
+    if (!visible(el)) continue;
+    const texts = textOf(el); if (!texts.length) continue;
+    seen.push(texts[0].slice(0, 40));
+    let score = 0;
+    for (const t of texts) {
+      if (t === want) score = Math.max(score, 3);
+      else if (t.startsWith(want)) score = Math.max(score, 2);
+      else if (t.length < 200 && t.includes(want)) score = Math.max(score, 1);
+    }
+    if (!score) continue;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)) score += 0.5;
+    const r = el.getBoundingClientRect();
+    if (r.top >= 0 && r.bottom <= innerHeight) score += 0.25;
+    if (score > bestScore) { best = el; bestScore = score; }
+  }
+  if (!best) return {found: false, seen: [...new Set(seen)].slice(0, 15)};
+  best.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  const r = best.getBoundingClientRect();
+  return {found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, tag: best.tagName.toLowerCase(),
+          desc: (textOf(best)[0] || '').slice(0, 60)};
+}
+"""
+
+# A ring where the agent acts, so both the person watching and the model see it.
+CURSOR_JS = """
+([x, y]) => {
+  let c = document.getElementById('__skyCursor');
+  if (!c) { c = document.createElement('div'); c.id = '__skyCursor';
+    c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:left .12s,top .12s,opacity .6s';
+    document.documentElement.appendChild(c); }
+  c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
+  clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);
+}
+"""
+
+
+def _font(size: int) -> ImageFont.ImageFont:
+    for path in ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+class BrowserBackend:
+    def __init__(self, *, headless: bool, start_url: str, record_dir: str | None = None) -> None:
+        self.headless = headless
+        self.start_url = start_url
+        self.record_dir = record_dir
+        self._font = _font(18)
+        self._executing = False
+        self._exec_end = 0.0
+        self._last_page: Image.Image | None = None
+        self._last_emit = 0.0
+        self._tasks: list[asyncio.Task] = []
+
+    async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
+        self._on_frame, self._on_user_input = on_frame, on_user_input
+        self._pw = await async_playwright().start()
+        self._browser = await self._pw.chromium.launch(
+            headless=self.headless, args=[f"--window-size={W},{H + 90}"]
+        )
+        ctx_args = {"viewport": {"width": W, "height": H}, "device_scale_factor": 1}
+        if self.record_dir:
+            ctx_args["record_video_dir"] = self.record_dir
+            ctx_args["record_video_size"] = {"width": W, "height": H}
+        self._ctx = await self._browser.new_context(**ctx_args)
+        await self._ctx.expose_binding("__skyUserInput", self._dom_input)
+        await self._ctx.add_init_script(SPY_JS)
+        self.page = await self._ctx.new_page()
+        self._ctx.on("page", self._on_new_page)
+        self._cdp = await self._ctx.new_cdp_session(self.page)
+        self._cdp.on("Page.screencastFrame", self._on_screencast)
+        await self._cdp.send(
+            "Page.startScreencast", {"format": "jpeg", "quality": 75, "maxWidth": W, "maxHeight": H}
+        )
+        await self.page.goto(self.start_url, wait_until="domcontentloaded")
+        self._tasks.append(asyncio.create_task(self._heartbeat()))
+
+    async def _on_new_page(self, page) -> None:
+        # Keep everything in one tab: the screencast only watches the first page.
+        if page is self.page:
+            return
+        await page.wait_for_load_state("commit")
+        url = page.url
+        await page.close()
+        if url and url != "about:blank":
+            await self.page.goto(url, wait_until="commit")
+
+    def _on_screencast(self, ev: dict) -> None:
+        asyncio.create_task(self._cdp.send("Page.screencastFrameAck", {"sessionId": ev["sessionId"]}))
+        img = Image.open(io.BytesIO(base64.b64decode(ev["data"]))).convert("RGB")
+        if img.size != (W, H):
+            img = img.resize((W, H))
+        self._last_page = img
+        asyncio.create_task(self._emit())
+
+    async def _heartbeat(self) -> None:
+        while True:
+            await asyncio.sleep(0.25)
+            if self._last_page is not None and time.time() - self._last_emit >= 1.0:
+                await self._emit()
+
+    async def _emit(self) -> None:
+        self._last_emit = time.time()
+        frame = Image.new("RGB", (W, H + BAR), (242, 243, 245))
+        draw = ImageDraw.Draw(frame)
+        draw.rounded_rectangle((60, 6, W - 20, BAR - 6), radius=14, fill=(255, 255, 255), outline=(210, 212, 216))
+        draw.text((78, 10), self.page.url[:140], fill=(40, 40, 40), font=self._font)
+        draw.text((18, 8), "◀ ▶", fill=(120, 120, 120), font=self._font)
+        frame.paste(self._last_page, (0, BAR))
+        await self._on_frame(Frame(frame, self._last_emit))
+
+    async def _dom_input(self, _source, kind: str, ts: float) -> None:
+        # Our own CDP input also arrives here as trusted events; skip anything during or
+        # just after a command we are running.
+        if self._executing or time.time() - self._exec_end < 0.2:
+            return
+        await self._on_user_input("stop" if kind == "stop" else "input", ts)
+
+    async def _cursor(self, x: float, y: float) -> None:
+        try:
+            await self.page.evaluate(CURSOR_JS, [x, y])
+        except Exception:
+            pass  # page mid-navigation; the ring is cosmetic
+
+    async def execute(self, cmd: Command) -> str:
+        self._executing = True
+        try:
+            return await self._run(cmd)
+        finally:
+            self._executing = False
+            self._exec_end = time.time()
+
+    async def _run(self, cmd: Command) -> str:
+        p = self.page
+        if cmd.verb in ("click", "double"):
+            if cmd.x is not None:
+                x, y, what = cmd.x, cmd.y - BAR, f"({cmd.x:.0f}, {cmd.y:.0f})"
+                if y < 0:
+                    raise ValueError("that point is on the address bar; use: open URL")
+            else:
+                r = await p.evaluate(FIND_JS, cmd.target)
+                if not r["found"]:
+                    raise ValueError(f"nothing visible matches {cmd.target!r}; visible: {r['seen']}")
+                x, y, what = r["x"], r["y"], f"{r['tag']} {r['desc']!r}"
+            await self._cursor(x, y)
+            if cmd.verb == "double":
+                await p.mouse.dblclick(x, y)
+            else:
+                await p.mouse.click(x, y)
+            return f"{cmd.verb}ed {what}"
+        if cmd.verb == "type":
+            await p.keyboard.insert_text(cmd.text)
+            return f"typed {cmd.text!r}"
+        if cmd.verb == "press":
+            chord = "+".join(KEYS.get(k.lower(), k if len(k) > 1 else k.lower()) for k in cmd.text.split("+"))
+            await p.keyboard.press(chord)
+            return f"pressed {chord}"
+        if cmd.verb == "scroll":
+            await p.mouse.move(W / 2, H / 2)
+            await p.mouse.wheel(0, (1 if cmd.text == "down" else -1) * 500 * cmd.amount)
+            return f"scrolled {cmd.text} {cmd.amount:g}"
+        if cmd.verb == "open":
+            await p.goto(cmd.target, wait_until="commit", timeout=15000)
+            return f"opened {cmd.target}"
+        if cmd.verb == "back":
+            await p.go_back(wait_until="commit", timeout=10000)
+            return "went back"
+        if cmd.verb == "forward":
+            await p.go_forward(wait_until="commit", timeout=10000)
+            return "went forward"
+        if cmd.verb == "wait":
+            await asyncio.sleep(cmd.amount / 1000)
+            return f"waited {cmd.amount:g} ms"
+        raise ValueError(f"unsupported {cmd.verb}")
+
+    async def release(self) -> None:
+        for key in ("Meta", "Control", "Alt", "Shift"):
+            await self.page.keyboard.up(key)
+        await self.page.mouse.up()
+
+    async def state(self) -> dict:
+        info = await self.page.evaluate(
+            """() => ({title: document.title, scroll_y: scrollY, submitted: !!window.__skySubmitted,
+                 fields: Object.fromEntries([...document.querySelectorAll('input,textarea,select')]
+                   .filter(e => e.name || e.id).map(e => [e.name || e.id, e.type === 'checkbox' ? e.checked : e.value]))})"""
+        )
+        return {"url": self.page.url, **info}
+
+    async def simulate_user_input(self, kind: str = "input") -> None:
+        """Test hook: a real-looking user event from outside any agent command."""
+        if kind == "stop":
+            await self.page.keyboard.press("Escape")
+            await self.page.keyboard.press("Escape")
+        else:
+            await self.page.mouse.move(100, 300)
+            await self.page.mouse.move(140, 330)
+
+    async def close(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        await self._ctx.close()
+        await self._browser.close()
+        await self._pw.stop()

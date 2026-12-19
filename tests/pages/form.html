@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>DevDay registration</title>
+<style>
+body{font:18px -apple-system,Helvetica,sans-serif;background:#f6f7f9;margin:0}
+main{max-width:560px;margin:60px auto;background:#fff;padding:32px 40px;border-radius:12px;box-shadow:0 1px 4px #0002}
+label{display:block;margin:18px 0 6px;font-weight:600}
+input,select{width:100%;font:inherit;padding:10px;border:1px solid #bbb;border-radius:8px;box-sizing:border-box}
+button{margin-top:28px;font:inherit;padding:10px 24px;border:0;border-radius:8px;background:#1f6feb;color:#fff}
+#done{display:none;color:#1a7f37;font-weight:600;margin-top:20px}
+</style></head>
+<body><main>
+<h1>DevDay registration</h1>
+<form id="f" onsubmit="event.preventDefault();window.__skySubmitted=true;document.getElementById('done').style.display='block'">
+  <label for="name">Full name</label><input id="name" name="name" placeholder="Full name">
+  <label for="email">Email</label><input id="email" name="email" type="email" placeholder="Email address">
+  <label for="track">Track</label>
+  <select id="track" name="track"><option value="">Choose a track</option><option>Voice agents</option><option>Training</option><option>Inference</option></select>
+  <label><input id="dinner" name="dinner" type="checkbox" style="width:auto"> I'll join the dinner</label>
+  <button type="submit">Submit registration</button>
+</form>
+<p id="done">Registration submitted.</p>
+</main></body></html>

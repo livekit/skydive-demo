@@ -1,0 +1,228 @@
+"""The computer: publishes the screen (and, in tests, a scripted mic) to a LiveKit room and
+runs the agent's commands. It is the only side that may refuse a command: anything decided
+on a frame older than the user's last input or stop is refused, because the screen the
+model reasoned about may no longer exist.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+from livekit import api, rtc
+
+from .backend import Frame
+from .log import EventLog
+from .protocol import RPC_ACT, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
+
+SAMPLE_RATE = 48000
+STALE_MARGIN = 0.05
+
+
+def token(identity: str, room: str) -> str:
+    return (
+        api.AccessToken(os.environ.get("LIVEKIT_API_KEY", "devkey"), os.environ.get("LIVEKIT_API_SECRET", "secret"))
+        .with_identity(identity)
+        .with_grants(api.VideoGrants(room_join=True, room=room))
+        .to_jwt()
+    )
+
+
+def synth(text: str, voice: str = "Samantha") -> np.ndarray:
+    path = Path(tempfile.mkdtemp()) / "u.wav"
+    subprocess.run(
+        ["say", "-v", voice, "--file-format=WAVE", f"--data-format=LEI16@{SAMPLE_RATE}", "-o", str(path), text],
+        check=True,
+    )
+    with wave.open(str(path)) as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        if w.getnchannels() > 1:
+            pcm = pcm.reshape(-1, w.getnchannels())[:, 0].copy()
+    return pcm
+
+
+class Computer:
+    def __init__(self, backend, room_name: str, log: EventLog) -> None:
+        self.backend = backend
+        self.room_name = room_name
+        self.log = log
+        self.room = rtc.Room()
+        self.last_input_ts = 0.0
+        self.stop_ts = 0.0
+        self.lock = asyncio.Lock()
+        self.frames = 0
+        self.mic: rtc.AudioSource | None = None
+
+    async def start(self, url: str, with_mic: bool) -> None:
+        await self.room.connect(url, token("computer", self.room_name))
+        self.video = rtc.VideoSource(1280, 840)
+        track = rtc.LocalVideoTrack.create_video_track("screen", self.video)
+        opts = rtc.TrackPublishOptions(
+            source=rtc.TrackSource.SOURCE_SCREENSHARE,
+            video_encoding=rtc.VideoEncoding(max_bitrate=3_000_000, max_framerate=15),
+            simulcast=False,
+        )
+        await self.room.local_participant.publish_track(track, opts)
+        if with_mic:
+            self.mic = rtc.AudioSource(SAMPLE_RATE, 1)
+            mic = rtc.LocalAudioTrack.create_audio_track("mic", self.mic)
+            await self.room.local_participant.publish_track(
+                mic, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+            )
+            self._mic_queue: asyncio.Queue[np.ndarray] = asyncio.Queue()
+            self._mic_task = asyncio.create_task(self._mic_loop())
+
+        lp = self.room.local_participant
+        lp.register_rpc_method(RPC_ACT, self._rpc_act)
+        lp.register_rpc_method(RPC_STOP, self._rpc_stop)
+        lp.register_rpc_method(RPC_STATE, self._rpc_state)
+        await self.backend.start(self._on_frame, self._on_user_input)
+        self.log("client_ready", room=self.room_name)
+
+    async def _on_frame(self, f: Frame) -> None:
+        img = f.image.convert("RGBA")
+        self.frame_size = img.size
+        self.video.capture_frame(rtc.VideoFrame(img.width, img.height, rtc.VideoBufferType.RGBA, img.tobytes()))
+        self.frames += 1
+
+    async def _on_user_input(self, kind: str, ts: float) -> None:
+        self.last_input_ts = ts
+        if kind == "stop":
+            self.stop_ts = ts
+        await self.backend.release()
+        self.log("user_" + kind, at=ts)
+        await self.room.local_participant.publish_data(
+            json.dumps({"type": "stop" if kind == "stop" else "user_input", "ts": ts}),
+            reliable=True, topic=TOPIC_EVENTS,
+        )
+
+    def _refusal(self, frame_ts: float) -> str | None:
+        if self.stop_ts and frame_ts < self.stop_ts + STALE_MARGIN:
+            return f"stopped by the user {time.time() - self.stop_ts:.1f}s ago; wait for a new request"
+        if self.last_input_ts and frame_ts < self.last_input_ts + STALE_MARGIN:
+            return "the user took over the mouse/keyboard after the frame you saw; look again before acting"
+        return None
+
+    async def _rpc_act(self, data: rtc.RpcInvocationData) -> str:
+        recv = time.time()
+        req = json.loads(data.payload)
+        cid, frame_ts = req["cmd_id"], req.get("frame_ts", recv)
+        self.log("cmd_recv", cmd_id=cid, lines=req["lines"], source=req.get("source"), frame_ts=frame_ts,
+                 ready_ts=req.get("ready_ts"))
+        results: list[str] = []
+        async with self.lock:
+            start = time.time()
+            status = "ok"
+            for i, line in enumerate(req["lines"]):
+                if reason := self._refusal(frame_ts):
+                    status = "nack"
+                    results.append(f"not run: {reason}")
+                    self.log("cmd_nack", cmd_id=cid, line=line, reason=reason)
+                    break
+                try:
+                    t0 = time.time()
+                    cmd = parse_line(line)
+                    if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
+                        w, h = self.frame_size
+                        cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
+                    res = await self.backend.execute(cmd)
+                    self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res)
+                    results.append(res)
+                except Exception as e:
+                    status = "error"
+                    results.append(f"failed: {e}")
+                    self.log("action_error", cmd_id=cid, i=i, line=line, error=str(e))
+                    break
+            end = time.time()
+        timing = {
+            "capture_to_ready_ms": round(1000 * (req.get("ready_ts", recv) - frame_ts)),
+            "ready_to_start_ms": round(1000 * (start - req.get("ready_ts", recv))),
+            "execution_ms": round(1000 * (end - start)),
+        }
+        self.log("cmd_done", cmd_id=cid, status=status, timing=timing)
+        return json.dumps({"cmd_id": cid, "status": status, "results": results, "timing": timing})
+
+    async def _rpc_stop(self, data: rtc.RpcInvocationData) -> str:
+        self.stop_ts = time.time()
+        await self.backend.release()
+        self.log("stop_rpc", reason=data.payload)
+        return "stopped"
+
+    async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
+        return json.dumps(await self.backend.state())
+
+    async def _mic_loop(self) -> None:
+        # Real-time paced 10 ms frames: silence unless an utterance is queued.
+        n = SAMPLE_RATE // 100
+        silence = np.zeros(n, dtype=np.int16)
+        pending: np.ndarray | None = None
+        t_next = time.perf_counter()
+        while True:
+            if pending is None and not self._mic_queue.empty():
+                pending = self._mic_queue.get_nowait()
+                self.log("speech_start")
+            if pending is not None:
+                chunk, pending = pending[:n], pending[n:]
+                if len(chunk) < n:
+                    chunk = np.concatenate([chunk, silence[: n - len(chunk)]])
+                if not len(pending):
+                    pending = None
+                    self.log("speech_end")
+                    asyncio.create_task(self.room.local_participant.publish_data(
+                        json.dumps({"type": "speech_end", "ts": time.time()}), reliable=True, topic=TOPIC_EVENTS))
+            else:
+                chunk = silence
+            await self.mic.capture_frame(rtc.AudioFrame(chunk.tobytes(), SAMPLE_RATE, 1, n))
+            t_next += 0.01
+            await asyncio.sleep(max(0.0, t_next - time.perf_counter()))
+
+    async def say(self, text: str) -> float:
+        pcm = await asyncio.to_thread(synth, text)
+        self.log("say", text=text, seconds=len(pcm) / SAMPLE_RATE)
+        await self._mic_queue.put(pcm)
+        return len(pcm) / SAMPLE_RATE
+
+    async def close(self) -> None:
+        await self.backend.close()
+        await self.room.disconnect()
+
+
+def make_backend(args):
+    if args.backend == "browser":
+        from .browser import BrowserBackend
+
+        return BrowserBackend(headless=args.headless, start_url=args.start_url, record_dir=args.record_dir)
+    from .desktop import DesktopBackend
+
+    return DesktopBackend()
+
+
+async def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--backend", choices=["browser", "desktop"], default="browser")
+    ap.add_argument("--room", default="skydive")
+    ap.add_argument("--url", default=os.environ.get("LIVEKIT_URL", "ws://localhost:7880"))
+    ap.add_argument("--start-url", default="https://www.google.com")
+    ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--record-dir")
+    ap.add_argument("--log")
+    args = ap.parse_args()
+    computer = Computer(make_backend(args), args.room, EventLog(args.log))
+    await computer.start(args.url, with_mic=False)
+    print(f"computer ready in room {args.room!r}; Ctrl-C to quit", flush=True)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await computer.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
