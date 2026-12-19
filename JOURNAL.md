@@ -38,3 +38,4 @@
 - 19:36 UTC lead: worker J done, no live desktop run (screen locked). Asked J to apply K's word list to backend.py and keep a gated batch chain waiting until 03:00 UTC (Decision 25). Desktop claims sent to verifier 4.
 - 19:45 UTC lead: J's series running (pid 37597); K's word list in backend.py (3a89757, test_safety 106, desktop_pure 152). Reviewed 8575bde: during a batch Roy is detected by the event tap only (HID idle is reset by our own input); OK. browser-risky-is-backend.diff not applied while verifier 4 tests browser.py.
 - 20:45 UTC lead: verifier 4 done (report saved to out/verify4/REPORT.md, 8c97271). Fix round 5 launched: N, O, P (out/fix5/COMMON.md), Decision 26-27.
+- 21:23 UTC lead: worker P done; saved its baseline report; made the stop-gap bar strict (Decision 28).
