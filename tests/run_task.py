@@ -239,7 +239,11 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
                 elif what in ("user_input", "esc"):
                     log("sim_" + what)
                     await backend.simulate_user_input("stop" if what == "esc" else "input")
-        state = await pc.state()
+        try:
+            # A page held back by the slow route stalls page reads for seconds; the next step must not wait.
+            state = await asyncio.wait_for(pc.state(), 0.5)
+        except TimeoutError:
+            continue
         if state["url"] != urls[-1][1]:
             urls.append((time.time(), state["url"]))
         if not pending and t["ok"](state, load(run_dir / "client.jsonl")) and name not in ("t3", "t5", "t6", "t8", "dlg"):
