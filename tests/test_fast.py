@@ -62,7 +62,13 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
 
 
 def test_repeating_goal_goes_on_after_done(monkeypatch):
-    out, sent = run(monkeypatch, ["click 1 1", "done", "click 2 2", "done", "click 3 3"], [], repeat=True)
+    t0 = time.time()
+
+    def thumb(frame):  # a new target in a new place every 0.2 s
+        th = np.zeros((10, 10))
+        th.flat[int((time.time() - t0) / 0.2) % 100] = 100.0
+        return th
+    out, sent = run(monkeypatch, ["click 1 1", "done", "click 2 2", "done", "click 3 3"], [], repeat=True, thumb=thumb)
     assert sent == [["click 1 1"], ["click 2 2"], ["click 3 3"]] and out.startswith("stopped: nothing to do")
 
 
@@ -153,36 +159,3 @@ def test_animation_does_not_keep_the_model_busy(monkeypatch):
     out, sent = run(monkeypatch, ["wait", "wait", "wait", "click 1 1"], [], repeat=False, thumb=thumb)
     assert sent == [["click 1 1"]] and 0.3 <= calls[3] - t0 < 0.45
 
-
-def test_a_change_cancels_a_look_made_while_waiting(monkeypatch):
-    # The 0.5 s re-look is under way when the target appears: the target gets its own look at
-    # once instead of waiting for that call to end.
-    t0, started = time.time(), []
-
-    async def step(http, url, jpeg, goal, history, model):
-        started.append(time.time() - t0)
-        await asyncio.sleep(0.3)
-        line = "click 1 1" if len(started) >= 3 else "wait"
-        return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
-
-    async def send(lines, frame_ts):
-        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0}}
-
-    monkeypatch.setattr(fast, "step", step)
-    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
-    monkeypatch.setattr(fast, "thumb", lambda frame: np.full((2, 2), 0.0 if time.time() < t0 + 0.65 else 100.0))
-
-    async def main():
-        ex = fast.FastExecutor("http://x", send)
-        ex.http = object()
-
-        async def frames():
-            while True:
-                ex.offer(None, time.time())
-                await asyncio.sleep(0.01)
-        feeder = asyncio.create_task(frames())
-        await ex.run("goal")
-        feeder.cancel()
-    asyncio.run(main())
-    # looks: the first frame (0 s, wait), the re-look (0.5 s, cancelled at 0.65 s), the change (0.65 s, click)
-    assert len(started) >= 3 and 0.45 < started[1] < 0.55 and 0.65 <= started[2] < 0.7
