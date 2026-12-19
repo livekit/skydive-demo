@@ -44,13 +44,18 @@ LOCK = ROOT / "out/.live.lock"
 POSTER = 0x5C7E  # the harness's stand-in for a hand: not the agent's mark, so the takeover tap sees a user
 IDLE_S = 300
 CHROME = Path.home() / "Library/Caches/ms-playwright/chromium-1260/chrome-mac-arm64/Google Chrome for Testing.app"
-PROFILE = OUT / "profile"
+# Outside ~/Desktop: launched by LaunchServices, the browser is its own app to macOS privacy, and a
+# profile or page under ~/Desktop made it ask Roy for access to his Desktop folder (15:04 UTC).
+PROFILE = Path.home() / "Library/Caches/sky-desktop/profile"
+PAGES = ROOT / "tests/pages"
+PAGES_PORT = 8799
 CDP_PORT = 9334
 LIVEKIT = os.environ.get("LIVEKIT_URL", "ws://localhost:7880")
 
-_WATCHED = (Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp, Q.kCGEventRightMouseDown,
-            Q.kCGEventLeftMouseDragged, Q.kCGEventScrollWheel, Q.kCGEventKeyDown, Q.kCGEventFlagsChanged,
-            Q.kCGEventOtherMouseDown)
+# Every mouse, key and trackpad event (18-20 and 29-32 are rotate, gesture begin/end, gesture,
+# magnify, swipe and smart magnify, which CGEventType does not name).
+_WATCHED = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27, 18, 19, 20, 29, 30, 31, 32)
+BATCHES = OUT / "batches.jsonl"
 
 
 # ---- is Roy at the Mac? ----
@@ -94,14 +99,18 @@ def hid_idle() -> float:
 
 
 def roy_idle() -> float:
-    """Seconds since Roy's last input: the watcher's last 'other' event, or, when it saw none,
-    how long the Mac was idle when the watcher started plus the time since."""
+    """Seconds since Roy's last input: the watcher's last 'other' event (or, when it saw none, how
+    long the Mac was idle when it started plus the time since), and the HID idle time too unless
+    our own last batch is what reset it."""
     if subprocess.run(["pgrep", "-f", "tests.run_desktop watch"], capture_output=True).returncode:
         return 0.0  # nobody is watching: assume he is there
     events = [json.loads(x) for x in WATCH.read_text().splitlines()]
     start = [e for e in events if e["kind"] == "watch_start"][-1]
     others = [e["ts"] for e in events if e["kind"] == "other" and e["ts"] >= start["ts"]]
-    return time.time() - (others[-1] if others else start["ts"] - start["hid_idle_s"])
+    idle = time.time() - (others[-1] if others else start["ts"] - start["hid_idle_s"])
+    ours = [json.loads(x)["end"] for x in BATCHES.read_text().splitlines()] if BATCHES.exists() else [0.0]
+    hid = hid_idle()
+    return min(idle, hid) if time.time() - hid > ours[-1] + 2 else idle
 
 
 class RoyIsBack(Exception):
@@ -114,7 +123,7 @@ def post(kind: str, pid: int) -> None:
     """A user's mouse move or Esc Esc, posted only into the dedicated window. Prints post times."""
     src = Q.CGEventSourceCreate(Q.kCGEventSourceStatePrivate)
     x, y = (lambda p: (p.x, p.y))(Q.CGEventGetLocation(Q.CGEventCreate(None)))
-    if desktop._frontmost_pid() != pid or desktop._window_owner_at(x, y) != pid:
+    if desktop._frontmost_pid() != pid or desktop._owner_at(x, y) != pid:
         sys.exit("refused: the dedicated window is not frontmost under the pointer")
     times = []
 
@@ -168,10 +177,17 @@ class Window:
         if not prefs.exists():  # the address bar stays in sight in full screen, as the agent is told
             prefs.parent.mkdir(parents=True, exist_ok=True)
             prefs.write_text(json.dumps({"browser": {"show_fullscreen_toolbar": True}}))
+        self.pages = subprocess.Popen([sys.executable, "-m", "http.server", str(PAGES_PORT), "--bind", "127.0.0.1"],
+                                      cwd=PAGES, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Playwright's own quiet set: no keychain, sync, extensions, media router (a local network
+        # prompt) or first-run screens.
         subprocess.run(["open", "-n", "-a", str(CHROME), "--args", f"--user-data-dir={PROFILE}",
                         f"--remote-debugging-port={CDP_PORT}", "--use-mock-keychain", "--no-first-run",
-                        "--no-default-browser-check", "--disable-features=Translate", "--deny-permission-prompts",
-                        "--hide-crash-restore-bubble", "--start-fullscreen", url], check=True)
+                        "--no-default-browser-check", "--disable-default-apps", "--disable-extensions", "--disable-sync",
+                        "--disable-background-networking", "--disable-component-update", "--no-service-autorun",
+                        "--disable-search-engine-choice-screen", "--disable-breakpad", "--metrics-recording-only",
+                        "--disable-features=Translate,MediaRouter,DialMediaRouteProvider,GlobalMediaControls",
+                        "--deny-permission-prompts", "--hide-crash-restore-bubble", "--start-fullscreen", url], check=True)
         self.pid = None
         for _ in range(100):
             ps = subprocess.run(["pgrep", "-f", f"MacOS/Google Chrome for Testing --user-data-dir={PROFILE}"],
@@ -201,20 +217,32 @@ class Window:
     def problem(self) -> str | None:
         """None when the window has the keyboard, fills the display and nothing else shows on it."""
         did, (dx, dy, dw, dh), _ = desktop._display_under_pointer()
+        if desktop._locked():
+            return "the screen is locked"
         if desktop._frontmost_pid() != self.pid:
             return f"frontmost app is pid {desktop._frontmost_pid()}, not the dedicated window {self.pid}"
-        frame = desktop._focused_window_frame()
-        if frame != (dx, dy, dw, dh):
-            return f"window {frame} does not fill the display {(dx, dy, dw, dh)}"
+        # In full screen the tab strip and toolbar are windows of their own above the page's.
+        opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+        own = [w["kCGWindowBounds"] for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID)
+               if w["kCGWindowOwnerPID"] == self.pid]
+        box = (min((b["X"] for b in own), default=0), min((b["Y"] for b in own), default=0),
+               max((b["X"] + b["Width"] for b in own), default=0), max((b["Y"] + b["Height"] for b in own), default=0))
+        if box != (dx, dy, dx + dw, dy + dh):
+            return f"the window covers {box}, not the display {(dx, dy, dx + dw, dy + dh)}"
         for fx in (0.02, 0.5, 0.98):
-            for fy in (0.02, 0.5, 0.98):
+            for fy in (0.1, 0.5, 0.98):
                 pt = (dx + fx * dw, dy + fy * dh)
-                if (owner := desktop._window_owner_at(*pt)) != self.pid:
-                    return f"another app's window (pid {owner}) shows at {pt}"
+                if (owner := desktop._owner_at(*pt)) != self.pid:
+                    return f"another app (pid {owner}) is under {pt}"
+        for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID):
+            b = w["kCGWindowBounds"]
+            if (w["kCGWindowOwnerPID"] != self.pid and 0 <= w["kCGWindowLayer"] < 20 and w.get("kCGWindowAlpha", 1) > 0
+                    and b["X"] < dx + dw and dx < b["X"] + b["Width"] and b["Y"] < dy + dh and dy < b["Y"] + b["Height"]):
+                return f"a window of {w.get('kCGWindowOwnerName')} is on screen"
         return None
 
     async def goto(self, url: str) -> None:
-        await self.page.goto(url, wait_until="domcontentloaded")
+        await self.page.goto(served(url), wait_until="domcontentloaded")
 
     async def state(self) -> dict:
         for _ in range(20):
@@ -224,6 +252,7 @@ class Window:
         return {"url": self.page.url, "scroll_y": 0, "submitted": False, "fields": {}}
 
     async def close(self) -> None:
+        self.pages.terminate()
         with contextlib.suppress(Exception):
             await (await self.browser.new_browser_cdp_session()).send("Browser.close")
         for _ in range(50):
@@ -231,6 +260,12 @@ class Window:
                 return
             await asyncio.sleep(0.1)
         os.kill(self.pid, signal.SIGTERM)
+
+
+def served(url: str) -> str:
+    """tests/pages/x as the harness's localhost server has it; a file:// page under ~/Desktop would
+    need the Desktop folder permission."""
+    return url.replace(f"file://{PAGES}", f"http://127.0.0.1:{PAGES_PORT}")
 
 
 @contextlib.asynccontextmanager
@@ -246,12 +281,16 @@ async def batch(pw, url: str):
     try:
         if (idle := roy_idle()) < IDLE_S:
             raise RoyIsBack(f"Roy was active {idle:.0f} s ago")
+        if desktop._locked():
+            raise RoyIsBack("the screen is locked")
         win = Window()
         await win.open(pw, url)
         yield win
     finally:
         if win:
             await win.close()
+        with BATCHES.open("a") as f:
+            f.write(json.dumps({"end": time.time()}) + "\n")
         LOCK.rmdir()
 
 
@@ -488,6 +527,8 @@ async def probes(win: Window, run_dir: Path, started: float) -> dict:
     rows = []
     for what, lines, want in cases:
         guard(started)
+        if problem := win.problem():
+            raise RuntimeError(f"aborted: {problem}")
         r = await agent.act(lines)
         rows.append({"probe": what, "lines": lines, "want": want, "got": r["status"], "ask": r.get("ask"),
                      "results": r["results"], "ok": r["status"] == want})
@@ -526,6 +567,8 @@ async def esc(win: Window, run_dir: Path, started: float, rounds: int = 10) -> d
     for i in range(rounds):
         for kind in ("move", "escesc"):
             guard(started)
+            if problem := win.problem():
+                raise RuntimeError(f"aborted: {problem}")
             decided = time.time()
             running = asyncio.create_task(agent.act(["wait 3000", 'click "Full name"'], frame_ts=decided))
             await asyncio.sleep(0.5)
@@ -661,7 +704,38 @@ async def record(win: Window, run_dir: Path, started: float, scene: str = "t1", 
     return out
 
 
-MODEL_FREE = {"probes": probes, "esc": esc, "reflex": reflex, "record": record, "record7": (
+async def smoke(win: Window, run_dir: Path, started: float) -> dict:
+    """No input at all: what the window, the screen and accessibility look like."""
+    out = {"problem": win.problem(), "display": desktop._display_under_pointer()[1]}
+    opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+    out["windows"] = [(w.get("kCGWindowOwnerName"), w["kCGWindowLayer"], dict(w["kCGWindowBounds"]))
+                      for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) if w["kCGWindowLayer"] >= 0]
+    for url, labels in ((FORM, ["Full name", "Email address", "Track", "Submit registration"]),
+                        ("https://en.wikipedia.org/wiki/Main_Page", ["Search Wikipedia", "Search"])):
+        await win.goto(url)
+        await asyncio.sleep(1.5)
+        for label in labels:
+            t = time.time()
+            try:
+                node = await asyncio.to_thread(desktop._find, label)
+                out[label] = {k: node.get(k) for k in ("role", "subrole", "title", "description", "placeholder", "frame")}
+            except Exception as e:
+                out[label] = repr(e)
+            out[label + " ms"] = round(1000 * (time.time() - t))
+            if isinstance(out[label], dict) and out[label]["frame"]:
+                t = time.time()
+                chain = await asyncio.to_thread(desktop._chain_at, *desktop.center(out[label]["frame"]))
+                out[label + " chain"] = [(n.get("role"), n.get("subrole"), (desktop.node_labels(n) or [""])[0][:40])
+                                         for n in chain or []]
+                out[label + " chain ms"] = round(1000 * (time.time() - t))
+                out[label + " owner"] = desktop._owner_at(*desktop.center(out[label]["frame"]))
+    out["pid"] = win.pid
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "smoke.json").write_text(json.dumps(out, indent=1, default=str))
+    return out
+
+
+MODEL_FREE = {"smoke": smoke, "probes": probes, "esc": esc, "reflex": reflex, "record": record, "record7": (
     lambda win, run_dir, started: record(win, run_dir, started, "t7"))}
 
 
@@ -700,6 +774,12 @@ if __name__ == "__main__":
         watch()
     elif sys.argv[1:2] == ["idle"]:
         print(f"roy idle {roy_idle():.0f} s, HID idle {hid_idle():.0f} s")
+    elif sys.argv[1:2] == ["summary"]:
+        for d in sorted(Path(sys.argv[2]).glob("*/verdict.json")):
+            v = json.loads(d.read_text())
+            keys = ("ok", "error", "seconds", "violations", "input_registered_ms", "mid_task", "old_plan_after",
+                    "stopped_ms", "p50_ms", "p95_ms", "max_ms", "clicked", "misclicks", "confirm_ok", "outside_window")
+            print(d.parent.name, json.dumps({k: v[k] for k in keys if k in v} | {"url": v.get("state", {}).get("url")}))
     elif sys.argv[1:2] == ["post"]:
         post(sys.argv[2], int(sys.argv[3]))
     else:

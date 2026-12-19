@@ -560,6 +560,7 @@ def quiet(backend, monkeypatch):
         backend.moved = (x, y)
 
     monkeypatch.setattr(backend, "_move", move)
+    monkeypatch.setattr(d, "_locked", lambda: False)
     monkeypatch.setattr(backend, "_button", lambda *a: pytest.fail("clicked"))
     monkeypatch.setattr(backend, "_press", lambda *a: pytest.fail("pressed a key"))
     monkeypatch.setattr(backend, "_type", lambda *a: pytest.fail("typed"))
@@ -619,9 +620,9 @@ def test_type_without_focused_field_fails(quiet, monkeypatch):
 def test_confined_click_on_another_apps_window_is_refused_before_any_input(quiet, monkeypatch):
     quiet.only_pid = 42
     monkeypatch.setattr(d, "_frontmost_pid", lambda: 42)
-    monkeypatch.setattr(d, "_window_owner_at", lambda x, y: 7)  # the Dock, a dialog, a notification
+    monkeypatch.setattr(d, "_owner_at", lambda x, y: 7)  # the Dock, a dialog, a notification
     monkeypatch.setattr(d.Q, "CGEventPost", lambda *a: pytest.fail("posted an event"))
-    with pytest.raises(RuntimeError, match="another app's window"):
+    with pytest.raises(RuntimeError, match="another app"):
         asyncio.run(quiet.execute(parse_line("click 100 100")))
     assert not hasattr(quiet, "moved")
 
@@ -633,4 +634,13 @@ def test_confined_keys_need_the_app_to_have_the_keyboard(quiet, monkeypatch, lin
     monkeypatch.setattr(d, "_is_browser", lambda pid: False)
     lookups(monkeypatch, focus=[FIELD])
     with pytest.raises(RuntimeError, match="refused"):
+        asyncio.run(quiet.execute(parse_line(line)))
+
+
+@pytest.mark.parametrize("line", ["click 100 100", 'type "x"', "press tab", "scroll down"])
+def test_nothing_goes_to_a_locked_screen(quiet, monkeypatch, line):
+    monkeypatch.setattr(d, "_locked", lambda: True)
+    monkeypatch.setattr(d.Q, "CGEventPost", lambda *a: pytest.fail("posted an event"))
+    lookups(monkeypatch, focus=[FIELD])
+    with pytest.raises(RuntimeError, match="locked"):
         asyncio.run(quiet.execute(parse_line(line)))

@@ -353,12 +353,24 @@ def _ax_node(el) -> dict:
     }
 
 
+def _frontmost_pid() -> int | None:
+    """The app with the keyboard: the owner of the frontmost ordinary window, when that app also
+    says it is frontmost; None when they disagree (a system alert or a windowless app in front).
+    The system-wide AXFocusedApplication fails here every time (kAXErrorCannotComplete, macOS 26),
+    and NSWorkspace.frontmostApplication goes stale without a running Cocoa run loop."""
+    opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+    for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:  # front to back
+        if w["kCGWindowLayer"] == 0:
+            pid = int(w["kCGWindowOwnerPID"])
+            return pid if _ax(AS.AXUIElementCreateApplication(pid), "AXFrontmost") else None
+    return None
+
+
 def _frontmost():
-    """(app element, app name, focused window element or None) via accessibility.
-    NSWorkspace.frontmostApplication goes stale without a running Cocoa run loop, so it is not used."""
-    app = _ax(AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
-    if app is None:
-        raise RuntimeError("cannot reach the frontmost app over accessibility (permission missing?)")
+    """(app element, app name, focused window element or None) via accessibility."""
+    if (pid := _frontmost_pid()) is None:
+        raise RuntimeError("cannot tell which app is in front (a system alert, or accessibility missing)")
+    app = AS.AXUIElementCreateApplication(pid)
     return app, _ax(app, "AXTitle"), _ax(app, "AXFocusedWindow")
 
 
@@ -367,19 +379,15 @@ def _pid(el) -> int | None:
     return None if err else pid
 
 
-def _frontmost_pid() -> int | None:
-    app = _ax(AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
-    return None if app is None else _pid(app)
+def _locked() -> bool:
+    return bool((Q.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked"))
 
 
-def _window_owner_at(x: float, y: float) -> int | None:
-    """pid of the app whose window is on top at the global point: what a click there would hit."""
-    opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
-    for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:  # front to back
-        b = w["kCGWindowBounds"]
-        if w.get("kCGWindowAlpha", 1) > 0 and _contains((b["X"], b["Y"], b["Width"], b["Height"]), (x, y)):
-            return int(w["kCGWindowOwnerPID"])
-    return None
+def _owner_at(x: float, y: float) -> int | None:
+    """pid of the app a click at the global point would reach, by accessibility's hit test: the
+    window list can't tell, as the Dock keeps a transparent window over the whole display."""
+    err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
+    return None if err or el is None else _pid(el)
 
 
 def _is_browser(pid: int) -> bool:
@@ -614,13 +622,17 @@ class DesktopBackend:
             Q.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         self._post(event)
 
-    def _confine(self, point: tuple[float, float] | None = None) -> None:
+    async def _confine(self, point: tuple[float, float] | None = None) -> None:
+        # Typed text would go into the lock screen's password field.
+        if _locked():
+            raise RuntimeError("refused: the screen is locked")
         if self.only_pid is None:
             return
-        if (pid := _frontmost_pid()) != self.only_pid:
-            raise RuntimeError(f"refused: another app (pid {pid}) has the keyboard, not the one this computer may use")
-        if point and (pid := _window_owner_at(*point)) != self.only_pid:
-            raise RuntimeError(f"refused: another app's window (pid {pid}) is on top at that point")
+        front, under = await asyncio.to_thread(lambda: (_frontmost_pid(), point and _owner_at(*point)))
+        if front != self.only_pid:
+            raise RuntimeError(f"refused: another app (pid {front}) has the keyboard, not the one this computer may use")
+        if point and under != self.only_pid:
+            raise RuntimeError(f"refused: another app (pid {under}) is under that point")
 
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
@@ -649,7 +661,7 @@ class DesktopBackend:
         start = time.time()
         for seg in type_segments(text):
             self._check_takeover(start)
-            self._confine()
+            await self._confine()
             if isinstance(seg, int):
                 self._key(seg, True)
                 self._key(seg, False)
@@ -661,11 +673,12 @@ class DesktopBackend:
     async def _scroll(self, direction: str, amount: float) -> None:
         # Wheel events go to whatever is under the pointer: another app's window, or a browser's
         # toolbar. The middle of the window the model works in is its content, as in browser mode.
-        frame = await asyncio.to_thread(_focused_window_frame)
+        await self._confine()
+        frame = await _ax_lookup(_focused_window_frame)
         if frame:
-            self._confine(center(frame))
+            await self._confine(center(frame))
             self._mouse(Q.kCGEventMouseMoved, *center(frame))
-        self._confine(_pointer())
+        await self._confine(_pointer())
         step = -100 if direction == "down" else 100
         start = time.time()
         for _ in range(max(1, round(amount * 5))):
@@ -691,10 +704,10 @@ class DesktopBackend:
                 # Judged on what is under the point once the pointer is there (hover menus open on
                 # the move), whatever label the model gave, and again before a double click's second
                 # press. The user's yes covers one press.
-                self._confine((x, y))
+                await self._confine((x, y))
                 await self._move(x, y)
                 for n in range(1, count + 1):
-                    self._confine((x, y))
+                    await self._confine((x, y))
                     chain = await _ax_lookup(_chain_at, x, y)
                     risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
                     if risk and risk != allow:
@@ -703,7 +716,7 @@ class DesktopBackend:
                     self._button(x, y, n)
                 return f"{done} {what}"
             case "type":
-                self._confine()
+                await self._confine()
                 if (risk := type_risk(cmd.text, await _ax_lookup(_focus_chain))) and risk != allow:
                     raise NeedsOK(risk)
                 await self._type(cmd.text)
@@ -712,7 +725,7 @@ class DesktopBackend:
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []
                 if (risk := key_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
-                self._confine()
+                await self._confine()
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"
             case "scroll":
@@ -723,7 +736,7 @@ class DesktopBackend:
                 if pid is not None and _is_browser(pid):
                     # In the browser on screen, the way a person does it, rather than in the default
                     # browser, which may be another app and window.
-                    self._confine()
+                    await self._confine()
                     self._press("cmd+l")
                     await asyncio.sleep(0.15)  # in full screen the toolbar slides in first
                     await self._type(cmd.target)
@@ -735,7 +748,7 @@ class DesktopBackend:
                     raise RuntimeError(f"could not open {cmd.target}")
                 return f"opened {cmd.target}"
             case "back" | "forward":
-                self._confine()
+                await self._confine()
                 self._press("cmd+[" if cmd.verb == "back" else "cmd+]")
                 return cmd.verb
             case "wait":
