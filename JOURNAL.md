@@ -40,3 +40,4 @@
 - 20:45 UTC lead: verifier 4 done (report saved to out/verify4/REPORT.md, 8c97271). Fix round 5 launched: N, O, P (out/fix5/COMMON.md), Decision 26-27.
 - 21:23 UTC lead: worker P done; saved its baseline report; made the stop-gap bar strict (Decision 28).
 - ~22:05 UTC lead: worker O done (STATE Results, Decision 29). Waiting on N; verifier 5 brief next.
+- ~22:05 UTC lead: worker N done (STATE Results, Decision 30); its README safety patch applied. Launching verifier 5.
