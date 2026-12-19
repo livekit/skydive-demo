@@ -212,9 +212,9 @@ def test_hold_on_keeps_the_executor_waiting_through_the_stop(ctrl, monkeypatch):
         await real_sleep(0.01)
         return waited, held
     waited, held = asyncio.run(main())
-    assert waited and held and not ctrl.fast.busy
-    assert comp.calls[:2] == [("computer.hold", "on"), ("computer.hold", "off")]
-    assert sorted(comp.calls[2:]) == [("computer.hold", "on"), ("computer.stop", "spoken stop")]
+    assert waited and held and not ctrl.fast.busy and not ctrl.waiting
+    assert comp.calls[0] == ("computer.hold", "on") and ("computer.hold", "off") not in comp.calls
+    assert sorted(comp.calls[1:]) == [("computer.hold", "on"), ("computer.stop", "spoken stop")]
 
 
 def test_after_hold_on_a_cough_is_no_go_ahead_but_words_are(ctrl, monkeypatch):
@@ -237,6 +237,24 @@ def test_after_hold_on_a_cough_is_no_go_ahead_but_words_are(ctrl, monkeypatch):
         await real_sleep(0.1)
         return after_cough
     assert asyncio.run(main()) and not ctrl.fast.paused and ctrl.fast.busy
+    assert comp.calls.count(("computer.hold", "off")) == 1 and comp.calls[-1] == ("computer.hold", "off")
+
+
+def test_gemini_acting_after_hold_on_lets_the_computer_go(ctrl, monkeypatch):
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        await hear(ctrl, "Hold on, click the red one instead.")
+        await real_sleep(0.1)
+        await ctrl.do("Click the red button every time it appears", True)
+        await real_sleep(0.01)
+    asyncio.run(main())
+    assert [c for c in comp.calls if c[0] == "computer.hold"] == [("computer.hold", "on"), ("computer.hold", "off")]
+    assert not ctrl.waiting and ctrl.fast.goals[-1] == "Click the red button every time it appears"
 
 
 def test_a_command_cut_off_by_the_hold_is_no_stop(ctrl, monkeypatch):
@@ -348,3 +366,23 @@ def test_a_one_off_goal_waits_from_the_users_last_words(ctrl):
         return ctrl.final_at
     last = asyncio.run(main())
     assert resumed == [last] and ctrl.fast.paused
+
+
+def test_the_computer_stays_held_while_the_user_has_us_wait(ctrl, monkeypatch):
+    # It lets a hold go by itself after 3 s; t7holdon2 counts any gap before the stop as free.
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+    monkeypatch.setattr(agent, "HOLD_RENEW_S", 0.05)
+    comp, ctrl.fast = Rpcs(), Repeating()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        await ctrl.do("Click the blue button every time it appears", True)
+        await real_sleep(0.01)
+        await hear(ctrl, "One sec.")
+        await real_sleep(0.13)
+        renewed = comp.calls.count(("computer.hold", "on"))
+        await ctrl.stop_tool()
+        await real_sleep(0.1)
+        return renewed
+    renewed = asyncio.run(main())
+    assert renewed >= 3 and comp.calls[-1] == ("computer.stop", "gemini stop")

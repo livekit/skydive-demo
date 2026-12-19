@@ -53,6 +53,7 @@ FINAL_WAIT_S = 1.0
 # bar (verify3), and a stop must win over the next click. Taken only after 0.5 s of quiet, it was not
 # taken again for "Stop." 0.4 s after "Hold on." (verify4: a click during "Stop.", 4 of 4).
 HOLD_QUIET_S = 0.2
+HOLD_RENEW_S = 2.0  # the computer lets a hold go after 3 s by itself, in case the agent died mid-sentence
 CODE = os.path.getmtime(__file__)  # logged so a run shows which version of this file it ran
 
 INSTRUCTIONS = """You are Sky, a voice assistant that operates the user's computer. You hear the user live and see their screen as a video (the newest frame is the current screen; a browser window with its address bar at the top).
@@ -162,7 +163,7 @@ class Controller:
     hearing = 0.0  # the computer is held while the user talks since then (0: not held)
     held_since = 0.0  # the last such hold began
     hold_heard = ""  # the final transcripts heard during it
-    waiting = False  # the user asked the executor to wait ("Hold on."): it does until they say more
+    waiting = False  # the user asked to wait ("Hold on."): the executor and the computer do until they say more
     words_goal_at = 0.0  # a repeating goal started from the user's words, not yet taken up by Gemini
     state = ""
 
@@ -268,17 +269,19 @@ class Controller:
         if self.hearing != at:
             return  # their words were a stop
         self.hearing = 0.0
-        await self._hold_rpc("off")  # Gemini's steps run again; the executor goes on below, or waits
-        if self.hearing:
-            return  # they spoke again meanwhile: that hold decides
         words = max(self.final_at, self.interim_at) >= at
         if grammar.asks_to_wait(self.hold_heard) or (self.waiting and not words):
             # "Hold on." … "Stop.": let go after "Hold on.", the executor clicked during "Stop." (verify4, 4 of 4).
-            # It waits for their next words (a cough is none), a new goal or a stop.
-            self.waiting = True
+            # The computer stays held until their next words (a cough is none), Gemini's next step or a stop.
             self.log("hold_kept", heard=self.hold_heard)
+            if not self.waiting:
+                self.waiting = True
+                asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
             return
         self.waiting = False
+        await self._hold_rpc("off")
+        if self.hearing:
+            return  # they spoke again meanwhile: that hold decides
         self.log("hold_released")
         # A repeating goal, or one the user only coughed over, goes on; a one-off goal they talked over
         # waits for Gemini's new one, or RESUME_S.
@@ -286,6 +289,16 @@ class Controller:
             self.fast.resume()
         else:
             asyncio.create_task(self._resume_after(self.speech_onset, self.final_at))
+
+    def _keep_held(self) -> None:
+        if self.waiting:
+            asyncio.create_task(self._hold_rpc("on"))
+            asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
+
+    async def _end_wait(self) -> None:
+        if self.waiting:
+            self.waiting = False
+            await self._hold_rpc("off")
 
     async def _hold_rpc(self, on: str) -> None:
         try:
@@ -339,6 +352,7 @@ class Controller:
         if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
             self.log("do_replaced_by_act")
             self.fast.stop()
+        await self._end_wait()
         self.acting = True
         try:
             out = await self.send(lines, "model")
@@ -381,7 +395,7 @@ class Controller:
         return DO_STARTED
 
     async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
-        self.waiting = False
+        await self._end_wait()
         result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
@@ -502,7 +516,7 @@ class Controller:
 
     async def stop(self, why: str, interrupt: bool = True) -> None:
         self.paused, self.stopped_at = True, time.time()
-        self.pending = None
+        self.pending, self.waiting = None, False  # the stop ends the computer's hold too
         self.hearing = self.words_goal_at = 0.0
         self.log("stop", why=why)
         if self.fast:
