@@ -37,8 +37,9 @@ BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
-# long after their final words to replace it (speech end → its first command: p50 1.2 s).
-RESUME_S = 2.5
+# long after their final words to replace it: at 2.5 s the old plan ran on once (T4), Gemini's new
+# goal came 5.7 s after the correction (speech end → its first command is 1.2 s at p50).
+RESUME_S = 6.0
 # "Yes, ... but use my work email": Deepgram ends "Yes." at the pause, so the answer is all the user
 # says until they have been quiet this long.
 ANSWER_GAP_S = 0.6
@@ -74,7 +75,7 @@ Rules:
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
 
-For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones."""
+For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Ada Lovelace" into "Full name", type "ada@example.com" into "Email", pick "Training" in "Track". Do not submit.'). For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Use `act` only for a single command you can give right away, or when `do` reports a problem it cannot get past. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
 TAKEN_OVER = ("The user took over the mouse and keyboard, so everything on the screen was stopped. Do not call act "

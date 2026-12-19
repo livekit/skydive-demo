@@ -40,7 +40,7 @@ scripts/await_keys_and_start_agent.sh   # restart the agent so it picks up out/f
 scripts/fast_down.sh                    # stop the GPU now (about $5 an hour while up)
 ```
 
-Without a reachable server the agent runs as before with `act` only, and Gemini is not offered `do`. The latency panel shows the executor's commands as `fast`. While the user talks over a one-off `do`, the executor holds its next command until Gemini has replaced the goal or 2.5 s after the user's last words. The Holo-3.1-4B (`SKY_FAST_MODEL=holo31-4b`) is not fit for repeating goals: on T7 it clicked empty screens 66-85 times per 30 buttons.
+Without a reachable server the agent runs as before with `act` only, and Gemini is not offered `do`. The latency panel shows the executor's commands as `fast`. While the user talks over a one-off `do`, the executor holds its next command until Gemini has replaced the goal or 6 s after the user's last words. The Holo-3.1-4B (`SKY_FAST_MODEL=holo31-4b`) is not fit for repeating goals: on T7 it clicked empty screens 66-85 times per 30 buttons.
 
 ### Hand-offs to Claude Code
 
