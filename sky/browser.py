@@ -114,20 +114,18 @@ const iconOf = e => {
   }
   return null;
 };
-// A row of a list or table: a list item, a table row, or one of several siblings built alike.
-const rowOf = e => {
-  for (let a = up(e), n = 0; a && n < 6 && !/^(BODY|HTML|MAIN|FORM)$/.test(a.tagName); a = up(a), n++) {
-    if (/^(LI|TR|ARTICLE)$/.test(a.tagName) || /^(row|listitem|article|option|treeitem)$/.test(role(a))) return a;
-    const p = a.parentElement;
-    if (p && [...p.children].filter(c => c.tagName === a.tagName && c.className === a.className).length > 1) return a;
-  }
-  return null;
-};
+// A row of a list or table: a list item, a table row, or one of several siblings built alike (a state
+// class such as "unread" on some of them does not make them unlike).
+const alike = (a, b) => a.tagName === b.tagName && (a.classList.length ? [...a.classList].some(k => b.classList.contains(k)) : !b.classList.length);
 // The same button sits in every row ("Move to trash"), and a one-word name or a wastebasket says
-// nothing of what goes: the ask names the row, or the words around it.
+// nothing of what goes: the ask names the row (the first one with more words than the label: a
+// table's cells are alike too), or the words around it.
 const near = (e, label) => {
-  const row = rowOf(e), rest = a => squash(squash(a.innerText).replace(label, ''));
-  let t = row ? rest(row) : '';
+  const rest = a => squash(squash(a.innerText).replace(label, ''));
+  let t = '';
+  for (let a = up(e), n = 0; a && n < 6 && t.length <= 2 && !/^(BODY|HTML|MAIN|FORM)$/.test(a.tagName); a = up(a), n++)
+    if (/^(LI|TR|ARTICLE)$/.test(a.tagName) || /^(row|listitem|article|option|treeitem)$/.test(role(a))
+        || (a.parentElement && [...a.parentElement.children].filter(c => alike(c, a)).length > 1)) t = rest(a);
   if (t.length <= 2 && !(label.includes(' ') && /\\p{L}/u.test(label)))
     for (let a = up(e), n = 0; a && n < 4 && t.length <= 2; a = up(a), n++) t = rest(a);
   if (t.length <= 2) return '';

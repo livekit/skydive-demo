@@ -596,6 +596,14 @@ def test_yes_to_a_row_does_not_cover_another_row_in_the_same_node(h, by):
     assert r["results"][0].startswith("nothing ran: what is there changed"), r
 
 
+def test_asks_name_the_row_of_a_table_or_of_rows_with_state_classes(h):
+    h.load("rows", FIRE + """<table><tr><td>Mom - Photos</td><td><button>Delete conversation</button></td></tr>
+   <tr><td>Bank</td><td><button>Delete conversation</button></td></tr></table>
+   <div><div class="mail unread">Team - Notes <button>Move to trash</button></div><div class=mail>Bank <button>Move to trash</button></div></div>""")
+    assert h.act(['click "Delete conversation"'])["ask"] == 'click "Delete conversation" next to "Mom - Photos"'
+    assert h.act(['click "Move to trash"'])["ask"] == 'click "Move to trash" next to "Team - Notes"'
+
+
 def test_yes_after_the_user_moved_the_mouse_is_asked_again_and_the_next_yes_runs(h):
     h.load("form", "form")
     lines = ['click "Full name"', 'type "Ada"', 'click "Submit registration"']
