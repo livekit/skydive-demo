@@ -55,9 +55,11 @@ ANIM_S = 1.0
 # Changes in cells that keep moving don't count: each look keeps the model busy ~160 ms, and a
 # target that comes meanwhile waits for it (T7: a spinner turns 0.3-0.8 s before each button).
 RECHECK_S = 0.5
-# A repeating goal's own click (the button it hit going away, the cursor ring that holds 1.5 s
-# and then fades) is no reason to look again: those cells are left out this long.
-OWN_S = 2.5
+# A repeating goal's own click: the cells it changed (the target going away, the cursor ring)
+# are left out of the change test while the ring fades (sky/browser.py: it holds 1.5 s, then
+# fades over 0.6 s), seconds after the first frame after the click; left out for longer, a new
+# target in the same place went unseen (T7). A click there by coordinates is taken as wait until then.
+RING_FADE_S = (1.3, 2.3)
 SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
@@ -281,7 +283,7 @@ class FastExecutor:
                 return frame, ts, th, True
             # Still at the look, or still since for ANIM_S (a spinner that stopped, with a button in its place).
             counts = seen["quiet"] | (self._moved < ts - ANIM_S)
-            if ts < seen["own_until"]:
+            if seen["own_from"] < ts < seen["own_until"]:
                 counts &= ~seen["own"]
             diff = np.abs(th - seen["th"])[counts]
             changed = bool((diff > CHANGED).any())
@@ -296,9 +298,9 @@ class FastExecutor:
             await self.warm()
         history: list[str] = []
         # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
-        # ANIM_S, whether it was a fresh change, and the cells the last click changed (own, until own_until)
+        # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
         after, seen, recheck = self._settled, None, 0.0
-        acted, own, own_until, decided_on = time.time(), False, 0.0, None
+        acted, own, own_from, own_until, decided_on = time.time(), False, 0.0, 0.0, None
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
@@ -309,7 +311,7 @@ class FastExecutor:
                 return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
-                own, own_until = _grow(np.abs(th - decided_on) > MOVED), ts + OWN_S
+                own, own_from, own_until = _grow(np.abs(th - decided_on) > MOVED), ts + RING_FADE_S[0], ts + RING_FADE_S[1]
                 if own.mean() > 0.1:  # a new page, not the click's own mark
                     own = False
                 else:
@@ -317,7 +319,7 @@ class FastExecutor:
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
                     # the next change is measured from; a missed target gets a look at the next frame.
                     decided_on, seen, after = None, {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": True,
-                                                     "own": own, "own_until": own_until}, ts
+                                                     "own": own, "own_from": own_from, "own_until": own_until}, ts
                     recheck = ts + 0.1
                     continue
             decided_on = None
@@ -336,7 +338,8 @@ class FastExecutor:
             if s.line in ("", "wait") or (repeat and s.line == "done"):
                 # After a fresh change, any newer frame gets a look from 0.1 s on (see _next_frame);
                 # otherwise a small change gets one after RECHECK_S.
-                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": changed, "own": own, "own_until": own_until}
+                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": changed, "own": own, "own_from": own_from,
+                        "own_until": own_until}
                 recheck = ts + (0.1 if changed else RECHECK_S)
                 continue
             if s.line == "done":
