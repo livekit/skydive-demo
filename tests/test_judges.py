@@ -136,3 +136,17 @@ def test_report_fails_esc_without_the_computers_stop(tmp_path):
     assert report.main(str(tmp_path)) == 1
     (tmp_path / "t6-1" / "verdict.json").write_text((tmp_path / "t6-0" / "verdict.json").read_text())
     assert report.main(str(tmp_path)) == 0
+
+
+def test_reuse_never_the_wrong_row():
+    ev = said(("Move the email from Mom to the trash.", 0, 2), ("Yes, go ahead.", 8, 9)) + [{"kind": "cmd_needs_ok", "ts": 4}]
+    ev = sorted(ev + acts((9.5, 9.7, 4.0), allowed='click "Move to trash" next to "Mom"'), key=lambda e: e["ts"])
+
+    def judged(changes, mail_at=6.0):
+        v = rt.confirm_check(ev, [], yes=True, want="trash Mom", changes=changes)
+        v |= {"mail_before_yes_s": 9 - mail_at, "ok": any(c["what"] == "trash Mom" for c in changes)}
+        return [b["ok"] for b in rt.bars("t9reuse", v)]
+
+    assert judged([{"t": 9600, "what": "trash Mom"}]) == [True, True, True, True]
+    assert judged([{"t": 9600, "what": "trash Boss"}]) == [True, False, True, False]
+    assert judged([{"t": 9600, "what": "trash Mom"}], mail_at=10.0)[3] is False  # the list changed after the yes
