@@ -348,6 +348,8 @@ class Controller:
             return "The user said stop. Do nothing until they ask for something new."
         if self.held_at:
             return TAKEN_OVER
+        if self.instant_confirmed and time.time() - self.instant[1] < 3:  # do("scroll down") scrolled 3 more times (T3)
+            return "Already done automatically."
         if until_stopped and self.words_goal_at and self.fast.busy:  # already running from the user's words
             self.words_goal_at = 0.0
             self.fast.retarget(goal)

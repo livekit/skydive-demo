@@ -269,3 +269,16 @@ def test_points_wait_until_the_request_is_said(ctrl):
         return early, await ctrl.send(["click 15 73"], "fast", frame_ts=time.time())
     (points, label), later = asyncio.run(main())
     assert points["status"] == "error" and label["status"] == later["status"] == "ok"
+
+
+def test_an_instant_command_is_not_done_again_by_the_executor(ctrl):
+    # Gemini answered "Scroll down." with do("scroll down") 1.5 s after it ran by itself (T3).
+    comp, ctrl.fast = Rpcs(), Repeating()
+    ctrl.fast.stop()
+    wire_rpcs(ctrl, comp)
+
+    async def main():
+        ctrl.speech_onset = time.time()
+        await ctrl.on_transcript("Scroll down.", final=True)
+        return await ctrl.do("scroll down", False)
+    assert asyncio.run(main()) == "Already done automatically." and not ctrl.fast.goals
