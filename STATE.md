@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: fix round 5 after verifier 4 (out/verify4/REPORT.md): worker N (computer + gates), O (agent + GPU), P (harness) until 23:30 UTC; desktop series waits for an unlocked Mac until 03:00. Then verifier 5 until ~02:30, final REPORT by ~03:45 UTC (deadline 04:25). Interim REPORT.md written ~21:15.
+Now: verifier 5 (out/verify5/TASK.md) breaking the final code since 21:50 UTC, report by 01:45; desktop series waits for an unlocked Mac until 03:00. Then the final REPORT by ~03:00 UTC (deadline 04:25), GPU down, tracker.
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -62,6 +62,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 
 ## Running jobs and resources
 - Fix round 5 done ~22:00 UTC (N, O, P).
+- Verifier 5 (subagent) until 01:45 UTC, out/verify5/.
+- Modal H100 (worker O's, out/fast/serve-204215.log) up 20:57 UTC, stops itself ~02:57; lead runs scripts/fast_down.sh after verifier 5.
 - (was) Fix round 5: N owns client/browser/backend/desktop/protocol + their tests; O owns agent/fast/grammar + their tests + the GPU (H100, MINUTES=360, stays up for verifier 5; O + verifier 5 ≤ $30); P owns run_task/report/live_path/pages/check_panel/README Check it. Rules in out/fix5/COMMON.md.
 - Desktop series (worker J), pid in out/desktop/series/pid, started 19:39 UTC, waits until 03:00 UTC for an unlocked Mac and Roy idle ≥ 300 s, runs once; stop: `kill $(cat out/desktop/series/pid)` (closes its window, frees the lock). Log out/desktop/series.log.
 - Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
