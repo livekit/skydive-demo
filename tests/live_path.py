@@ -30,7 +30,10 @@ from pathlib import Path
 
 import numpy as np
 from livekit import api as lkapi
+from livekit import rtc
 from playwright.async_api import async_playwright
+
+from sky.client import token
 
 ROOT = Path(__file__).resolve().parent.parent
 RATE = 48000
@@ -78,8 +81,6 @@ SNAPSHOT_JS = """() => {
           meters: window.__lp ? Object.fromEntries(Object.entries(window.__lp.meters).map(([k, m]) => [k, {segs: m.segs, peak: m.peak}])) : {}};
 }"""
 
-STATE_JS = """async () => JSON.parse(await room.localParticipant.performRpc(
-  {destinationIdentity: 'computer', method: 'computer.state', payload: ''}))"""
 
 
 def speech_wav(path: Path, script: list[tuple[float, str]], total: float) -> list[tuple[float, float]]:
@@ -199,6 +200,7 @@ class VoicePage:
 
     def __init__(self, pw, wav: Path | None, video_dir: Path | None) -> None:
         self.pw, self.wav, self.video_dir = pw, wav, video_dir
+        self.probe: rtc.Room | None = None  # the computer shows its state only to agent participants
 
     async def open(self, port: int) -> None:
         mic = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
@@ -223,11 +225,18 @@ class VoicePage:
 
     async def computer_state(self) -> dict | None:
         try:
-            return await self.page.evaluate(STATE_JS)
+            if self.probe is None:
+                probe = rtc.Room()
+                await probe.connect("ws://localhost:7880", token("agent-probe", await self.page.evaluate("() => room.name")))
+                self.probe = probe
+            return json.loads(await self.probe.local_participant.perform_rpc(
+                destination_identity="computer", method="computer.state", payload=""))
         except Exception:
             return None
 
     async def close(self) -> str | None:
+        if self.probe:
+            await self.probe.disconnect()
         video = self.page.video
         await self.ctx.close()
         await self.browser.close()

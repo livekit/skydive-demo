@@ -20,7 +20,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
-from tests.live_path import ROOT, STATE_JS, RunSh, VoicePage, agent_in_room, load, speech_wav
+from tests.live_path import ROOT, RunSh, VoicePage, agent_in_room, load, speech_wav
 from tests.run_task import FORM, REACTION, reaction_check
 
 SCENES = {
