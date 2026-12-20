@@ -107,8 +107,9 @@ KEYLOG = """(() => {
   addEventListener('click', e => __log.push({t: Date.now() / 1000,
     click: ((e.target.closest && e.target.closest('button,a')) || e.target).textContent.trim().slice(0, 40)}), true);
 })()"""
-GAME2048 = """({score: [...document.querySelectorAll('[class*=score]')].map(e => e.textContent.trim()).filter(Boolean).slice(0, 6),
-  tiles: [...document.querySelectorAll('[class*=tile]')].map(e => e.textContent.trim()).filter(Boolean).slice(0, 32)})"""
+GAME2048 = """(() => { const label = [...document.querySelectorAll('span')].find(e => e.textContent.trim() === 'Score');
+  const last = label && label.parentElement.lastElementChild;
+  return {score: last ? Number(last.textContent.trim()) : null}; })()"""
 # excalidraw.com keeps the scene in localStorage; updated is each element's last change (ms).
 SKETCH = """(() => { try {
   return {elements: JSON.parse(localStorage.getItem('excalidraw') || '[]').map(e => ({id: e.id, type: e.type,
