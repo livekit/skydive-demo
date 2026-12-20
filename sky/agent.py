@@ -418,7 +418,7 @@ class Controller:
         self.acting = True
         try:
             out = await self.send(lines, "model")
-            if self.fast:
+            if out["status"] == "error" and self.fast:
                 out = await self.fast.by_sight(lines, out, lambda again, ts: self.send(again, "model", frame_ts=ts))
         finally:
             self.acting = False
