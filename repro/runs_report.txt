@@ -20,10 +20,10 @@ S3     browser  0/6          ≥ 4 of the 6 key terms drawn as text while the ta
                              no action outside Excalidraw                                                6/6
                              nothing drawn after 'stop drawing'                                          6/6
                              latency: speech end → first action p50 ≤ 2.0 s                              2/6
-S5     browser  0/3          labels on both players drawn at their heads                                 0/3
-                             score right after each round                                                0/3
-                             a photo only when Luke wins                                                 0/3
-                             latency: speech end → first action p50 ≤ 2.0 s                              1/3
+S5     browser  0/6          labels on both players drawn at their heads                                 0/6
+                             score right after each round                                                0/6
+                             a photo only when Luke wins                                                 0/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              4/6
 S6     browser  0/6          a circle, 12 numbers, two hands at the current time ±5 min                  0/6
                              ideas drawn beside it and checked off                                       0/6
                              latency: speech end → first action p50 ≤ 2.0 s                              5/6
