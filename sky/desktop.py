@@ -463,22 +463,24 @@ def _chain(el) -> tuple[list[dict], str | None]:
     return out, None
 
 
-def _chain_at(x: float, y: float) -> tuple[list[dict] | None, str | None] | None:
-    """The chain at the point, and why the executor must not click there: the page itself, or a browser's
-    own toolbar, tab strip or menu bar, which end at its window or app, not at a page (AXWebArea), and are
-    never CHAIN_DEPTH deep."""
+def _chain_at(x: float, y: float) -> tuple[list[dict] | None, str | None, bool] | None:
+    """The chain at the point; why the executor must not click there: the page's background, or a browser's
+    own toolbar, tab strip or menu bar; and whether the point is on a page. The browser's own controls end at
+    its window or app, not at a page (AXWebArea), and are never CHAIN_DEPTH deep."""
     err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
     if err or el is None:
         return None
     if (pid := _pid(el)) is not None:
         _web_ax_on(AS.AXUIElementCreateApplication(pid))
     chain, top = _chain(el)
+    browser = pid is not None and _is_browser(pid)
+    page = top == "AXWebArea" or (browser and len(chain) == CHAIN_DEPTH)
     off = None
     if not chain and top == "AXWebArea":
         off = "nothing clicked: nothing to click there (the page's background); look again"
-    elif top != "AXWebArea" and len(chain) < CHAIN_DEPTH and pid is not None and _is_browser(pid):
+    elif browser and not page:
         off = "nothing clicked: that is the browser's own toolbar, tabs or menu bar, not the page; use open URL, back or forward"
-    return chain or None, off
+    return chain or None, off, page
 
 
 def _focus_chain() -> list[dict]:
@@ -727,6 +729,13 @@ class DesktopBackend:
                 self._key(0, False, text=seg)
             await asyncio.sleep(0.01)
 
+    async def _focus_dropdown(self, node: dict) -> str:
+        # Opened, its menu is a window of its own that accessibility and the confinement can't see
+        # into (t2: the page's labels went, clicks on the menu were refused, by label and by point).
+        await asyncio.to_thread(AS.AXUIElementSetAttributeValue, node["el"], "AXFocused", True)
+        return (f'focused the dropdown "{_focus_label([node])}" without opening it; '
+                'pick an option with click "<option>" (do not press enter or arrow keys)')
+
     async def _choose(self, label: str, focus: list[dict], allow: str | None) -> str:
         """Picks the option starting with label in the focused, closed dropdown by typing it, as a
         person can, so its menu never opens."""
@@ -784,12 +793,8 @@ class DesktopBackend:
                         return await self._choose(cmd.target, focus, allow)
                     x, y = center(node["frame"])
                     if node["role"] == "AXPopUpButton":
-                        # Opened, its menu is a window of its own that accessibility and the confinement
-                        # can't see into (t2: the page's labels went, clicks on the menu were refused).
                         await self._confine((x, y))
-                        await asyncio.to_thread(AS.AXUIElementSetAttributeValue, node["el"], "AXFocused", True)
-                        return (f'focused the dropdown "{node_labels(node)[0]}" without opening it; '
-                                'pick an option with click "<option>" (do not press enter or arrow keys)')
+                        return await self._focus_dropdown(node)
                     fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
                     what = f'{node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
                 # Judged on what is under the point once the pointer is there (hover menus open on
@@ -799,7 +804,7 @@ class DesktopBackend:
                 await self._move(x, y)
                 for n in range(1, count + 1):
                     await self._confine((x, y))
-                    chain, off = await _ax_lookup(_chain_at, x, y) or (None, None)
+                    chain, off, page = await _ax_lookup(_chain_at, x, y) or (None, None, False)
                     # T7: on an empty page the executor clicked the toolbar's back arrow, and the page was gone; and
                     # a click the user must OK ends its goal. Browser mode refuses both the same way.
                     if off and cmd.source == "fast":
@@ -808,6 +813,8 @@ class DesktopBackend:
                     if risk and risk != allow:
                         raise NeedsOK(risk)
                     allow = None if risk else allow
+                    if page and chain and chain[0]["role"] == "AXPopUpButton":
+                        return await self._focus_dropdown(chain[0])
                     self._button(x, y, n)
                 return f"{done} {what}"
             case "type":
