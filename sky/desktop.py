@@ -448,34 +448,44 @@ def _find(label: str) -> dict:
     return match_element(bfs(roots, _ax_node), label, rects)
 
 
-def _chain(el) -> list[dict]:
-    """The element and its ancestors up to the window, each with its actions (AXPress = clickable)."""
+def _chain(el) -> tuple[list[dict], str | None]:
+    """The element and its ancestors up to the window, each with its actions (AXPress = clickable),
+    and the CHAIN_TOP role the walk stopped at (None at CHAIN_DEPTH or without a parent)."""
     out = []
     while el is not None and len(out) < CHAIN_DEPTH:
         node = _ax_node(el)
         if not node.get("role") or node["role"] in CHAIN_TOP:
-            break
+            return out, node.get("role")
         err, actions = AS.AXUIElementCopyActionNames(el, None)
         node["actions"] = list(actions or []) if not err else []
         out.append(node)
         el = _ax(el, "AXParent")
-    return out
+    return out, None
 
 
-def _chain_at(x: float, y: float) -> list[dict] | None:
+def _chain_at(x: float, y: float) -> tuple[list[dict] | None, str | None] | None:
+    """The chain at the point, and why the executor must not click there: the page itself, or a browser's
+    own toolbar, tab strip or menu bar, which end at its window or app, not at a page (AXWebArea), and are
+    never CHAIN_DEPTH deep."""
     err, el = AS.AXUIElementCopyElementAtPosition(AS.AXUIElementCreateSystemWide(), x, y, None)
     if err or el is None:
         return None
     if (pid := _pid(el)) is not None:
         _web_ax_on(AS.AXUIElementCreateApplication(pid))
-    return _chain(el) or None
+    chain, top = _chain(el)
+    off = None
+    if not chain and top == "AXWebArea":
+        off = "nothing clicked: nothing to click there (the page's background); look again"
+    elif top != "AXWebArea" and len(chain) < CHAIN_DEPTH and pid is not None and _is_browser(pid):
+        off = "nothing clicked: that is the browser's own toolbar, tabs or menu bar, not the page; use open URL, back or forward"
+    return chain or None, off
 
 
 def _focus_chain() -> list[dict]:
     app = _frontmost()[0]
     _web_ax_on(app)
     el = _ax(app, "AXFocusedUIElement")
-    return [] if el is None else _chain(el)
+    return [] if el is None else _chain(el)[0]
 
 
 async def _ax_lookup(fn, *args):
@@ -510,6 +520,8 @@ class DesktopBackend:
     With only_pid (or SKY_DESKTOP_ONLY=<pid>), every click, key and scroll is refused unless that
     app has the keyboard and its window is on top at the point: the agent can then never touch
     another app, the Dock, the menu bar or a system dialog."""
+
+    kind = "desktop"
 
     def __init__(self, only_pid: int | None = None):
         self.only_pid = only_pid or (int(os.environ["SKY_DESKTOP_ONLY"]) if os.environ.get("SKY_DESKTOP_ONLY") else None)
@@ -787,7 +799,11 @@ class DesktopBackend:
                 await self._move(x, y)
                 for n in range(1, count + 1):
                     await self._confine((x, y))
-                    chain = await _ax_lookup(_chain_at, x, y)
+                    chain, off = await _ax_lookup(_chain_at, x, y) or (None, None)
+                    # T7: on an empty page the executor clicked the toolbar's back arrow, and the page was gone; and
+                    # a click the user must OK ends its goal. Browser mode refuses both the same way.
+                    if off and cmd.source == "fast":
+                        raise ValueError(off)
                     risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
                     if risk and risk != allow:
                         raise NeedsOK(risk)

@@ -759,7 +759,7 @@ async def smoke(win: Window, run_dir: Path, started: float) -> dict:
             out[label + " ms"] = round(1000 * (time.time() - t))
             if isinstance(out[label], dict) and out[label]["frame"]:
                 t = time.time()
-                chain = await asyncio.to_thread(desktop._chain_at, *desktop.center(out[label]["frame"]))
+                chain = (await asyncio.to_thread(desktop._chain_at, *desktop.center(out[label]["frame"])) or [None])[0]
                 out[label + " chain"] = [(n.get("role"), n.get("subrole"), (desktop.node_labels(n) or [""])[0][:40])
                                          for n in chain or []]
                 out[label + " chain ms"] = round(1000 * (time.time() - t))
