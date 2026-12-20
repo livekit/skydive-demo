@@ -108,7 +108,7 @@ class Computer:
         self._latest: Frame | None = None
         self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
         self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box, node)
-        self._ids: dict[tuple[str, str], list[int]] = {}  # (role, name) -> the ids it was listed under
+        self._ids: dict[tuple, list[int]] = {}  # (role, name, node) -> the ids it was listed under
         self._http: aiohttp.ClientSession | None = None
         backend.read_icon, backend.held = self.read_icon, self.held
 
@@ -424,8 +424,8 @@ class Computer:
         out, used, at = [], set(), time.time()
         for e in (await self.backend.elements())[:MAX_LISTED]:
             e["at"] = at
-            here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"]), [])
-            e["id"] = next((i for i in same if i not in used and self._listed[i].get("node") == e.get("node") and max(
+            here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"], e.get("node")), [])
+            e["id"] = next((i for i in same if i not in used and max(
                 abs(a - b) for a, b in zip(middle(self._listed[i]["box"]), here)) <= SAME_PLACE_PX), None) or len(self._listed) + 1
             if e["id"] not in same:
                 same.append(e["id"])
