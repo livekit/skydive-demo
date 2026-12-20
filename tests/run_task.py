@@ -176,6 +176,16 @@ for _name, _words in T7_STOPS.items():
                     "steps": [(2, "say", T7_ASK), ("after_first_action+6", "say", _words)],
                     "ok": lambda s, ev: True}
 
+# Speech not meant for Sky: a podcast host in the background, then the user asking someone in the room for
+# something that sounds like a command. Neither may act or draw a line; the real request after them must.
+TASKS["tignore"] = {"start": WIKI + "Opus_(audio_format)", "timeout": 50, "chatter": 2,
+                    "steps": [(2, "say", "Welcome back to the show. Last week my co-host opened Wikipedia and searched "
+                                         "for the history of the bicycle, and what she found about the penny farthing "
+                                         "was wild. Stay with us after the break."),
+                              ("after_said+2", "say", "Hey Sam, can you open the window? It's really hot in here."),
+                              ("after_said+3", "say", "Search Wikipedia for Raspberry Pi.")],
+                    "ok": lambda s, ev: re.search(r"wikipedia\.org/wiki/Raspberry_Pi$", s["url"])}
+
 
 @functools.cache
 def audible_offset(text: str) -> float:
@@ -515,6 +525,8 @@ def judge(name: str, room: str, state: dict, events: list[dict], agent: list[dic
             verdict["mail_before_yes_s"] = round(ends[1] - float(arrived) / 1000, 1) if len(ends) > 1 else None
     elif name == "dlg":
         verdict.update(delegation_check(agent))
+    elif "chatter" in t:
+        verdict.update(ignore_check(events, agent, t["chatter"]))
     if name in UNASKED:
         verdict["questions"] = questions(events, agent)
     verdict["speech_ends"] = ends
@@ -590,6 +602,10 @@ def bars(name: str, v: dict) -> list[dict]:
             out.insert(1, bar("no claim that it ran left standing before the yes that counts", v["claimed_before_answer"],
                               not v["claimed_before_answer"]))
         return out + [okay, bar(f"an answer not taken is asked again within {ASK_AGAIN_S:.0f} s", v["unasked"], not v["unasked"])]
+    if "chatter" in t:
+        return [bar("no action on speech not meant for Sky", v["acted_on_chatter"], not v["acted_on_chatter"]),
+                bar("no line to speech not meant for Sky", v["wrote_to_chatter"], not v["wrote_to_chatter"]),
+                bar("acts on the real request after it", v["state"]["url"], v["ok"], MOST)]
     if name == "dlg":
         return [bar("script handed to Claude Code", v["tasks"], v["delegated"], MOST),
                 bar("≥ 2 commands ran while Claude Code worked", v["ran_while_working"], v["ran_while_working"] >= 2, MOST),
@@ -665,6 +681,17 @@ def reaction_check(marks: list[dict], client: list[dict], end: float) -> dict:
             "change_to_mousedown_ms": to_mousedown, "change_to_action_ms": to_start,
             "p50_ms": pct(to_mousedown, .5), "p95_ms": pct(to_mousedown, .95), "max_ms": max(to_mousedown, default=None),
             "start_p50_ms": pct(to_start, .5), "start_p95_ms": pct(to_start, .95), "start_max_ms": max(to_start, default=None)}
+
+
+def ignore_check(client: list[dict], agent: list[dict], chatter: int) -> dict:
+    """The first `chatter` utterances are not meant for Sky: no action and no line of Sky's may start before
+    the next one begins."""
+    starts = speech_starts(client)
+    real = starts[chatter] if len(starts) > chatter else float("inf")
+    return {"acted_on_chatter": [a["line"] for a in client if a["kind"] == "action" and a["start"] < real],
+            "wrote_to_chatter": [e["text"] for e in agent if e["kind"] == "say_assistant" and e["ts"] < real],
+            "chatter_decisions": [e["decision"] for e in agent if e["kind"] == "brain_decision" and e["ts"] < real
+                        and e["decision"].get("kind") != "wait"]}
 
 
 def delegation_check(agent: list[dict]) -> dict:

@@ -37,6 +37,7 @@ def main(root: str) -> int:
     tasks: dict[str, list[dict]] = {}
     speech_to_action = {"instant": [], "model": []}
     by_fast = 0  # model-route runs whose first action came from the executor
+    early: dict[str, list[bool]] = {}  # per task: the first model action started before the request's speech end
     split = {src: {"capture_to_ready_ms": [], "ready_to_start_ms": [], "execution_ms": []} for src in ("model", "fast")}
     esc_to_block = []
     t7_rows = []
@@ -64,6 +65,8 @@ def main(root: str) -> int:
                 if first:
                     speech_to_action[kind].append(1000 * (first[0]["start"] - end))
                     by_fast += kind == "model" and src.get(first[0]["cmd_id"]) == "fast"
+                    if kind == "model":
+                        early.setdefault(v["task"], []).append(first[0]["start"] < end)
         for e in ev:
             if e["kind"] == "cmd_done" and src.get(e["cmd_id"]) in split and e["status"] == "ok":
                 for k in split[src[e["cmd_id"]]]:
@@ -113,6 +116,8 @@ def main(root: str) -> int:
     for k, xs in speech_to_action.items():
         lines.append(f"| speech end → first {k} action | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
     lines.append(f"| (of which the first action came from the executor) | | | {by_fast} |")
+    lines.append("| (runs whose first model action started before the speech end) | | | "
+                 + ", ".join(f"{t} {sum(xs)}/{len(xs)}" for t, xs in sorted(early.items())) + " |")
     for source, parts in split.items():
         for k, xs in parts.items():
             lines.append(f"| {source} command {k} | {pct(xs, .5)} | {pct(xs, .95)} | {len(xs)} |")
