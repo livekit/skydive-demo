@@ -808,6 +808,8 @@ async def entrypoint(ctx: JobContext) -> None:
 
     def on_track(track: rtc.Track, pub: rtc.RemoteTrackPublication, p: rtc.RemoteParticipant) -> None:
         if p.identity == COMPUTER and pub.source == rtc.TrackSource.SOURCE_SCREENSHARE:
+            if fast:
+                fast.points = p.attributes.get("backend") == "desktop"
             asyncio.create_task(_read_screen(track, pump, fast))
         if p.identity == voice_from and pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
             asyncio.create_task(_instant_stt(ctrl, track))

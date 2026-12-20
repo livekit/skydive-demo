@@ -617,9 +617,11 @@ def quiet(backend, monkeypatch):
     return backend
 
 
-def lookups(monkeypatch, at=None, focus=None):
+def lookups(monkeypatch, at=None, focus=None, off=None):
     async def fake(fn, *args):
-        return at if fn is d._chain_at else focus
+        if fn is d._chain_at:
+            return (at, off) if at or off else None
+        return focus
     monkeypatch.setattr(d, "_ax_lookup", fake)
 
 
@@ -643,6 +645,57 @@ def test_click_on_risky_element_needs_ok_and_runs_once_allowed(quiet, monkeypatc
     with pytest.raises(NeedsOK):  # the yes covers one press, not a double click's second
         asyncio.run(quiet.execute(parse_line("double 100 100"), allow=str(e.value)))
     assert clicked == [(100.0, 100.0, 1), (100.0, 100.0, 1)]
+
+
+BACK = {"role": "AXButton", "description": "Back", "actions": ["AXPress"]}
+CHROME = "nothing clicked: that is the browser's own toolbar, tabs or menu bar, not the page; use open URL, back or forward"
+BACKGROUND = "nothing clicked: nothing to click there (the page's background); look again"
+
+
+def test_executor_click_on_the_browsers_own_toolbar_is_refused(quiet, monkeypatch):
+    # T7: "click 12 105" on an empty page hit the toolbar's back arrow, and the page went back to about:blank.
+    lookups(monkeypatch, at=[BACK], off=CHROME)
+    monkeypatch.setattr(d, "_find", lambda label: {**BACK, "frame": (10, 80, 20, 20)})
+    for line in ("click 15 87", 'click "Back"'):
+        cmd = parse_line(line)
+        cmd.source = "fast"
+        with pytest.raises(ValueError, match="browser's own toolbar"):
+            asyncio.run(quiet.execute(cmd))
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 15 87")))  # the voice model may still use it
+    assert clicked == [(15.0, 87.0, 1)]
+
+
+def chain_at(monkeypatch, chain, top, browser):
+    monkeypatch.setattr(d.AS, "AXUIElementCopyElementAtPosition", lambda *a: (0, "el"))
+    monkeypatch.setattr(d, "_pid", lambda el: 42)
+    monkeypatch.setattr(d, "_web_ax_on", lambda app: None)
+    monkeypatch.setattr(d, "_chain", lambda el: (chain, top))
+    monkeypatch.setattr(d, "_is_browser", lambda pid: browser)
+    return d._chain_at(1, 1)
+
+
+@pytest.mark.parametrize("chain,top,browser,off", [
+    ([BACK, {"role": "AXToolbar"}], "AXWindow", True, CHROME),  # the toolbar or tab strip
+    ([{"role": "AXMenuBarItem", "title": "Apple"}, {"role": "AXMenuBar"}], "AXApplication", True, CHROME),
+    ([], None, True, CHROME),  # gone mid-walk, or no parent: not the page either
+    ([], "AXWebArea", True, BACKGROUND),  # a click there needed the user's OK, which ended a repeating goal
+    ([BUTTON], "AXWebArea", True, None),
+    ([BUTTON] * d.CHAIN_DEPTH, None, True, None),  # cut off deep inside a page
+    ([BACK], "AXWindow", False, None),  # another app's own buttons are its UI
+])
+def test_chain_at_tells_a_browsers_own_controls_from_its_page(monkeypatch, chain, top, browser, off):
+    assert chain_at(monkeypatch, chain, top, browser) == (chain or None, off)
+
+
+def test_chain_says_where_it_stopped(monkeypatch):
+    tree = {"b": {"role": "AXButton", "parent": "g"}, "g": {"role": "AXGroup", "parent": "w"}, "w": {"role": "AXWebArea"}}
+    monkeypatch.setattr(d, "_ax_node", lambda el: {"role": tree[el]["role"], "children": []})
+    monkeypatch.setattr(d, "_ax", lambda el, attr: tree[el].get("parent"))
+    monkeypatch.setattr(d.AS, "AXUIElementCopyActionNames", lambda el, out: (0, []))
+    chain, top = d._chain("b")
+    assert [n["role"] for n in chain] == ["AXButton", "AXGroup"] and top == "AXWebArea"
 
 
 @pytest.mark.parametrize("line,focus", [
