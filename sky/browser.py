@@ -481,6 +481,7 @@ class BrowserBackend:
         self._ready = asyncio.Event()
         self._exp: list[dict] = []  # the agent's own input events about to arrive (_expect)
         self._esc = DoublePress()
+        self._opening = self._closing = False
 
     async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
         self._on_frame, self._on_user_input = on_frame, on_user_input
@@ -495,8 +496,15 @@ class BrowserBackend:
         self._ctx = await self._browser.new_context(**ctx_args)
         await self._ctx.expose_binding("__skyUserInput", self._dom_input)
         await self._ctx.add_init_script(SPY_JS)
-        self.page = await self._ctx.new_page()
         self._ctx.on("page", self._on_new_page)
+        await self._open_page(self.start_url)
+        self._tasks.append(asyncio.create_task(self._heartbeat()))
+
+    async def _open_page(self, url: str) -> None:
+        self._opening = True
+        self.page = await self._ctx.new_page()
+        self._opening = False
+        self.page.on("close", self._on_page_closed)
         self._cdp = await self._ctx.new_cdp_session(self.page)
         self._cdp.on("Page.screencastFrame", self._on_screencast)
         await self._cdp.send("Page.enable")
@@ -523,12 +531,17 @@ class BrowserBackend:
         await self._cdp.send(
             "Page.startScreencast", {"format": "jpeg", "quality": 75, "maxWidth": W, "maxHeight": H}
         )
-        await self.page.goto(self.start_url, wait_until="domcontentloaded")
-        self._tasks.append(asyncio.create_task(self._heartbeat()))
+        await self.page.goto(url, wait_until="domcontentloaded")
+
+    def _on_page_closed(self, page) -> None:
+        # The user closed the agent's window or tab: open it again, or every later step fails.
+        if page is self.page and not self._closing:
+            url = page.url if page.url.startswith("http") else self.start_url
+            self._tasks.append(asyncio.create_task(self._open_page(url)))
 
     async def _on_new_page(self, page) -> None:
         # Keep everything in one tab: the screencast only watches the first page.
-        if page is self.page:
+        if self._opening or page is self.page:
             return
         await page.wait_for_load_state("commit")
         url = page.url
@@ -775,6 +788,7 @@ class BrowserBackend:
             await self.page.mouse.move(140, 330)
 
     async def close(self) -> None:
+        self._closing = True
         for t in self._tasks:
             t.cancel()
         await self._ctx.close()

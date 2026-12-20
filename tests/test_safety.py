@@ -816,3 +816,27 @@ def test_spent_or_late_expectations_do_not_hide_the_user():
     b._expect("mousemove", (10, 10))
     assert not b._ours(ev("mousemove", time.time(), 11, 10))  # a pixel off
     assert b._ours(ev("mousemove", time.time(), None, None, top=False))  # inside another site's frame
+
+
+def test_a_closed_agent_window_is_opened_again():
+    async def main():
+        b = BrowserBackend(headless=True, start_url=FORM)
+        frames = []
+        await b.start(lambda f: frames.append(time.time()), lambda *a: None)
+        try:
+            first = b.page
+            await first.close()
+            for _ in range(50):
+                if b.page is not first and not b.page.is_closed() and b.page.url == FORM:
+                    break
+                await asyncio.sleep(0.1)
+            assert b.page is not first and b.page.url == FORM
+            closed_at = time.time()
+            await b.page.mouse.move(200, 200)
+            await asyncio.sleep(1.5)
+            assert any(t > closed_at for t in frames)
+            assert len(b._ctx.pages) == 1
+        finally:
+            await b.close()
+
+    asyncio.run(main())
