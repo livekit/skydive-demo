@@ -202,14 +202,16 @@ SCENES = {s.name: s for s in [
             "'Close Excalidraw' is left out: the scene starts on the desktop.",
             "Ari's talk meanwhile (two lines to the audience) is ours.")),
     Scene("S5", "07:05-07:43 (t=425)", page("rps.html"), (
-        Line(6, "Label Luke and Ryan above their heads."),
-        Line(13, "Give them a score of zero to zero."),
+        Line(6, "This is Luke, on the right. Can you put a label above his head? And this is Ryan, on the left."),
+        Line(14, "Can you also give us a score of zero?"),
         Line(19, "If Luke wins, take a photo without a countdown, and draw the winning move."),
         Line(30, SHOOT, who="Ryan", request=False, js="__shoot('rock', 'scissors')"),
         Line(42, SHOOT, who="Ryan", request=False, js="__shoot('paper', 'scissors')"),
         Line(54, SHOOT, who="Ryan", request=False, js="__shoot('paper', 'rock')"),
     ), tail=15, overlay=True, assumptions=(
         "The stand-in page is open, so 'open Photo Booth' is left out.",
+        "From 18:20 UTC Ari's words are OpenAI's ('This is Luke... And this is Ryan.') with 'on the right/left' standing in for"
+        " pointing at them on camera; before, the script never said who is who, so a label was a coin flip.",
         "The harness shows the hands on the page as each 'shoot' ends: Luke wins rounds 1 and 3, Ryan round 2.")),
     Scene("S6", "07:50-10:59 (t=470)", EXCALIDRAW, (
         Line(6, "Open Freeform and start a new board. Zoom in, and hide the UI.", mode="desktop"),

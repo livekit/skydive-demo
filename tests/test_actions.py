@@ -608,3 +608,10 @@ def test_a_key_written_as_words_is_one_key():
     for line, key in [("press arrow left", "ArrowLeft"), ("press left arrow", "ArrowLeft"), ("press Down", "ArrowDown"),
                       ("press up arrow key", "ArrowUp"), ("press page down", "PageDown"), ("press cmd+w", "cmd+w")]:
         assert parse_line(line).text == key, line
+
+
+def test_type_into_a_field_and_press_enter_is_three_lines():
+    from sky.protocol import expand
+    assert expand(['type "Swiss railway clock" into "Search" and press enter']) == [
+        "click Search", "type 'Swiss railway clock'", "press enter"]
+    assert expand(['type "Ada" into #3']) == ["click #3", "type Ada"]

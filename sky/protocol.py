@@ -181,9 +181,11 @@ def expand(lines: list[str]) -> list[str]:
             parts = shlex.split(line)
         except ValueError:
             parts = []
-        if len(parts) == 4 and parts[0].lower() == "type" and parts[2].lower() == "into":
+        # The text brain also writes `type "x" into "Search" and press enter` (S6, 12-20): it was typed word for word.
+        enter = len(parts) == 7 and [p.lower() for p in parts[4:]] == ["and", "press", "enter"]
+        if (len(parts) == 4 or enter) and parts[0].lower() == "type" and parts[2].lower() == "into":
             target = parts[3] if re.fullmatch(r"#\d+", parts[3]) else shlex.quote(parts[3])
-            out += [f"click {target}", f"type {shlex.quote(parts[1])}"]
+            out += [f"click {target}", f"type {shlex.quote(parts[1])}"] + (["press enter"] if enter else [])
         else:
             out.append(line)
     return out
