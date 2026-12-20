@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from pathlib import Path
 
 import aiohttp
 import numpy as np
+
+from .backend import described_risk
 
 def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url") -> str | None:
     """The executor's model server, read as each session starts: scripts/fast_up.sh rewrites the file when
@@ -61,6 +64,7 @@ MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The com
                        "Under the screenshot is a list of the elements on it, one per line: #id, role, name (none for an icon), "
                        "and its middle X,Y.\nReply with exactly one command and nothing else. The commands, with examples:\n"
                        "click #12            click element 12 of the list: the best way to click anything listed\n"
+                       'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
 LOCATE = """You find one thing on a screenshot of a computer screen. Reply with exactly one line: click X Y at its middle, X/1000 across and Y/1000 down the screenshot, then in quotes what it is or does in one to three words, for example: click 512 88 "next month". If it is not on the screen, reply: none"""
 
@@ -96,7 +100,7 @@ OWN_CHANGED = 60
 # frame can be 1 s old, and "Hello" from one was clicked just after its 1.2 s life ended (T7).
 OLD_S = 0.6
 SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
-_REF = re.compile(r"(click|double)\s+(?:on\s+)?(?:element\s+)?#(\d+)", re.IGNORECASE)
+_REF = re.compile(r'(click|double)\s+(?:on\s+)?(?:element\s+)?#(\d+)(?:\s+"([^"]+)")?', re.IGNORECASE)
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
@@ -130,7 +134,7 @@ def normalize(raw: str) -> str:
     text = raw.strip().strip("`*").strip().replace("\u201c", '"').replace("\u201d", '"')
     line = text.splitlines()[0].strip() if text else ""
     if m := _REF.match(line):
-        return f"{m.group(1).lower()} #{m.group(2)}"
+        return f"{m.group(1).lower()} #{m.group(2)}" + (f' "{m.group(3)}"' if m.group(3) else "")
     if m := _CLICK.match(line):
         x, y = float(m.group(2)), float(m.group(3))
         if x <= 1 and y <= 1 and "." in m.group(2) + m.group(3):  # answered in 0-1
@@ -153,6 +157,16 @@ def normalize(raw: str) -> str:
         return " ".join(w for w in m.groups() if w).lower()
     verb = line.split(" ", 1)[0].lower().strip(".:!,*")
     return verb if verb in ("done", "wait") else ""
+
+
+def says_what(line: str, goal: str, marks: str) -> str:
+    """In a goal that deletes, sends or pays, a click by point, or by the id of an element listed with no
+    name, that does not say what it hits says the goal: the computer cannot tell the trash icon from the
+    bold one, and asks the user first (sky/backend.py described_risk)."""
+    m = re.fullmatch(r"(click|double) (?:#(\d+)|\d+ \d+)", line)
+    if not described_risk(goal) or not m or (m[2] and not re.search(rf"^#{m[2]} \S+ \d+,\d+$", marks, re.M)):
+        return line
+    return f"{line} {shlex.quote(goal[:80])}"
 
 
 def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM, marks: str = "") -> list[dict]:
@@ -449,6 +463,7 @@ class FastExecutor:
                 return "done: " + ("; ".join(history) or "nothing was needed")
             if not self._go.is_set():
                 continue  # decided while the user started talking: look again once they are heard
+            s.line = "\n".join(says_what(line, self.goal, marks) for line in s.line.splitlines())
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)

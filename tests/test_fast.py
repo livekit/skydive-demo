@@ -23,7 +23,7 @@ listings: list[str] = []  # the element list each model call was shown
     ('type "Ada" into "Full name"', 'click "Full name"\ntype "Ada"'),
     ("click 0.5, 0.3", "click 500 300"),
     ("click #12", "click #12"),
-    ('click on #7 "Next week"', "click #7"),
+    ('click on #7 "trash can" to delete it', 'click #7 "trash can"'),
     ('type "Ada" into #3', 'click #3\ntype "Ada"'),
 ])
 def test_normalize(raw, line):
@@ -31,7 +31,8 @@ def test_normalize(raw, line):
 
 
 def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
-        thumb=lambda frame: np.random.rand(2, 2) * 255, points: bool = False, marks=None) -> tuple[str, list[list[str]]]:
+        thumb=lambda frame: np.random.rand(2, 2) * 255, points: bool = False, marks=None,
+        goal: str = "goal") -> tuple[str, list[list[str]]]:
     """Run a goal against scripted model replies; the fake computer answers with the given
     statuses. Frames look new each time unless thumb says otherwise."""
     script, statuses, sent = iter(replies), iter(computer), []
@@ -67,7 +68,7 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
                 ex.offer(None, time.time())
                 await asyncio.sleep(0.01)
         feeder = asyncio.create_task(frames())
-        out = await ex.run("goal", repeat=repeat)
+        out = await ex.run(goal, repeat=repeat)
         feeder.cancel()
         return out
     return asyncio.run(main()), sent
@@ -428,6 +429,23 @@ def test_a_repeating_goal_gets_no_list(monkeypatch):
         pytest.fail("listed for a repeating goal")
     run(monkeypatch, ["wait"], [], repeat=True, marks=marks)
     assert systems and set(listings) == {""}
+
+
+@pytest.mark.parametrize("goal,line,sent", [
+    ("Delete the clip", "click #2", "click #2 'Delete the clip'"),  # #2 has no name
+    ("Delete the clip", "click 60 60", "click 60 60 'Delete the clip'"),
+    ("Delete the clip", "click #1", "click #1"),  # named: the computer judges its name
+    ("Delete the clip", 'click #2 "trash can"', 'click #2 "trash can"'),  # says what it hits
+    ("Delete the clip", 'click "Trash"', 'click "Trash"'),
+    ("Show me December 1", "click #2", "click #2"),
+])
+def test_in_a_goal_that_deletes_a_click_on_something_unnamed_says_the_goal(monkeypatch, goal, line, sent):
+    assert fast.says_what(line, goal, LIST) == sent
+
+    async def marks():
+        return LIST
+    out, got = run(monkeypatch, [line, "done"], [], repeat=False, marks=marks, goal=goal)
+    assert got == [[sent]]
 
 
 def test_the_list_comes_after_the_screenshot():

@@ -896,8 +896,9 @@ class DesktopBackend:
                             for node in chain or []):
                         raise ValueError(f'nothing clicked: #{cmd.ref} ({cmd.expect["role"]} "{cmd.expect["name"]}") is no '
                                          "longer there; use the newest list")
+                    named = next((describe(node)["name"] for node in chain or [] if node.get("role") in LISTED), "")
                     risk = (click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there") \
-                        or described_risk(cmd.desc)
+                        or (described_risk(cmd.desc) if not named else None)
                     if risk and risk != allow:
                         raise NeedsOK(risk)
                     allow = None if risk else allow

@@ -443,10 +443,11 @@ FIND_JS = """
     const texts = textOf(el); if (!texts.length) continue;
     seen.push(texts[0].slice(0, 40));
     let score = 0;
+    // Short of an exact label, only one that starts with it as a word: "Next" is "Next week", but "Month"
+    // was "Previous month" (12-20, Roy's Calendar; sky/desktop.py match_element).
     for (const t of texts) {
       if (t === want) score = Math.max(score, 3);
-      else if (t.startsWith(want)) score = Math.max(score, 2);
-      else if (t.length < 200 && t.includes(want)) score = Math.max(score, 1);
+      else if (t.startsWith(want) && !/\\w/.test(t.charAt(want.length))) score = Math.max(score, 2);
     }
     if (!score) continue;
     if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)) score += 0.5;
@@ -725,7 +726,7 @@ class BrowserBackend:
         # another row's that took its place (a list that reuses its row nodes keeps the node).
         await self._move(x, y)
         for n in range(1, 3 if cmd.verb == "double" else 2):
-            hit = await self._hit(x, y, since if n == 1 else None, n == 1 and cmd.expect is not None)
+            hit = await self._hit(x, y, since if n == 1 else None, cmd.expect is not None or cmd.desc is not None)
             if n == 1:
                 # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
                 if cmd.source == "fast" and hit["bg"]:
@@ -748,8 +749,8 @@ class BrowserBackend:
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key, risk = hit["key"], hit["risk"]
-            if not key and (risk := described_risk(cmd.desc)):
-                key = risk
+            if not key and cmd.desc and not (hit["owners"] and hit["owners"][0]["name"]):
+                key = risk = described_risk(cmd.desc)
             if key and key != allow:
                 e = NeedsOK(risk)
                 e.allow = key

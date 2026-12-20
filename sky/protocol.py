@@ -46,7 +46,8 @@ Command lines (one action each):
 X Y are 0-1000 across and down the frame the model sees; the client maps them to frame
 pixels before a backend sees them. A click by #ID clicks the middle of that listed element, as a
 click by point, and only while what is there is that element. A click by point or id may say what it
-is after it (click X Y "the trash icon"): a risky word there asks the user first, as a risky name does.
+is after it (click X Y "the trash icon"): on something with no name of its own, a risky word there asks
+the user first, as a risky name does.
 `type "text" into #ID` (or into "label") is a click on the field, then the typing.
 """
 

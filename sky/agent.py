@@ -230,6 +230,7 @@ class Controller:
         self.ok_done = (0.0, [], "")  # (time, lines, result) of the last step run on the user's yes
         self.words: list[str] = []  # the final transcripts of the request a words-started goal came from
         self.words_at = 0.0  # the last of its words came
+        self.listed = ""  # the newest element list from the computer
 
     async def send(self, lines: list[str], source: str, frame_ts: float | None = None, ok_id: str | None = None) -> dict:
         if self.held_at and source != "instant":  # a decision made before the takeover reached us
@@ -353,11 +354,12 @@ class Controller:
     async def elements(self) -> str:
         """The computer's element list now, or "" from a computer that cannot list (an older client)."""
         try:
-            return await self.ctx.room.local_participant.perform_rpc(
+            self.listed = await self.ctx.room.local_participant.perform_rpc(
                 destination_identity=COMPUTER, method=RPC_ELEMENTS, payload="", response_timeout=3)
         except Exception as e:
             self.log("elements_failed", error=str(e))
             return ""
+        return self.listed
 
     async def on_screen(self) -> str:
         listed = await self.elements()
@@ -430,6 +432,12 @@ class Controller:
         if self.words_goal_at and self.fast.busy:
             return ("Not run: the executor already does the user's repeating request. Call do with until_stopped=true "
                     "and their words to keep it going, or stop to end it.")
+        # An icon with no name, clicked by its id, says nothing of what it is: a trash can would not ask first.
+        # Said in words, it is found by sight and its words count (_by_sight).
+        if self.fast and (icon := next((line for line in lines if (m := re.fullmatch(r"\s*(?:click|double) #(\d+)\s*", line))
+                                        and re.search(rf"^#{m[1]} \S+ \d+,\d+$", self.listed, re.M)), None)):
+            return (f"Not run: {icon.strip()} is an icon with no name. Click it by what it looks like instead, for example "
+                    'click "the scissors icon".')
         if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
             self.log("do_replaced_by_act")
             self.fast.stop()

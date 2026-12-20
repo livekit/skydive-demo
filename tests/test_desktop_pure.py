@@ -1034,3 +1034,11 @@ def test_an_unnamed_icon_described_as_trash_asks_first(quiet, monkeypatch):
     asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"'), allow=str(e.value)))
     asyncio.run(quiet.execute(parse_line('click 100 100 "the forward arrow"')))
     assert clicked == [(100.0, 100.0, 1)] * 2
+
+
+def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 100 100 'Delete the clip'")))
+    assert clicked == [(100.0, 100.0, 1)]

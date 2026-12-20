@@ -64,9 +64,10 @@ def fold(s: str) -> str:
     return unicodedata.normalize("NFKC", s).translate(_LOOK)
 
 
-# What a model calls something it clicks by point or id ("the trash icon", or Holo's reading of it) where
-# the page names nothing: only words for throwing away, sending or paying count, as "the forward arrow"
-# or "the reply button" said of a calendar's arrow or a composer must not ask.
+# What a model says it clicks by point or id ("the trash icon", Holo's reading of it, or the executor's goal),
+# which counts where what the click hits has no name of its own: an icon-only button. Only words for throwing
+# away, sending or paying count, as "the forward arrow" or "the reply button" said of a calendar's arrow or a
+# composer must not ask.
 DESCRIBED_RISKY = (r"\b(delete|trash|bin|garbage|wastebasket|remove|erase|discard|destroy|send|submit|post|publish|pay|buy"
                    r"|purchase|checkout|order|transfer|unsubscribe|sign ?out|log ?out)\b|🗑")
 

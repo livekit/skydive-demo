@@ -180,6 +180,13 @@ def test_an_unnamed_icon_described_as_trash_asks_first(h, how):
     assert h.act([line], ok_id=r["ok_id"])["status"] == "ok" and h.fired() == ["trashed"]
 
 
+def test_a_description_counts_only_where_the_element_has_no_name(h):
+    # The executor's "Delete the clip" goal rides on every unnamed click of it; a named one is judged by its name.
+    h.load("page", PAGE)
+    r = h.act([f"click #{ids(h)['Alpha']} 'Delete the clip'"])
+    assert r["status"] == "ok" and h.fired() == ["alpha"]
+
+
 def test_an_unnamed_arrow_described_as_forward_needs_no_ok(h):
     h.load("page", PAGE)
     r = h.act([f'click #{unnamed(h)[1]} "the forward arrow"'])
@@ -275,6 +282,17 @@ def test_nothing_found_by_sight_says_so_and_clicks_nothing(ctrl):
     comp = wire(ctrl, "the scissors icon", None)
     out = asyncio.run(ctrl.act(['click "the scissors icon"']))
     assert len(comp.sent) == 1 and "nothing on the screen looks like 'the scissors icon' either" in out
+
+
+def test_gemini_clicks_an_icon_with_no_name_by_what_it_looks_like_not_its_id(ctrl):
+    comp = wire(ctrl, "the scissors icon", None)
+    ctrl.listed = '#1 button "Alpha" 500,100\n#2 button 60,60'
+    out = asyncio.run(ctrl.act(["click #1", "click #2"]))
+    assert out.startswith("Not run: click #2 is an icon with no name") and comp.sent == []
+    asyncio.run(ctrl.act(["click #1", 'click #2 "the trash icon"']))
+    ctrl.fast = None  # nothing could find it by sight
+    asyncio.run(ctrl.act(["click #2"]))
+    assert [p["lines"] for p in comp.sent] == [["click #1", 'click #2 "the trash icon"'], ["click #2"]]
 
 
 def test_without_the_executor_a_missing_name_is_just_reported(ctrl):
