@@ -1,8 +1,18 @@
-# #47 LiveKit Skydive demo: done
-Now: done. Roy is trying browser mode himself. The one-stop app (phase 3) is parked as tracker #51 at his word (23:00 PST); worker Y was stopped before committing.
-Next for you: restart ./run.sh browser (it now opens the voice page in your own browser).
+# #47 LiveKit Skydive demo: running
+Now: phase 4, clicks that land right (Roy 12-20 00:45 PST: 点得准先做). Worker P (pages, tasks, baseline) and worker Q (element list, click by id, icon fallback) in parallel worktrees.
+Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
 
 ## Plan
+Phase 4 (12-20 08:45 UTC, Roy's ranked todo 1): clicks land right.
+Bars, set before any result (browser mode harness, headless, GPU up; 3 runs each):
+- tcal (calendar-like page, "show me December 1" from another week): lands on a view showing Dec 1 in >= 2/3 runs, <= 1 wrong click per run.
+- ticon (toolbar of icon-only buttons, no text, no aria-label): the right icon in >= 2/3 runs, 0 wrong clicks on another icon; a trash icon still asks first.
+- No regression: t1-t6, t2y, t2n keep passing (63/66 harness baseline in verify6).
+- Baseline on current main first, so the change is measured, not assumed.
+- [ ] Pages + tasks + baseline (worker P)
+- [ ] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q)
+- [ ] Merge, rerun, fresh verifier
+- [ ] Desktop mode check on the same pages when Roy is idle
 Phase 3 (parked as tracker #51, 12-20 07:00 UTC, Roy's call): Skydive.app, one window, one click.
 - [ ] Native app (Swift/AppKit + WKWebView, built with swiftc from Command Line Tools, ad-hoc signed): launch starts livekit-server, agent, web page, computer (browser or desktop), GPU warm-up; quit stops all it started, GPU included (worker Y)
 - [ ] Tester subagent: real user path (open app, all up, a voice task end to end with a fake mic against the app's backend, quit leaves nothing running, GPU stopped)
