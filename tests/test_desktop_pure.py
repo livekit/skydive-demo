@@ -238,8 +238,9 @@ def test_match_exact_beats_substring():
     assert find("Search")["role"] == "AXHeading"  # not the "Search Wikipedia" field
 
 
-def test_match_substring_when_no_exact():
-    assert find("wiki")["role"] == "AXTextField"
+def test_no_match_inside_a_label():
+    with pytest.raises(ValueError, match="no element labeled"):
+        find("wiki")
 
 
 def test_match_whitespace_insensitive():
@@ -918,3 +919,15 @@ def test_a_missing_label_fails_at_once_when_no_page_tree_is_coming(monkeypatch, 
     _tree(monkeypatch, trees, browser)
     with pytest.raises(ValueError, match="no element labeled"):
         d._find("Next week")
+
+
+@pytest.mark.parametrize("label, found", [("Next", "Next week"), ("Next week", "Next week"), ("Day", None),
+                                          ("Month", None), ("Today", "Today, Sunday, December 20")])
+def test_a_label_matches_exactly_or_at_the_start(label, found):
+    nodes = [{"role": "AXButton", "title": t, "frame": [10 + 30 * i, 10, 20, 20], "children": []}
+             for i, t in enumerate(["Today, Sunday, December 20", "Previous month", "Next week"])]
+    if found is None:
+        with pytest.raises(ValueError, match="no element labeled"):
+            d.match_element(nodes, label, [[0, 0, 1000, 800]])
+    else:
+        assert d.match_element(nodes, label, [[0, 0, 1000, 800]])["title"] == found

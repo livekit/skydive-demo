@@ -290,7 +290,9 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
             seen.setdefault(_norm(texts[0]), texts[0])
         normed = [_norm(t) for t in texts]
         exact = want in normed
-        if not exact and not any(want in t for t in normed):
+        # Short of an exact label, only one that starts with it: "Next" is "Next week", but "Day" was
+        # "Today, Sunday" and "Month" was "Previous month" (12-20, Roy's Calendar).
+        if not exact and not any(re.match(rf"{re.escape(want)}\b", t) for t in normed):
             continue
         key = (visible, exact, node.get("role") in INTERACTIVE)
         if best_key is None or key > best_key:
