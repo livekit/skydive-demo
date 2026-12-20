@@ -20,6 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
 from .backend import LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, icon_risk
+from .marks import PAGE_INIT_JS, PAGE_JS, strokes
 from .protocol import Command
 
 W, H = 1280, 800
@@ -613,6 +614,7 @@ class BrowserBackend:
         self._exp: list[dict] = []  # the agent's own input events about to arrive (_expect)
         self._esc = DoublePress()
         self._opening = self._closing = False
+        self.marks = {"strokes": [], "caption": None}  # what Sky drew, in the page's pixels (show)
 
     async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
         self._on_frame, self._on_user_input = on_frame, on_user_input
@@ -627,6 +629,8 @@ class BrowserBackend:
         self._ctx = await self._browser.new_context(**ctx_args)
         await self._ctx.expose_binding("__skyUserInput", self._dom_input)
         await self._ctx.add_init_script(SPY_JS)
+        await self._ctx.expose_binding("__skyMarks", lambda _source: self.marks)
+        await self._ctx.add_init_script(PAGE_INIT_JS)
         self._ctx.on("page", self._on_new_page)
         await self._open_page(self.start_url)
         self._tasks.append(asyncio.create_task(self._heartbeat()))
@@ -966,6 +970,12 @@ class BrowserBackend:
                    .filter(e => e.name || e.id).map(e => [e.name || e.id, e.type === 'checkbox' ? e.checked : e.value]))})"""
         )
         return {"url": self.page.url, **info}
+
+    async def show(self, items: list[dict], line: dict | None) -> None:
+        """What Sky drew (sky/marks.py) and its line, in a layer over the page that clicks go through; a new page
+        gets them as it loads."""
+        self.marks = {"strokes": strokes(items, (W, H + BAR), top=BAR), "caption": line and {"text": line["text"], **line["style"]}}
+        await self.page.evaluate(PAGE_JS, self.marks)
 
     async def simulate_user_input(self, kind: str = "input") -> None:
         """Test hook: a real-looking user event from outside any agent command."""

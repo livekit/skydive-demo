@@ -26,6 +26,9 @@ class Room:
     async def connect(self, *_):
         pass
 
+    def register_text_stream_handler(self, *_):
+        pass
+
     async def disconnect(self):
         print("disconnected", flush=True)
 

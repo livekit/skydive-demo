@@ -1,9 +1,12 @@
-"""A caption floating over the whole desktop, for desktop mode, where the voice page's tab hides behind what Sky opens.
+"""A caption floating over the whole desktop, for desktop mode, where the voice page's tab hides behind what Sky opens,
+and what Sky draws over any app (sky/marks.py).
 
 The computer client (sky/client.py) runs it as `python -m sky.overlay [display id]` and feeds it one JSON object per
-line on stdin: {"kind": "sky" | "ask" | "you" | "status", "text": ..., "final": ...}. It quits when stdin closes.
-It is a process of its own because AppKit draws only from the main thread's run loop, which the client's asyncio holds.
-It never takes a click or the keyboard, and the desktop backend leaves its window out of what Sky sees.
+line on stdin: {"kind": "sky" | "ask" | "you" | "status", "text": ..., "final": ..., "style": {"color", "size"}},
+{"kind": "clear"} (Sky's line goes) or {"kind": "marks", "items": [...]} (all that is drawn now). It quits when stdin
+closes. It is a process of its own because AppKit draws only from the main thread's run loop, which the client's
+asyncio holds. Its windows never take a click or the keyboard. The desktop backend leaves the caption out of what Sky
+sees, but not the drawing: Sky sees what it drew.
 """
 
 from __future__ import annotations
@@ -17,9 +20,11 @@ import time
 
 from AppKit import (
     NSAnimationContext, NSAppearance, NSAppearanceNameVibrantDark, NSApplication, NSApplicationActivationPolicyProhibited,
-    NSBackingStoreBuffered, NSBezierPath, NSColor, NSEdgeInsets, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSImage,
-    NSImageResizingModeStretch, NSLineBreakByTruncatingHead, NSLineBreakByWordWrapping, NSMakeRect, NSPanel, NSScreen,
-    NSSound, NSStatusWindowLevel, NSTextField, NSView, NSViewHeightSizable, NSViewWidthSizable,
+    NSAttributedString, NSBackingStoreBuffered, NSBezierPath, NSColor, NSEdgeInsets, NSFont, NSFontAttributeName,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
+    NSImageResizingModeStretch, NSLineBreakByTruncatingHead, NSLineBreakByWordWrapping, NSLineCapStyleRound,
+    NSLineJoinStyleRound, NSMakeRect, NSPanel, NSScreen, NSSound, NSStatusWindowLevel, NSStrokeColorAttributeName,
+    NSStrokeWidthAttributeName, NSTextField, NSView, NSViewHeightSizable, NSViewWidthSizable,
     NSVisualEffectBlendingModeBehindWindow, NSVisualEffectMaterialHUDWindow, NSVisualEffectStateActive,
     NSVisualEffectView, NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
     NSWindowCollectionBehaviorIgnoresCycle, NSWindowCollectionBehaviorStationary, NSWindowStyleMaskBorderless,
@@ -27,6 +32,8 @@ from AppKit import (
 )
 from PyObjCTools import AppHelper
 from Quartz import CABasicAnimation
+
+from . import marks
 
 SHOW_S = 4.0  # a line of Sky's stays this long, plus a second per READ_CPS characters
 READ_CPS = 15
@@ -40,7 +47,7 @@ class Caption:
     """What the overlay shows at a time, from the messages so far. No AppKit here, so tests can drive it."""
 
     def __init__(self) -> None:
-        self.text, self.ask, self.text_until = "", False, 0.0
+        self.text, self.ask, self.text_until, self.style = "", False, 0.0, {}
         self.you, self.you_until = "", 0.0
         self.status, self.work_until, self.stopped_until = "listening", 0.0, 0.0
 
@@ -48,10 +55,14 @@ class Caption:
         """Takes one message; True when it brings a new question, which chimes once."""
         kind, text = msg.get("kind"), " ".join(str(msg.get("text", "")).split())
         if kind in ("sky", "ask") and text:
-            self.ask = kind == "ask" or text.endswith("?")
-            self.text, self.text_until = text, now + (ASK_S if self.ask else SHOW_S + len(text) / READ_CPS)
+            self.ask, self.style = kind == "ask" or text.endswith("?"), msg.get("style") or {}
+            # A line the user had restyled stays until the next line or until they have it cleared.
+            self.text_until = now + (math.inf if self.style else ASK_S if self.ask else SHOW_S + len(text) / READ_CPS)
+            self.text = text
             return self.ask
-        if kind == "you":
+        if kind == "clear":
+            self.text_until = now
+        elif kind == "you":
             self.you, self.you_until = text, now + YOU_S * (1 if msg.get("final") else 2)
         elif kind == "status":
             if self.status == "working" and text == "listening":
@@ -71,7 +82,8 @@ class Caption:
         dot = ("asking" if ask else "stopped" if now < self.stopped_until
                else "working" if self.status == "working" or now < self.work_until else "listening")
         return {"text": text, "ask": ask, "you": self.you if now < self.you_until else "", "dot": dot,
-                "note": "" if text else {"working": "Working…", "stopped": "Stopped"}.get(dot, "")}
+                "note": "" if text else {"working": "Working…", "stopped": "Stopped"}.get(dot, ""),
+                "style": self.style if text else {}}
 
 
 # ---- AppKit ----
@@ -89,6 +101,10 @@ def _rgb(c, a=1.0):
     return NSColor.colorWithSRGBRed_green_blue_alpha_(*c, a)
 
 
+def _hex(c: str, a=1.0):
+    return _rgb([int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)], a)
+
+
 def _label(size: float, weight: float, lines: int, break_mode) -> NSTextField:
     label = NSTextField.wrappingLabelWithString_("")
     label.setFont_(NSFont.systemFontOfSize_weight_(size, weight))
@@ -103,9 +119,9 @@ def _line(label: NSTextField) -> float:
     return font.ascender() - font.descender() + font.leading()
 
 
-def _fit(label: NSTextField, lines: int) -> tuple[float, float]:
-    size = label.cell().cellSizeForBounds_(NSMakeRect(0, 0, TEXT_W, 1e4))
-    return min(math.ceil(size.width), TEXT_W), min(math.ceil(size.height), math.ceil(lines * _line(label) + 4))
+def _fit(label: NSTextField, lines: int, width: float = TEXT_W) -> tuple[float, float]:
+    size = label.cell().cellSizeForBounds_(NSMakeRect(0, 0, width, 1e4))
+    return min(math.ceil(size.width), width), min(math.ceil(size.height), math.ceil(lines * _line(label) + 4))
 
 
 @functools.cache
@@ -120,21 +136,68 @@ def _rounded(radius: float) -> NSImage:
     return image
 
 
+def _panel(rect) -> NSPanel:
+    """A see-through window over every app and Space that never takes a click, the keyboard or focus."""
+    panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        rect, NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel, NSBackingStoreBuffered, False)
+    panel.setLevel_(NSStatusWindowLevel)
+    panel.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary
+                                 | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle)
+    panel.setIgnoresMouseEvents_(True)
+    panel.setHidesOnDeactivate_(False)
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(NSColor.clearColor())
+    return panel
+
+
+class Ink(NSView):
+    """What Sky drew, as strokes (sky/marks.py) in points, top down as the frames are."""
+    strokes: list = []
+
+    def isFlipped(self):
+        return True
+
+    def drawRect_(self, rect):
+        for s in self.strokes:
+            if "text" in s:
+                font = NSFont.systemFontOfSize_weight_(s["size"], NSFontWeightSemibold)
+                x, y = s["at"]
+                for i, words in enumerate(s["text"].split("\n")):
+                    at = (x, y - (font.ascender() - font.descender()) / 2 + i * 1.2 * s["size"])
+                    # A halo around the letters first, then the letters over it: they read on any background.
+                    for paint in ({NSStrokeColorAttributeName: _hex(s["halo"]), NSStrokeWidthAttributeName: 16},
+                                  {NSForegroundColorAttributeName: _hex(s["color"])}):
+                        NSAttributedString.alloc().initWithString_attributes_(
+                            words, {NSFontAttributeName: font, **paint}).drawAtPoint_(at)
+                continue
+            for color, width in ((s["halo"], s["width"] + 3), (s["color"], s["width"])):
+                if "ellipse" in s:
+                    cx, cy, rx, ry = s["ellipse"]
+                    path = NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - rx, cy - ry, 2 * rx, 2 * ry))
+                else:
+                    path = NSBezierPath.bezierPath()
+                    path.moveToPoint_(s["line"][0])
+                    for pt in s["line"][1:]:
+                        path.lineToPoint_(pt)
+                path.setLineWidth_(width)
+                path.setLineCapStyle_(NSLineCapStyleRound)
+                path.setLineJoinStyle_(NSLineJoinStyleRound)
+                _hex(color).setStroke()
+                path.stroke()
+
+
 class Overlay:
     def __init__(self, display: int | None) -> None:
         self.caption, self.shown = Caption(), None
         self.screen = next((s for s in NSScreen.screens() if s.deviceDescription()["NSScreenNumber"] == display),
                            NSScreen.mainScreen())
-        panel = self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, IDLE, IDLE), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
-            NSBackingStoreBuffered, False)
-        panel.setLevel_(NSStatusWindowLevel)
-        panel.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary
-                                     | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle)
-        panel.setIgnoresMouseEvents_(True)
-        panel.setHidesOnDeactivate_(False)
-        panel.setOpaque_(False)
-        panel.setBackgroundColor_(NSColor.clearColor())
+        # Sky's drawings, in a window of their own over the whole display, under the caption.
+        self.drawing = _panel(self.screen.frame())
+        self.drawing.setTitle_(marks.DRAWING_TITLE)
+        self.ink = Ink.alloc().initWithFrame_(NSMakeRect(0, 0, *self.screen.frame().size))
+        self.drawing.setContentView_(self.ink)
+
+        panel = self.panel = _panel(NSMakeRect(0, 0, IDLE, IDLE))
         panel.setHasShadow_(True)
         panel.setAppearance_(NSAppearance.appearanceNamed_(NSAppearanceNameVibrantDark))
 
@@ -152,7 +215,7 @@ class Overlay:
         self.dot = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, DOT, DOT))
         self.dot.setWantsLayer_(True)
         self.dot.layer().setCornerRadius_(DOT / 2)
-        self.text = _label(15, NSFontWeightMedium, 2, NSLineBreakByWordWrapping)
+        self.text = _label(marks.CAPTION_SIZE, NSFontWeightMedium, 2, NSLineBreakByWordWrapping)
         self.you = _label(13, NSFontWeightRegular, 1, NSLineBreakByTruncatingHead)  # the newest words matter
         self.you.setTextColor_(_rgb(WHITE, 0.55))
         for v in (self.tint, self.dot, self.text, self.you):
@@ -161,9 +224,21 @@ class Overlay:
         panel.orderFrontRegardless()
 
     def take(self, msg: dict) -> None:
+        if msg.get("kind") == "marks":
+            return self.draw(msg.get("items") or [])
         if self.caption.feed(msg, time.time()) and (sound := NSSound.soundNamed_("Tink")):
             sound.play()
         self.render()
+
+    def draw(self, items: list[dict]) -> None:
+        size = self.screen.frame().size
+        self.ink.strokes = marks.strokes(items, (size.width, size.height))
+        self.ink.setNeedsDisplay_(True)
+        if items:
+            self.drawing.orderFrontRegardless()
+            self.panel.orderFrontRegardless()
+        else:
+            self.drawing.orderOut_(None)
 
     def tick(self) -> None:
         self.render()
@@ -186,10 +261,15 @@ class Overlay:
 
     def layout(self, view: dict) -> None:
         words = view["text"] or view["note"]
+        size, color = view["style"].get("size", marks.CAPTION_SIZE), view["style"].get("color")
+        self.text.setFont_(NSFont.systemFontOfSize_weight_(size, NSFontWeightMedium))
         self.text.setStringValue_(words)
-        self.text.setTextColor_(_rgb(AMBER) if view["ask"] else _rgb(WHITE, 0.95 if view["text"] else 0.6))
+        self.text.setTextColor_(_hex(color) if color else _rgb(AMBER) if view["ask"]
+                                else _rgb(WHITE, 0.95 if view["text"] else 0.6))
         self.you.setStringValue_(view["you"])
-        tw, th = _fit(self.text, 2) if words else (0, 0)
+        grown = max(1.0, size / marks.CAPTION_SIZE)
+        width = min(TEXT_W * grown, self.screen.frame().size.width - 2 * (PAD_X + DOT + GAP + LIFT))
+        tw, th = _fit(self.text, 2, width) if words else (0, 0)
         yw, yh = _fit(self.you, 1) if view["you"] else (0, 0)
         if words or view["you"]:
             w, h = PAD_X + DOT + GAP + max(tw, yw) + PAD_X, max(PAD_Y + th + (2 if th and yh else 0) + yh + PAD_Y, 36)
@@ -214,7 +294,7 @@ class Overlay:
             pulse.setAutoreverses_(True)
             pulse.setRepeatCount_(1e9)
             self.dot.layer().addAnimation_forKey_(pulse, "pulse")
-        radius = min(h / 2, RADIUS)
+        radius = min(h / 2, RADIUS * grown)
         self.pill.setMaskImage_(_rounded(radius))  # also gives the window's shadow its shape
         self.tint.layer().setCornerRadius_(radius)
         self.tint.layer().setBorderColor_((_rgb(AMBER, 0.6) if view["ask"] else _rgb(WHITE, 0.14)).CGColor())

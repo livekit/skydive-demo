@@ -37,6 +37,11 @@ Agent -> computer RPC `computer.elements`: the clickable elements on the screen 
   `#12 button "Next week" 612,88` (an id, a role, a name, empty for an icon with none, and its middle in
   0-1000). An id names that very element, with its role, name and place, for as long as it stays there, in
   every list; another element in its place is not it. Nothing a person cannot see is listed.
+Agent -> computer RPC `computer.show`, payload {"items": [...], "clear": [...]}: draws over any app (sky/marks.py):
+  text, check, circle, rect, arrow, line and path items at 0-1000 points of the frame, each with an optional id
+  (drawn again with an id, an item replaces the one drawn with it). "clear" removes ids, "caption" (Sky's line)
+  or "all", before the items are drawn. reply: {"shown": [each item drawn, with its id], "cleared": [ids],
+  "errors": [one for each item not drawn]}, or an error with nowhere to draw. Only for "agent-" identities.
 
 Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"|"speech_end", "ts": float, ...}
   and after each command that ran: {"type": "timing", "cmd_id", "source", "lines", "capture_to_ready_ms",
@@ -65,6 +70,7 @@ RPC_STOP = "computer.stop"
 RPC_HOLD = "computer.hold"
 RPC_STATE = "computer.state"
 RPC_ELEMENTS = "computer.elements"
+RPC_SHOW = "computer.show"
 TOPIC_EVENTS = "computer.events"
 
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
