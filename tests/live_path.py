@@ -134,16 +134,17 @@ def port_open(port: int) -> bool:
 
 
 class RunSh:
-    """./run.sh browser on its own terminal (a pty), so Ctrl-C is the real keystroke."""
+    """./run.sh on its own terminal (a pty), so Ctrl-C is the real keystroke: browser (headless) or desktop."""
 
-    def __init__(self, room: str, port: int, run_dir: Path, record: bool, start_url: str | None = None) -> None:
+    def __init__(self, room: str, port: int, run_dir: Path, record: bool, start_url: str | None = None,
+                 mode: str = "browser", env: dict | None = None) -> None:
         # Without a running agent run.sh would ask 1Password for keys; never from a test.
         if subprocess.run(["pgrep", "-f", "sky.agent start"], capture_output=True).returncode:
             raise RuntimeError("the agent worker is not running")
         self.room, self.port, self.dir = room, port, run_dir
         run_dir.mkdir(parents=True, exist_ok=True)
         self.client_log = run_dir / "client.jsonl"
-        extra = ["--headless", "--log", str(self.client_log)]
+        extra = ["--headless", "--log", str(self.client_log)] if mode == "browser" else ["--log", str(self.client_log)]
         if record:
             extra += ["--record-dir", str(run_dir / "computer-video")]
         if start_url:
@@ -153,9 +154,9 @@ class RunSh:
         self.t0 = time.time()
         self.tty, slave = pty.openpty()
         self.proc = subprocess.Popen(
-            [str(ROOT / "run.sh"), "browser", *extra], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave,
+            [str(ROOT / "run.sh"), mode, *extra], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave,
             start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
-            env={**os.environ, "SKY_ROOM": room, "SKY_WEB_PORT": str(port), "SKY_OPEN_PAGE": "0"})
+            env={**(os.environ if env is None else env), "SKY_ROOM": room, "SKY_WEB_PORT": str(port), "SKY_OPEN_PAGE": "0"})
         os.close(slave)
         threading.Thread(target=self._drain, daemon=True).start()
 
@@ -199,17 +200,18 @@ class RunSh:
 class VoicePage:
     """The voice page in its own Chromium. Without a WAV it has no microphone permission."""
 
-    def __init__(self, pw, wav: Path | None, video_dir: Path | None) -> None:
-        self.pw, self.wav, self.video_dir = pw, wav, video_dir
+    def __init__(self, pw, wav: Path | None, video_dir: Path | None, size: tuple[int, int] = (1000, 900)) -> None:
+        self.pw, self.wav, self.video_dir, self.size = pw, wav, video_dir, size
         self.probe: rtc.Room | None = None  # the computer shows its state only to agent participants
 
     async def open(self, port: int) -> None:
         mic = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                f"--use-file-for-fake-audio-capture={self.wav}%noloop"] if self.wav else []
         self.browser = await self.pw.chromium.launch(headless=True, args=mic)
-        kw = {"viewport": {"width": 1000, "height": 900}}
+        size = {"width": self.size[0], "height": self.size[1]}
+        kw = {"viewport": size}
         if self.video_dir:
-            kw |= {"record_video_dir": str(self.video_dir), "record_video_size": {"width": 1000, "height": 900}}
+            kw |= {"record_video_dir": str(self.video_dir), "record_video_size": size}
         self.ctx = await self.browser.new_context(**kw)
         self.page = await self.ctx.new_page()
         self.console: list[str] = []

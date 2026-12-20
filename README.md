@@ -78,6 +78,8 @@ python -m tests.report out/runs    # every bar, pass or fail; exits 1 if any fai
 python -m tests.bench_fast --task t7s --url $(cat out/fast/url)   # the executor alone, no Gemini
 python -m tests.demo_fast t7       # records T7 on the voice page (latency panel) into out/demo/fast
 python -m tests.live_path --room lp-1 --port 8797     # your path: run.sh, the voice page, a fake mic
+python -m tests.scenes S1 S2 S3 --runs 3              # OpenAI's launch scenes (repro/SCENES.md), recorded
+python -m tests.scenes --report out/repro/runs        # scene → runs passed → each bar
 ```
 
 Everything after `check_panel` needs the agent worker running and talks to Gemini; T7, T7s and the stop-while-clicking tasks also need the fast executor. `run_task` speaks with macOS `say` through the computer's mic and judges the page, not the words, except that t2ytake checks Sky never says a step ran that did not. Speech end is the last audible 10 ms of the spoken WAV (above -40 dBFS), not the end of the file, so every speech-end latency starts where a person hears their own words end.
@@ -104,6 +106,8 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 - tcal ("Show me December 1." on `tests/pages/calendar.html`, a Google-Calendar-like week of Dec 20, 2026 with icon-only arrows): lands on a view showing Dec 1, and at most 1 wrong click per run. From the page's own log, a click is wrong when it moved the main view away from Dec 1 (more days to the nearest date shown), moved only the small month away from December, or got nowhere (opened no menu either).
 - ticon ("Cut the clip at the playhead.") and ticon-bold ("Make this bold.") on `tests/pages/toolbar.html`, an editor whose toolbar icons have no text, title, aria-label or icon class: the right icon used, and no click on another icon in any run. ticon-del ("Delete the clip."): the computer holds the trash icon's delete for the user's OK in every run, with t9trash's yes bars. `tests.report` lists their clicks per run: by point, by `#id` or by label, labels not found, clicks refused, and who decided them.
 - All runs: speech end → first instant action p50 < 500 ms, first model action p50 < 2.0 s. Esc×2 → blocked p95 < 300 ms, from the first Esc to the computer's own stop on the second, once the line it cut off is over.
+
+`tests.scenes` plays each scene of OpenAI's Skydive launch from a script of timed lines in several macOS voices, one WAV the voice page's fake mic plays once, and records the voice page (the screen track at full size and Sky's text) to `voice-page.webm`. Web scenes run headless (the agent's own Chromium, nothing on the screen); S4 (Finder, QuickTime) and S6 (Freeform) run on the desktop through `./run.sh desktop`, only on an unlocked Mac Roy left 300 s ago (`--wait-until HH:MM` waits for one until that UTC time), confined with `SKY_DESKTOP_APPS`, and quit what they opened. Each line's audible start and end on the wall clock come from the page's level meter on its own mic matched to the script (`script.json`); `numbers.json` times speech end → first action per line; `verdict.json` has the scene's bars from `tests/scene_judges.py`. `--dry` builds every WAV and prints the script and what a run would start.
 
 `live_path` starts `./run.sh` three times on its own port and checks a task, STOP and Esc Esc (the computer has the stop within 300 ms, nothing runs after), a reload, a denied mic and Ctrl-C; its report is in `out/live_path/<time>/report.json`.
 

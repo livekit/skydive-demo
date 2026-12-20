@@ -304,8 +304,8 @@ def served(url: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def batch(pw, url: str):
-    """The shared live lock, Roy idle, the dedicated window open; all undone on the way out."""
+async def batch(pw, url: str | None):
+    """The shared live lock, Roy idle, the dedicated window open (none without a url); all undone on the way out."""
     while True:
         try:
             LOCK.mkdir()
@@ -320,8 +320,9 @@ async def batch(pw, url: str):
             raise RoyIsBack("the screen is locked")
         with BATCHES.open("a") as f:
             f.write(json.dumps({"start": time.time()}) + "\n")
-        win = Window()
-        await win.open(pw, url)
+        if url:
+            win = Window()
+            await win.open(pw, url)
         yield win
     finally:
         if win:
