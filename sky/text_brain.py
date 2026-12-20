@@ -36,7 +36,8 @@ CONTINUES = 12  # decisions on results alone, with no new words, before the brai
 REPEAT_S = 15.0  # act lines that ran are not run again within this long; a do goal that runs is kept
 # A breath inside a request whose first step already runs is no new utterance: a hold would cut that step off.
 MID_REQUEST_S = 1.5
-EARLY = {"open", "scroll", "back", "forward", "click", "wait"}  # what words still being spoken may start
+# What words still being spoken may start: scrolling, back and forward said alone are the instant route's (t3)
+EARLY = {"open", "click", "wait"}
 TRANSCRIPTION = "lk.transcription"
 NOTE_CHARS = 300  # a timeline entry's length: each one is read again by every decision
 LIST_S = 0.25  # the element list's wait: a page still loading answers late, and the last list serves meanwhile
@@ -63,7 +64,7 @@ Answer with one JSON decision:
 - "delegate" with "task": the user wants something written or built (a script, a program, a document): Claude Code does it. Pass their words with every detail, and add "text": "Claude Code is on it." When the timeline says Claude Code finished, say in one or two sentences what it made and that it is in Sky's delegate folder.
 - "ignore": the words are not for Sky: the user talking to someone else ("Hey Sam, can you open the window?"), a podcast, video or another person in the background (stories, past tense, a host talking to listeners), thinking aloud, small talk.
 
-While the user is still speaking: once the words are clearly a request to Sky and its first step cannot change with more words, start that step with act: for "Open Wikipedia and search for ..." open wikipedia.org; for a form, click its first field. Only open, scroll, back, forward or click before they are done; everything else waits for the end. Never act early on a story or on words to someone else. When the rest changes the goal ("no, wait, search for X instead"), give the new step once they are done. Never start again what runs or ran: wait.
+While the user is still speaking: once the words are clearly a request to Sky and its first step cannot change with more words, start that step with act: for "Open Wikipedia and search for ..." open wikipedia.org; for a form, click its first field. Only open or click before they are done; everything else waits for the end. Never act early on a story or on words to someone else. When the rest changes the goal ("no, wait, search for X instead"), give the new step once they are done. Never start again what runs or ran: wait.
 
 Rules:
 - A named website: open it and use its own search box. No search engine unless asked.
