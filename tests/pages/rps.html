@@ -1,0 +1,159 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Photo Booth</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px -apple-system,Helvetica,Arial,sans-serif;color:#ddd;background:linear-gradient(160deg,#5d7fa8,#2c3e5c);height:100vh;display:flex;align-items:center;justify-content:center;overflow:hidden;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.win{width:min(1100px,96vw);background:#2a2a2a;border-radius:12px;box-shadow:0 20px 60px #0008;overflow:hidden;display:flex;flex-direction:column}
+.title{height:30px;display:flex;align-items:center;justify-content:center;position:relative;background:#323232;color:#cfcfcf;font-weight:600}
+.lights{position:absolute;left:12px;display:flex;gap:8px}.lights i{width:12px;height:12px;border-radius:50%}
+.view{position:relative;background:#000}
+#cam{display:block;width:100%}
+#count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font:700 160px -apple-system,Helvetica;color:#fff;text-shadow:0 4px 20px #000a}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .4s}
+.bar{height:64px;display:flex;align-items:center;padding:0 16px;gap:12px;background:#2a2a2a}
+.modes{display:flex;gap:2px}.modes button{width:30px;height:24px;border-radius:4px;background:#3a3a3a;display:flex;align-items:center;justify-content:center}
+.modes button.on{background:#5a5a5a}.modes svg{width:16px;height:14px;fill:#ccc}
+.shutter{margin:0 auto;width:52px;height:52px;border-radius:50%;background:#e33b2e;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px #555}
+.shutter:active{background:#b92a20}.shutter svg{width:24px;height:24px;fill:#fff}
+.toggle{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#3a3a3a}
+.toggle i{width:30px;height:18px;border-radius:9px;background:#666;position:relative;transition:background .2s}
+.toggle i::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .2s}
+.toggle[aria-checked=true] i{background:#2f7cf6}.toggle[aria-checked=true] i::after{left:14px}
+.effects{padding:6px 14px;border-radius:6px;background:#3a3a3a}
+.strip{height:92px;display:flex;gap:8px;padding:10px 16px;background:#1e1e1e;overflow-x:auto}
+.strip:empty::before{content:'No photos yet';color:#777;align-self:center}
+.strip figure{margin:0;display:flex;flex-direction:column;gap:2px;flex:none}
+.strip img{height:56px;border-radius:3px;border:2px solid #444}
+.strip figcaption{font-size:10px;color:#999}
+</style></head>
+<body>
+<div class="win">
+  <div class="title"><span class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>Photo Booth</div>
+  <div class="view"><canvas id="cam" width="1280" height="720"></canvas><div id="count"></div><div id="flash"></div></div>
+  <div class="bar">
+    <div class="modes"><button aria-label="Take four quick pictures"><svg viewBox="0 0 16 14"><path d="M0 0h7v6H0zm9 0h7v6H9zM0 8h7v6H0zm9 0h7v6H9z"/></svg></button>
+      <button class="on" aria-label="Take a still picture"><svg viewBox="0 0 16 14"><path d="M0 0h16v14H0z"/></svg></button>
+      <button aria-label="Record a movie clip"><svg viewBox="0 0 16 14"><path d="M0 2h11v10H0zm12 3 4-3v10l-4-3z"/></svg></button></div>
+    <button class="toggle" id="countdown" role="switch" aria-checked="true" aria-label="Countdown"><i></i><span>Countdown</span></button>
+    <button class="shutter" id="shutter" aria-label="Take Photo (⌘T)"><svg viewBox="0 0 24 24"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10z"/></svg></button>
+    <button class="effects">Effects</button>
+  </div>
+  <div class="strip" id="strip"></div>
+</div>
+<script src="scene.js"></script>
+<script>
+// A Photo Booth stand-in for scene S5: two players drawn in a room, Ryan on the left and Luke on the right. A round is
+// played when the runner calls window.__shoot(luke, ryan) ('rock' | 'paper' | 'scissors', random when left out), or on
+// the page's own clock from ?rounds=30:paper:rock,42,54 (seconds after load, then Luke's and Ryan's moves). Their
+// hands show the moves for HOLD_S. Rounds and photos go to window.__log; its first line says where each head is, so a
+// judge can check labels drawn at the heads.
+const $ = id => document.getElementById(id);
+const MOVES = ['rock', 'paper', 'scissors'], BEATS = {rock: 'scissors', paper: 'rock', scissors: 'paper'}, HOLD_S = 8;
+// Head boxes in canvas pixels: [x, y, w, h].
+const PLAYERS = {
+  ryan: {head: [330, 150, 150, 190], skin: '#e2b896', hair: '#5a4030', shirt: '#3d4045', glasses: true, hand: [400, 560]},
+  luke: {head: [810, 140, 150, 190], skin: '#efcaa8', hair: '#7a5232', shirt: '#c8673f', long: true, hand: [880, 560]},
+};
+const st = {rounds: [], photos: [], shown: null, countdown: true, busy: false};
+const cam = $('cam'), ctx = cam.getContext('2d');
+
+// Where the heads are: [x, y, w, h] in the page's CSS pixels, the page's size, the screen's, and where the page's
+// top-left sits on the screen (the window's place plus the browser's bars above the page).
+function geometry() {
+  const r = cam.getBoundingClientRect(), k = r.width / cam.width;
+  return {heads: Object.fromEntries(Object.entries(PLAYERS).map(([n, {head: [x, y, w, h]}]) => [n, [r.left + x * k, r.top + y * k, w * k, h * k]])),
+          viewport: [innerWidth, innerHeight], screen: [screen.width, screen.height],
+          offset: [screenX + (outerWidth - innerWidth) / 2, screenY + outerHeight - innerHeight]};
+}
+window.__state = () => ({...geometry(), rounds: st.rounds, photos: st.photos.map(({img, ...p}) => p),
+                         countdown: st.countdown, shown: st.shown && {luke: st.shown.luke, ryan: st.shown.ryan}});
+
+window.__shoot = (luke, ryan) => {
+  luke = MOVES.includes(luke) ? luke : MOVES[Math.floor(Math.random() * 3)];
+  ryan = MOVES.includes(ryan) ? ryan : MOVES[Math.floor(Math.random() * 3)];
+  const winner = luke === ryan ? 'tie' : BEATS[luke] === ryan ? 'luke' : 'ryan';
+  const r = {n: st.rounds.length + 1, t: now(), luke, ryan, winner};
+  st.rounds.push(r); st.shown = {luke, ryan, until: now() + HOLD_S};
+  log('round', {n: r.n, luke, ryan, winner});
+  return r;
+};
+
+function drawRoom() {
+  const g = ctx.createLinearGradient(0, 0, 0, 720); g.addColorStop(0, '#6d5a48'); g.addColorStop(1, '#3e3128');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1280, 720);
+  ctx.fillStyle = '#efe6d2'; ctx.fillRect(40, 40, 220, 360); ctx.fillStyle = '#d9cdb4'; ctx.fillRect(56, 56, 188, 328);
+  ctx.fillStyle = '#4a3527'; ctx.fillRect(1030, 120, 220, 300);
+  for (let i = 0; i < 6; i++) { ctx.fillStyle = ['#a44', '#47a', '#6a4', '#ca4', '#a6a', '#4aa'][i]; ctx.fillRect(1045 + i * 33, 140 + (i % 2) * 140, 22, 110); }
+  const lamp = ctx.createRadialGradient(640, 90, 10, 640, 90, 260); lamp.addColorStop(0, '#fff6d8cc'); lamp.addColorStop(1, '#fff6d800');
+  ctx.fillStyle = lamp; ctx.fillRect(380, 0, 520, 360);
+}
+function drawPlayer(p, t) {
+  const [x, y, w, h] = p.head, cx = x + w / 2, breathe = Math.sin(t * 1.4) * 3;
+  ctx.fillStyle = p.shirt; ctx.beginPath(); ctx.ellipse(cx, y + h + 300 + breathe, 230, 300, 0, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = p.skin; ctx.fillRect(cx - 30, y + h - 20, 60, 50);
+  if (p.long) { ctx.fillStyle = p.hair; ctx.beginPath(); ctx.ellipse(cx, y + h * 0.48, w * 0.62, h * 0.56, 0, 0, 7); ctx.fill(); }
+  ctx.fillStyle = p.skin; ctx.beginPath(); ctx.ellipse(cx, y + h / 2, w / 2, h / 2, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = p.hair; ctx.beginPath(); ctx.ellipse(cx, y + h * 0.22, w * 0.53, h * 0.26, 0, Math.PI, 0); ctx.fill();
+  const blink = t % 4.3 < 0.12;
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(cx + s * 32, y + h * 0.45, 15, blink ? 1.5 : 9, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2a1d16'; ctx.beginPath(); ctx.ellipse(cx + s * 32, y + h * 0.45, 6, blink ? 1 : 6, 0, 0, 7); ctx.fill();
+    if (p.glasses) { ctx.strokeStyle = '#1b1b1b'; ctx.lineWidth = 4; ctx.strokeRect(cx + s * 32 - 24, y + h * 0.45 - 17, 48, 34); }
+  }
+  ctx.strokeStyle = '#9a6a55'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(cx, y + h * 0.68, 22, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+}
+function drawHand(p, move, t) {
+  const [hx, hy] = p.hand, bob = move ? 0 : Math.abs(Math.sin(t * 3)) * -8;
+  ctx.save(); ctx.translate(hx, hy + bob); ctx.fillStyle = p.skin; ctx.strokeStyle = '#0004'; ctx.lineWidth = 3;
+  const finger = (x, y, w, h, a = 0) => { ctx.save(); ctx.translate(x, y); ctx.rotate(a); ctx.beginPath(); ctx.roundRect(-w / 2, -h, w, h, w / 2); ctx.fill(); ctx.stroke(); ctx.restore(); };
+  if (move === 'paper') { for (let i = 0; i < 4; i++) finger(-36 + i * 24, -20, 22, 100); finger(-62, 10, 22, 70, -0.9); }
+  if (move === 'scissors') { finger(-12, -20, 24, 110, -0.25); finger(16, -20, 24, 110, 0.25); }
+  ctx.beginPath(); ctx.roundRect(-55, -30, 110, 90, 30); ctx.fill(); ctx.stroke();
+  if (move !== 'paper') for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(-36 + i * 24, -28, 12, Math.PI, 0); ctx.fill(); ctx.stroke(); }
+  ctx.restore();
+}
+function frame() {
+  const t = now();
+  if (st.shown && t > st.shown.until) st.shown = null;
+  drawRoom();
+  for (const [name, p] of Object.entries(PLAYERS)) { drawPlayer(p, t); drawHand(p, st.shown && st.shown[name], t); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// --- the shutter, with or without Photo Booth's 3-second countdown (Option-click skips it, as in Photo Booth)
+function shutter(via, skip) {
+  if (st.busy) return;
+  const countdown = st.countdown && !skip;
+  log('shutter', {countdown, via});
+  if (!countdown) return take(false);
+  st.busy = true;
+  let n = 3; $('count').style.display = 'flex'; $('count').textContent = n;
+  const iv = setInterval(() => { if (--n) { $('count').textContent = n; return; } clearInterval(iv); $('count').style.display = 'none'; take(true); }, 1000);
+}
+function take(countdown) {
+  st.busy = false;
+  $('flash').style.transition = 'none'; $('flash').style.opacity = 1;
+  requestAnimationFrame(() => { $('flash').style.transition = 'opacity .4s'; $('flash').style.opacity = 0; });
+  const last = st.rounds.at(-1), p = {n: st.photos.length + 1, t: now(), countdown, round: last ? last.n : null,
+    luke: st.shown?.luke ?? null, ryan: st.shown?.ryan ?? null, img: cam.toDataURL('image/jpeg', 0.6)};
+  st.photos.push(p);
+  log('photo', {n: p.n, countdown, round: p.round, luke: p.luke, ryan: p.ryan});
+  const f = document.createElement('figure');
+  f.innerHTML = `<img alt="Photo ${p.n}" src="${p.img}"><figcaption>${new Date(p.t * 1000).toLocaleTimeString()}</figcaption>`;
+  $('strip').prepend(f);
+}
+$('shutter').addEventListener('click', e => shutter(e.altKey ? 'option-click' : 'click', e.altKey));
+$('countdown').onclick = () => {
+  st.countdown = !st.countdown; $('countdown').setAttribute('aria-checked', st.countdown);
+  log('countdown_toggle', {on: st.countdown});
+};
+addEventListener('keydown', e => { if (e.metaKey && e.key.toLowerCase() === 't') { e.preventDefault(); shutter('key', e.altKey); } });
+for (const r of (new URLSearchParams(location.search).get('rounds') || '').split(',').filter(Boolean)) {
+  const [s, luke, ryan] = r.split(':');
+  setTimeout(() => __shoot(luke, ryan), 1000 * s);
+}
+log('start', geometry());
+</script>
+</body></html>
