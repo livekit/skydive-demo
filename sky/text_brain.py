@@ -24,9 +24,12 @@ from livekit.agents.utils import images
 
 from . import agent, grammar
 
-# Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these.
-# The Flash models this key serves (12-20 list), newest first, then the fastest lite ones.
-FLASH = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash")
+# Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Lite ones first: with a full
+# screenshot 3.1-flash-lite took 1.1-2.5 s a decision and 3.8-flash 3.1-4.6 s (12-20, first live runs).
+FLASH = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash")
+# "look": the element list only, and a screenshot when the model asks for one or the computer lists nothing;
+# "low": the list and a small screenshot; "full": the list and the full screenshot (the first live runs).
+IMAGE = os.environ.get("SKY_TEXT_IMAGE", "look")
 DEBOUNCE_S = 0.3  # an interim transcript starts a decision at most this often
 MAX_CALLS = 3  # model calls in flight; an interim waits for the next one beyond this
 CONTINUES = 12  # decisions on results alone, with no new words, before the brain waits for the user
@@ -35,42 +38,55 @@ REPEAT_S = 15.0  # act lines that ran are not run again within this long; a do g
 MID_REQUEST_S = 1.5
 EARLY = {"open", "scroll", "back", "forward", "click", "wait"}  # what words still being spoken may start
 TRANSCRIPTION = "lk.transcription"
+NOTE_CHARS = 300  # a timeline entry's length: each one is read again by every decision
 JPEG = images.EncodeOptions(format="JPEG", quality=80)
+SMALL = images.EncodeOptions(format="JPEG", quality=70, resize_options=images.ResizeOptions(
+    width=768, height=480, strategy="scale_aspect_fit"))
 
-SYSTEM = """You decide what Sky does. Sky operates the user's computer: a browser window, shown in the screenshot with its address bar at the top. You get what the user says as a live speech-to-text transcript, often while they are still speaking, a timeline of what happened, and the newest screen. Sky has no voice and does not chat: it acts.
+SYSTEM = """You decide what Sky does. Sky operates the user's computer, a browser. You get the user's words as a live transcript, often while they still speak, a timeline, the list of what is on the screen and sometimes a screenshot. Sky has no voice and does not chat: it acts.
 
-Answer with one JSON decision. Kinds:
-- "wait": nothing new to start: the request is not clear yet, what runs already covers it, or the request is done.
-- "act" with "lines": commands that run once, in order, one action per line:
-    click "visible label"   prefer this: the text, placeholder or name of a button, link or field
-    click X Y               only without a label; X and Y are 0-1000 across and down the screenshot
-    type "text"             types into the focused field
-    press enter | press tab | press cmd+a | press escape
+Answer with one JSON decision:
+- "wait": nothing new to start: the request is not clear yet, what runs covers it, or it is done.
+- "act" with "lines": commands run once, in order:
+    click #12            best: element 12 of the list
+    click "label"        a button, link or field by its text
+    type "text"          into the focused field; type "text" into #3 clicks field 3 first
+    press enter | press tab | press escape
     scroll down 2 | scroll up 1
-    open example.com        goes straight to a website, in the current tab
-    back | forward | wait 500
-  To pick from a dropdown, click the option's text directly. Never press enter in a dropdown.
-{do}- "stop": the user wants the work on the screen to stop, in any words ("that's enough", "cancel that", "pause").
-- "say" with "text": one short line shown to the user. Only a question they must answer, a short answer when they ask you something, or a problem you cannot get past. Never narration, never "okay" or "done".
-- "delegate" with "task": the user wants something written or built (a script, a small program, a document): Claude Code does it in the background. Pass the request in their own words with every detail, and add "text": "Claude Code is on it." When the timeline says Claude Code finished, say in one or two sentences what it made and that the files are in Sky's delegate folder.
-- "ignore": the words are not meant for Sky: the user talking to someone else ("Hey Sam, can you open the window?"), a podcast, video, TV or another person in the background (stories, past tense, ads, a host talking to listeners), thinking aloud, or small talk. Telling what someone did ("then I opened Wikipedia") is no request. A request to Sky asks it to do something on this computer, or asks about the screen.
+    open example.com     a website, in the current tab
+    back | forward
+  Pick a dropdown option by clicking its text.
+{do}- "look": you must see the screen to decide (an icon, a picture, a layout the list cannot tell): you get a screenshot.
+- "stop": the user wants the work on the screen to stop, in any words.
+- "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done".
+- "delegate" with "task": the user wants something written or built (a script, a program, a document): Claude Code does it. Pass their words with every detail, and add "text": "Claude Code is on it." When the timeline says Claude Code finished, say in one or two sentences what it made and that it is in Sky's delegate folder.
+- "ignore": the words are not for Sky: the user talking to someone else ("Hey Sam, can you open the window?"), a podcast, video or another person in the background (stories, past tense, a host talking to listeners), thinking aloud, small talk.
 
-Acting while the user speaks: "still speaking" means more words are coming. As soon as the words are clearly a request to Sky and its first step cannot change with the words still to come, start that step with act: for "Open Wikipedia and search for ...", open wikipedia.org as soon as you hear "Open Wikipedia and"; for a form, click its first field as soon as you know which it is. While they are still speaking only open, scroll, go back or forward, or click; leave typing (the words may go on), pressing, do, stop, say, delegate and ignore until they are done: wait instead. Never start a step on a story, narration or words to someone else. When the rest of the request changes the goal ("no, wait, search for X instead"), give the new step once they are done{replaces}. Never start again what already runs or already ran: when it covers what you hear, wait.
+While the user is still speaking: once the words are clearly a request to Sky and its first step cannot change with more words, start that step with act: for "Open Wikipedia and search for ..." open wikipedia.org; for a form, click its first field. Only open, scroll, back, forward or click before they are done; everything else waits for the end. Never act early on a story or on words to someone else. When the rest changes the goal ("no, wait, search for X instead"), give the new step once they are done. Never start again what runs or ran: wait.
 
 Rules:
-- When the user names a website, go there with open (open wikipedia.org) and use that site's own search box. Never type into a search engine unless they ask for a web search.
-- "Scroll down", "scroll up", "go back", "go forward", "page down", "page up" and "stop" said on their own run by themselves: wait.
-- The computer holds back any step that would submit, send, buy, pay or delete until the user says yes, and Sky asks them by itself. So never ask for permission yourself: when the user asked for such a step, include it. When a question is out, their plain yes runs the step by itself and a no drops it: never act on a yes or a no. If their answer was neither (a question, "wait", "later"), answer what they asked in a few words, or say you will wait, and end with the same question.
-- After a step, check the new screen: if the request is not done, give the next step; once the screen shows exactly what the user asked for, wait.
-- If the user took over the mouse and keyboard or said stop, wait until they ask for something new.
-- Notes in the timeline come from Sky's own machinery and were written for a voice assistant: follow the rules above on what to write."""
+- A named website: open it and use its own search box. No search engine unless asked.
+- "Scroll down/up", "go back/forward", "page down/up" and "stop" said alone run by themselves: wait.
+- The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; if the answer was neither, answer it in a few words and end with the same question.
+- After a step: if the request is not done, give the next step; once the screen shows what was asked, wait.
+- After the user took over the mouse or said stop, wait until they ask for something new.
+- Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
-DO = """- "do" with "goal": hands the steps to the fast executor, which looks at every new frame and clicks and types at once. Prefer it for work on the screen. Anything with more than one step goes to one do, steps on a page not open yet included: 'Open calendar.google.com and click "Next week"'. Give concrete steps with the exact labels and text: 'Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter'. Include a submit or send step when the user asked for it. For something that repeats until the user says stop (click X every time it appears) set "until_stopped": true and give the user's own words for what to click. Use act for a single command, or when do reports a problem it cannot get past.
+DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step when the user asked for it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one.
 """
 
 
+def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed: str, image: bool) -> str:
+    """What one decision reads besides the system prompt."""
+    user = (f'The user, {"done speaking" if complete else "still speaking"}: "{heard}"' if heard
+            else "The user says nothing new.")
+    return "\n".join(["Timeline, oldest first:", *(timeline or ["- nothing yet"]), "", f"Now: {status}",
+                      "On the screen (click #id):", listed or "(no list: see the screenshot)", user]
+                     + (["The screenshot:"] if image else []))
+
+
 def schema(executor: bool) -> dict:
-    kinds = ["wait", "act", "do", "stop", "say", "delegate", "ignore"]
+    kinds = ["wait", "act", "do", "look", "stop", "say", "delegate", "ignore"]
     return {"type": "object", "required": ["kind"], "properties": {
         "kind": {"type": "string", "enum": kinds if executor else [k for k in kinds if k != "do"]},
         "lines": {"type": "array", "items": {"type": "string"}},
@@ -84,42 +100,51 @@ def _rank(name: str) -> tuple:
 
 
 class Flash:
-    """The decision model: one Gemini Flash call, screen in, JSON out. Another model would go behind __call__."""
+    """The decision model: one Gemini Flash call, text and maybe a screenshot in, JSON out. Another model would go
+    behind __call__."""
 
     def __init__(self, log, executor: bool) -> None:
         self.client = genai.Client(http_options=types.HttpOptions(timeout=10_000, api_version="v1beta"))  # v1 refuses a system instruction
         self.log = log
         self.names = list(dict.fromkeys(filter(None, (os.environ.get("SKY_TEXT_MODEL"), *FLASH))))
         self.served: list[str] | None = None
-        # Gemini 2.5 Flash turns thinking off with a budget of 0, later ones may want a level instead.
-        self.thinking = [types.ThinkingConfig(thinking_budget=0),
-                         types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), None]
-        self.system = SYSTEM.replace("{do}", DO if executor else "").replace(
-            "{replaces}", ": a new do replaces the running one" if executor else "")
+        self.refused: set[str] = set()  # names that answered not found
+        # Thinking off, then the JSON schema dropped: 2.5 Flash turns thinking off with a budget of 0, later ones may
+        # want a level, and 3.5-flash-lite answered 400 "Request contains an invalid argument" to the first (12-20).
+        self.configs = [(think, shape) for shape in ("schema", "json") for think in (
+            types.ThinkingConfig(thinking_budget=0), types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), None)]
+        self.system = SYSTEM.replace("{do}", DO if executor else "")
         self.schema = schema(executor)
+
+    def config(self, think, shape: str) -> types.GenerateContentConfig:
+        return types.GenerateContentConfig(
+            system_instruction=self.system, temperature=0.2, max_output_tokens=1024, response_mime_type="application/json",
+            response_json_schema=self.schema if shape == "schema" else None, thinking_config=think,
+            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW if IMAGE == "low" else None)
 
     async def __call__(self, prompt: str, jpeg: bytes | None = None) -> dict:
         parts = [types.Part.from_text(text=prompt)]
         if jpeg:
             parts.append(types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"))
         while True:
-            name, thinking = self.names[0], self.thinking[0]
-            config = types.GenerateContentConfig(
-                system_instruction=self.system, temperature=0.2, max_output_tokens=1024,
-                response_mime_type="application/json", response_json_schema=self.schema, thinking_config=thinking)
+            name, config = self.names[0], self.configs[0]
             try:
                 r = await self.client.aio.models.generate_content(
-                    model=name, contents=[types.Content(role="user", parts=parts)], config=config)
-                return json.loads(r.text)
+                    model=name, contents=[types.Content(role="user", parts=parts)], config=self.config(*config))
             except errors.ClientError as e:
                 if e.code == 404:
                     await self._next_model(name)
-                elif e.code == 400 and "thinking" in str(e).lower() and len(self.thinking) > 1:
-                    if self.thinking[0] is thinking:
-                        self.log("text_model_thinking", model=name, error=str(e)[:200])
-                        self.thinking.pop(0)
+                elif e.code == 400 and len(self.configs) > 1:
+                    if self.configs[0] is config:
+                        self.log("text_model_config", model=name, refused=str(config), error=str(e)[:200])
+                        self.configs.pop(0)
                 else:
                     raise
+                continue
+            d = json.loads(r.text)
+            u = r.usage_metadata
+            d["usage"] = u and [u.prompt_token_count, u.thoughts_token_count, u.candidates_token_count]
+            return d
 
     async def _next_model(self, missing: str) -> None:
         if self.served is None:
@@ -128,8 +153,10 @@ class Flash:
             self.log("text_model_list", missing=missing, served=self.served)
         if self.names[0] != missing:
             return  # a call in parallel moved on already
-        self.names = [n for n in self.names[1:] if n in self.served] or sorted(
-            (n for n in self.served if "flash" in n and not re.search(r"live|tts|image|audio", n)), key=_rank)
+        self.refused.add(missing)
+        self.names = [n for n in self.names[1:] if n in self.served and n not in self.refused] or sorted(
+            (n for n in self.served if "flash" in n and n not in self.refused
+             and not re.search(r"live|tts|image|audio", n)), key=_rank)
         if not self.names:
             raise RuntimeError(f"no Gemini Flash model served besides {missing}")
 
@@ -137,7 +164,7 @@ class Flash:
         """Finds a served model and opens the connection before the user's first words."""
         t0 = time.time()
         try:
-            d = await self("Warm-up: nothing has happened yet, and the screen is not shown.")
+            d = await self(prompt([], "nothing runs on the screen.", "", True, "#1 link \"Home\" 50,50", False))
             self.log("text_model_ready", model=self.names[0], ms=round(1000 * (time.time() - t0)), decision=d)
         except Exception as e:
             self.log("text_model_failed", model=self.names[0], error=repr(e))
@@ -179,7 +206,7 @@ class TextController(agent.Controller):
 class TextBrain:
     def __init__(self, ctrl: TextController, model, voice_from: str) -> None:
         self.ctrl, self.model, self.voice_from, self.log = ctrl, model, voice_from, ctrl.log
-        self.timeline: deque[tuple[float, str]] = deque(maxlen=24)
+        self.timeline: deque[tuple[float, str]] = deque(maxlen=12)
         self.turn: list[str] = []  # the finals of what the user says now, not decided on as a whole yet
         self.closed = 0  # finals moved from the turn to the timeline, counted since the start
         self.judged = 0  # finals that a decision applied so far covered
@@ -242,8 +269,7 @@ class TextBrain:
         if final:
             self._start("final")
         elif self.timer is None:
-            self.timer = asyncio.get_running_loop().call_later(
-                max(DEBOUNCE_S, self.next_at - time.time()), self._start, "interim")
+            self.timer = asyncio.get_running_loop().call_later(max(0.0, self.next_at - time.time()), self._start, "interim")
 
     def mid_request(self, at: float) -> bool:
         """More words of a sentence a step already started from: no final transcript closed it yet."""
@@ -299,12 +325,16 @@ class TextBrain:
         if self.interim and c.interim_at > c.final_at and c.heard_all(agent.FINAL_WAIT_S):
             self.interim = ""  # Deepgram drops a final with no words in it ("Uh"): its interim never ends
         snap = Snap(self._words(), self._upto(), not self.interim and not c.talking, time.time())
-        jpeg, snap.frame_ts = await self._frame()
-        prompt = self._prompt(snap)
+        (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), c.elements())
+        if IMAGE == "look" and listed:
+            jpeg = None
         self.calls += 1
         t0 = time.time()
         try:
-            d = await self.model(prompt, jpeg)
+            d = await self.model(self._prompt(snap, listed, bool(jpeg)), jpeg)
+            if d.get("kind") == "look" and not jpeg:
+                jpeg, snap.frame_ts = await self._frame()
+                d = await self.model(self._prompt(snap, listed, True), jpeg)
         except Exception as e:
             d = None
             self.log("brain_error", seq=seq, why=why, error=repr(e))
@@ -333,15 +363,13 @@ class TextBrain:
         if frame is None:
             return None, 0.0
         if self.jpeg[0] != ts:
-            self.jpeg = (ts, await asyncio.to_thread(images.encode, frame, JPEG))
+            self.jpeg = (ts, await asyncio.to_thread(images.encode, frame, SMALL if IMAGE == "low" else JPEG))
         return self.jpeg[1], ts
 
-    def _prompt(self, snap: Snap) -> str:
+    def _prompt(self, snap: Snap, listed: str, image: bool) -> str:
         now = time.time()
-        past = [f"- {now - t:.0f} s ago, {what}" for t, what in self.timeline] or ["- nothing yet"]
-        user = (f'The user, {"done speaking" if snap.complete else "still speaking"}: "{snap.heard}"' if snap.heard
-                else "The user says nothing new.")
-        return "\n".join(["Timeline, oldest first:", *past, "", "Now: " + self._status(), user, "The newest screen:"])
+        past = [f"- {now - t:.0f} s ago, {what}" for t, what in self.timeline]
+        return prompt(past, self._status(), snap.heard, snap.complete, listed, image)
 
     def _status(self) -> str:
         c = self.ctrl
@@ -501,7 +529,9 @@ class TextBrain:
             self.log("show_user_failed", error=repr(e))
 
     def note(self, what: str) -> None:
-        self.timeline.append((time.time(), what))
+        """An entry in the timeline, without the element list an act result ends with: the prompt has the newest."""
+        what = what.split("\nOn the screen now")[0]
+        self.timeline.append((time.time(), what if len(what) <= NOTE_CHARS else what[:NOTE_CHARS] + "…"))
 
 
 async def start(ctrl: TextController, voice_from: str) -> None:
