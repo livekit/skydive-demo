@@ -789,7 +789,7 @@ async def main(argv: list[str] | None = None) -> None:
         print(report(ROOT / args.report))
         return
     plan = []
-    for name in [n.upper() for n in args.scenes] or list(SCENES):
+    for name in [next((k for k in SCENES if k.lower() == n.lower()), n) for n in args.scenes] or list(SCENES):
         scene = SCENES[name]
         mode = args.mode or scene.default
         if mode not in scene.modes:
