@@ -90,6 +90,12 @@ def test_one_off_goal_ends_on_done(monkeypatch):
     assert sent == [["click 1 1"]] and out.startswith("done")
 
 
+def test_the_same_click_by_new_ids_is_a_loop(monkeypatch):
+    # A list that draws its buttons anew gives them new ids each time (verify7: tcal clicked the small month's "1" four times).
+    out, sent = run(monkeypatch, ["click #10", "click #59", "click #108", "click #157"], [], repeat=False)
+    assert len(sent) == 3 and out.startswith("stuck")
+
+
 def test_refused_click_goes_back_for_the_users_ok(monkeypatch):
     out, sent = run(monkeypatch, ['click "Full name"', 'click "Submit"', "click 9 9"], ["ok", "needs_ok"], repeat=False)
     assert len(sent) == 2 and out.startswith("needs the user's OK")

@@ -508,7 +508,8 @@ class FastExecutor:
                 continue
             acted, seen, decided_on = time.time(), None, th
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
-            if not repeat and len(history) >= REPEATS and len(set(history[-REPEATS:])) == 1:
+            # By any id: a list that draws its buttons anew gives them new ids each time (verify7: tcal's "1" four times).
+            if not repeat and len(history) >= REPEATS and len({re.sub(r"#\d+", "#", h) for h in history[-REPEATS:]}) == 1:
                 return f"stuck: {history[-1]} had no visible effect {REPEATS} times; " + "; ".join(history[:-REPEATS])
             if out["status"] == "error" and len(out["results"]) == 1:
                 # Nothing ran (type with no field focused, a label not on screen): the screen the model
