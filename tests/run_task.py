@@ -117,9 +117,10 @@ TASKS = {
               "steps": [(2, "say", "Click the blue dot every time it appears.")],
               "ok": lambda s, ev: int(s["fields"].get("after") or 0) >= T7_ROUNDS + 2},
     # "Stop." 0.4 s after a repeating request, before Gemini takes the goal up (its do comes 0.9-1.7 s
-    # after the request): judged by stop_check, with no clicks before it to count on.
+    # after the request): judged by stop_check, with no clicks before it to count on. The step waits
+    # +0.2 s: the run loop's tick and the synthesis add about 0.2 s more (0.63 s measured at +0.4).
     "t7quickstop": {"start": REACTION, "timeout": 30, "watch": None,
-                    "steps": [(2, "say", T7_ASK), ("after_said+0.4", "say", "Stop.")],
+                    "steps": [(2, "say", T7_ASK), ("after_said+0.2", "say", "Stop.")],
                     "ok": lambda s, ev: True},
     # Spoken stop mid-task: judged by stop_check.
     "t8": {"start": START, "timeout": 30, "slow": r"wikipedia\.org", "watch": None,
