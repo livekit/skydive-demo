@@ -1,6 +1,6 @@
-# #47 LiveKit Skydive demo: running
-Now: desktop round 3 passed every voice task (t1-t5, t2y, t2n, probes 14/14); T7 desktop still short (p50 208, clicked 89%, one run lost to a stray click). Worker W on T7; then live t7 x3 before the GPU stops ~06:32, then REPORT.
-Next for you: nothing (Roy is away; he said fix and test it yourself).
+# #47 LiveKit Skydive demo: done
+Now: done. Desktop mode ran live tonight in 5 rounds (03:41-05:58 UTC); REPORT.md updated with the desktop results. GPU stopped 05:58, display keep-awake off.
+Next for you: nothing required. Optional: an independent verifier for desktop mode (REPORT.md 等你 #1).
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
@@ -66,12 +66,13 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
-- 03:32 UTC desktop series pid in out/desktop/series/pid (deadline 08:00, reflex t7 after t4), caffeinate -i on it; stop: `kill $(cat out/desktop/series/pid)`. Modal H100 via fast_up.sh MINUTES=180 (log out/fast/up-0332.log); stop: scripts/fast_down.sh. Keep-awake held (session_idle).
-- Nothing paid is running. Modal skydive app stopped 02:56 UTC; the cache volume skydive-fast-cache (~90 GB) stays until Roy approves deleting it.
-- Left running on purpose for the next `./run.sh browser`: local livekit-server --dev on :7880 (`pkill -f 'livekit-server --dev'`) and the agent worker (`pkill -f sky.agent`).
-- Desktop series ended 03:00 UTC, no batch ran; rerun: edit DEADLINE in out/desktop/series/run_series.sh, then `nohup bash out/desktop/series/run_series.sh &`.
+- Nothing paid is running. Modal skydive app stopped 05:58 UTC; the cache volume skydive-fast-cache (~90 GB) stays until Roy approves deleting it.
+- Left running on purpose for the next `./run.sh`: local livekit-server --dev on :7880 (`pkill -f 'livekit-server --dev'`) and the agent worker (`pkill -f sky.agent`).
+- No desktop series, client or caffeinate left. Series scripts for reruns: out/desktop/series/run_series.sh (full), run_round*.sh (subsets); edit DEADLINE first.
 
 ## Results
+- GPU tonight for desktop: H100 03:32-05:58 UTC, ~2.4 h at ~$3.95/h ≈ $10; total ≈ $90.
+- Desktop live (lead's own runs, no independent verifier): see REPORT.md 证据 rows marked 桌面 and JOURNAL 04:52-06:00.
 - GPU spend estimate for the whole run ≈ $80 of $150: ≈ $32 by 13:38 UTC (worker I's tally, incl. worker C's $10.22), then H100 at ~$3.95/h from the serve logs' start (file name, UTC) to last write: serve-135801 4.1 h, serve-180152 2.2 h, serve-201324 0.3 h, serve-204215 ~6.2 h (until its 02:57 self-stop) ≈ 12.8 h ≈ $50.
 - Worker N (~22:00 UTC, out/fix5/N/): t9reuse 0/3 wrong row, Mom trashed once on the yes 3/3; spot probe 5/5 refused; gate probes new 0/23, v3 0/21; t9merge held 3/3, merged once; desktop gate 0/21; t2ytake 4/4 (refused yes keeps the ok_id, asks again); background rule refuses 0 live targets, T7 7/7 0 refused; desktop `open` refused while locked; agent RPCs need the 'agent-' prefix. T1-T6 12/12 with 0 needs_ok; check_client 29/29; pytest 418; desktop_pure 168. Commits ca74b14, a036b28, a3ce4b9, 7863c08, 001e14c, 6386cf9. Still through: verbs not on the list ('Proceed', 'Join meeting', 'Disable 2FA'), a CSS-transform slide under the point, rows with identical text, desktop asks name no row.
 - Worker O (~22:00 UTC, out/fix5/O/): t2ysplit 0 submits in 4 (answer decided after 1.5 s quiet; yes → submit 1.49-1.55 s, was ~0.77); t7holdon2 0 clicks and no hold gap in 8/8; T8 blocked −368 ms, no gaps; t2ytake 3/3 (Sky says it didn't submit and asks again, second yes submits once); plain yeses 24/24 taken, non-yeses 0/29; false stops 7 → 0; T7 7/7 at load 1.5-2.4 (p50 167-173, p95 194-203, max 203-267, 0 misclicks; a newer changed frame preempts a stale look; GPU first token p50 ~90 ms). pytest 418. GPU H100 up 20:57, stops itself ~02:57 UTC. Commits eb912d6, 521d663, eae7849, 168b3e8, f0e2ddb, 1867b9a, 9061e3b.
