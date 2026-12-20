@@ -249,6 +249,8 @@ def test_an_act_that_did_not_run_may_be_tried_again(make):
     tries = []
 
     async def flaky(**kw):
+        if kw["method"] != "computer.act":  # the element list each result carries
+            return "[]"
         tries.append(kw)
         if len(tries) == 1:
             return json.dumps({"status": "error", "results": ['no "Search" on screen'], "timing": {}})
