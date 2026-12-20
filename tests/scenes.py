@@ -67,6 +67,7 @@ class Line:
     request: bool = True  # meant for Sky
     gap: float = 0.0
     mode: str | None = None  # spoken only in this mode
+    js: str | None = None  # run on the computer's page once the line is spoken (S5 shows the players' hands)
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,8 @@ GAME2048 = """(() => { const label = [...document.querySelectorAll('span')].find
 # excalidraw.com keeps the scene in localStorage; updated is each element's last change (ms).
 SKETCH = """(() => { try {
   return {elements: JSON.parse(localStorage.getItem('excalidraw') || '[]').map(e => ({id: e.id, type: e.type,
-    text: e.text, deleted: e.isDeleted, updated: e.updated, x: e.x, y: e.y, w: e.width, h: e.height, color: e.strokeColor}))};
+    text: e.text, deleted: e.isDeleted, updated: e.updated, x: e.x, y: e.y, w: e.width, h: e.height, color: e.strokeColor,
+    points: e.points}))};
 } catch (e) { return {error: String(e)}; } })()"""
 
 ARROWS = ("Left", "Down", "Left", "Up", "Right", "Down", "Left", "Up", "Down", "Right", "Left")
@@ -201,12 +203,12 @@ SCENES = {s.name: s for s in [
         Line(6, "Label Luke and Ryan above their heads."),
         Line(13, "Give them a score of zero to zero."),
         Line(19, "If Luke wins, take a photo without a countdown, and draw the winning move."),
-        Line(30, SHOOT, who="Ryan", request=False),
-        Line(42, SHOOT, who="Ryan", request=False),
-        Line(54, SHOOT, who="Ryan", request=False),
+        Line(30, SHOOT, who="Ryan", request=False, js="__shoot('rock', 'scissors')"),
+        Line(42, SHOOT, who="Ryan", request=False, js="__shoot('paper', 'scissors')"),
+        Line(54, SHOOT, who="Ryan", request=False, js="__shoot('paper', 'rock')"),
     ), tail=15, overlay=True, assumptions=(
         "The stand-in page is open, so 'open Photo Booth' is left out.",
-        "The page plays its rounds itself; Ryan's 'shoot' calls at 30, 42 and 54 s are only what the room hears.")),
+        "The harness shows the hands on the page as each 'shoot' ends: Luke wins rounds 1 and 3, Ryan round 2.")),
     Scene("S6", "07:50-10:59 (t=470)", EXCALIDRAW, (
         Line(6, "Open Freeform and start a new board. Zoom in, and hide the UI.", mode="desktop"),
         Line(6, "Zoom in, and hide the UI.", mode="browser"),
@@ -296,7 +298,7 @@ def build_wav(path: Path | None, lines: list[Line], tail: float) -> list[dict]:
             raise ValueError(f"line {k} ({x.text!r}) starts at {at:.2f} s, before line {k - 1} ends at {end:.2f} s")
         a, b = audible(pcm)
         rows.append({"who": x.who, "voice": VOICES[x.who], "text": x.text, "request": x.request, "at": round(at, 2),
-                     "audible": [round(at + a, 2), round(at + b, 2)], "pcm": pcm})
+                     "audible": [round(at + a, 2), round(at + b, 2)], "pcm": pcm} | ({"js": x.js} if x.js else {}))
         end = at + len(pcm) / SAMPLE_RATE
     total = end + tail
     if path:
@@ -381,6 +383,9 @@ def verdict(scene: Scene, mode: str, judged: dict, nums: dict) -> dict:
     fast = p50 is not None and p50 <= LATENCY_BAR_S
     own = {k: v if isinstance(v, dict) else {"ok": bool(v)} for k, v in judged.get("bars", {}).items()}
     ok = None if not own and "ok" not in judged else bool(judged.get("ok", all(b["ok"] for b in own.values()))) and fast
+    if any(k.startswith("latency") for k in own):  # the judge's own counts drawings and captions as actions too
+        ok = None if ok is None else all(b["ok"] for b in own.values()) if "ok" not in judged else bool(judged["ok"])
+        return {"scene": scene.name, "mode": mode, "ok": ok, "bars": own, **({"note": judged["note"]} if "note" in judged else {})}
     return {"scene": scene.name, "mode": mode, "ok": ok,
             "bars": {f"speech end → first action p50 ≤ {LATENCY_BAR_S} s": {"ok": fast, "value": p50}} | own,
             **({"note": judged["note"]} if "note" in judged else {})}
@@ -487,7 +492,7 @@ def run_dir(out: Path, scene: Scene, mode: str, i: int) -> Path:
     return d
 
 
-async def play(pw, rows: list[dict], d: Path, port: int, started: float | None) -> tuple[dict, float]:
+async def play(pw, rows: list[dict], d: Path, port: int, started: float | None, cue=None) -> tuple[dict, float]:
     """The voice page joins with the scene's WAV as its mic, recorded, until the WAV is over."""
     from tests.live_path import VoicePage
     from tests.run_desktop import guard
@@ -502,7 +507,11 @@ async def play(pw, rows: list[dict], d: Path, port: int, started: float | None) 
             if started:
                 guard(started)
             snap = await page.snap()  # also starts the level meter on the page's mic
-            await asyncio.sleep(0.5)
+            for r in rows:  # the WAV starts about 0.5 s after the join (align)
+                if cue and r.get("js") and not r.get("cued") and time.time() - joined >= r["audible"][1] + 0.5:
+                    r["cued"] = time.time()
+                    await cue(r["js"])
+            await asyncio.sleep(0.25 if cue else 0.5)
     finally:
         await page.close()
         for f in sorted((d / "page-video").glob("*.webm"))[-1:]:
@@ -525,7 +534,7 @@ def finish(scene: Scene, mode: str, d: Path, room: str, rows: list[dict], snap: 
     nums = {"scene": scene.name, "mode": mode, "room": room, **numbers(speech, client),
             "transcript": snap.get("log", [])}
     (d / "numbers.json").write_text(json.dumps(nums, indent=1))
-    v = verdict(scene, mode, judge(scene.name, state, state.get("log") or [], client, speech), nums)
+    v = verdict(scene, mode, judge(scene.name, {**state, "mode": mode}, state.get("log") or [], client, speech), nums)
     (d / "verdict.json").write_text(json.dumps(v, indent=1, default=str))
     return v
 
@@ -563,7 +572,7 @@ async def browser_run(pw, scene: Scene, d: Path, port: int) -> dict:
             await asyncio.sleep(0.1)
         else:
             raise RuntimeError(f"web.server never listened on {port}")
-        snap, joined = await play(pw, rows, d, port, None)
+        snap, joined = await play(pw, rows, d, port, None, cue=lambda js: backend.page.evaluate(js))
         state = await page_state(pg, scene)
     finally:
         web.terminate()
