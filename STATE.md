@@ -1,6 +1,6 @@
 # #47 LiveKit Skydive demo: running
-Now: first live desktop series ran 03:41-04:01 UTC, all 25 runs failed (judge KeyError 'questions' in t1-t5, frontmost-window checks, t7 0/70 clicked + 1 misclick, t2y/t2n). Worker T fixing offline; lead reruns the series when Roy is away.
-Next for you: nothing now; after the fixes, leave the Mac alone ~30 min for the rerun.
+Now: desktop series rerun since 04:22 UTC after worker T's fixes (smoke now finds page labels); worker U (worktree) fixing Ctrl-C on ./run.sh desktop leaving the client running; caffeinate -d until 08:00 UTC.
+Next for you: nothing (Roy is away; he said fix and test it yourself).
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
