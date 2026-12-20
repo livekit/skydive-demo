@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: phase 4 merged and measured (14/15 accuracy bars, 30/30 regression); verifier 7 attacking it. Phase 5 text brain merged but slower than Gemini Live (first action ~2.3 s vs 1.3 s); worker R cutting decision time.
+Now: text brain beats Gemini Live (first action 1.3 s before speech end vs 1.3 s after; 28/29 bars, out/text2); verifier 8 on it next. Click fix: verifier 7 broke the unnamed-icon gate (out/verify7/REPORT.md); worker S fixing.
 Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
 
 ## Plan
@@ -11,12 +11,14 @@ Bars, set before any result (browser mode harness, headless, GPU up; 3 runs each
 - Baseline on current main first, so the change is measured, not assumed.
 - [x] Pages + tasks + baseline (worker P) -> out/acc-baseline 7/15
 - [x] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q) -> out/acc-after 14/15, out/acc-regress 30/30
-- [~] Merge, rerun, fresh verifier (verifier 7 running, due ~12:30 UTC)
+- [x] Verifier 7: claim 3 (unnamed icon gate) fails, see out/verify7/REPORT.md
+- [~] Fix round (worker S), then re-verify
 - [ ] Desktop mode check on the same pages when Roy is idle
 Phase 5 (12-20 08:50 UTC, Roy: 换 text model 也做, todo 2): a text brain, SKY_BRAIN=text.
 Bars, set before results: t1 t2 t3 t4 t5 t2y t2n pass as today; speech end -> first action p50 <= 0.8 s (Gemini silent ~1.5 s); in t1/t4 the first action starts before speech end in >= half the runs; an unrelated voice causes 0 actions.
 - [x] Text brain module + pure tests (worker R), merged; live: 3.1-flash-lite first action p50 2.3 s, 3.8-flash 5 s
-- [~] Cut decision time (worker R, round 2)
+- [x] Cut decision time (worker R, round 2): 2.5-flash, list only, decisions p50 561 ms; out/text2 28/29 bars, first action p50 -1305 ms
+- [ ] Verifier 8 on the text brain; then decide the default brain
 - [ ] Live runs by the lead (restart the agent worker with SKY_BRAIN=text), iterate with R
 - [ ] Decide the default brain from the numbers; REPORT
 Deadline (assumed): 12-20 17:00 UTC (09:00 PST); GPU total stays <= $150 (~$95 so far).
