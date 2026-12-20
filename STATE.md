@@ -1,6 +1,6 @@
 # #47 LiveKit Skydive demo: running
-Now: desktop series rerun (Roy said try it, 03:32 UTC), deadline 08:00 UTC; waits for the Mac unlocked and Roy idle >= 300 s. GPU H100 starting (MINUTES=180).
-Next for you: leave the Mac alone (don't touch, don't lock); the series starts 5 min after your last input and stops if you touch it.
+Now: first live desktop series ran 03:41-04:01 UTC, all 25 runs failed (judge KeyError 'questions' in t1-t5, frontmost-window checks, t7 0/70 clicked + 1 misclick, t2y/t2n). Worker T fixing offline; lead reruns the series when Roy is away.
+Next for you: nothing now; after the fixes, leave the Mac alone ~30 min for the rerun.
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
