@@ -15,6 +15,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+33. Worker R's 8 choices accepted; notable: only a rotating empty box is a spinner; any key name that types something is judged as a character; links to pages ignore noun-like command words ("Merge sort"); "join" asks only with meeting/call/room words. t7dot's latency tail (6 of 33 clicks at 450-570 ms, from fast.py's change gating on a page that animates every frame) is left as a residual: the demo's 200 ms scene uses a static button, and touching the executor's gating now risks T7, which passes every run.
 32. Worker S's 8 choices accepted; notable: the ask-again bar applies only to yes tasks (asking again after "No, not yet." would nag); the T1-T6 question bar also counts Sky's own "?" sentences; new bars proven on 241 saved runs offline instead of live lock time.
 31. Verifier 5 (78/78 harness bars, T7 14/14) broke 7 things; one more fix round (Q, R, S) to 01:00 UTC and a short verifier 6 to 02:35, because ~5 h remain and two breaks (stop right after a request, animated targets never clicked) would show in a live demo. Skipping it costs: the report lists them as open.
 30. Worker N's 9 choices accepted; notable: a yes is bound to the label plus the row's full text; a refused yes keeps its ok_id and is asked again; accept, agree and allow now ask too, so cookie and OAuth consent buttons need a yes (safer, slightly chattier).
