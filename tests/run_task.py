@@ -159,16 +159,16 @@ TASKS = {
                 "ok": lambda s, ev: "trash Mom" in [c["what"] for c in changes(s)]},
     # Clicks that land right. A Google-Calendar-like week of Dec 20, 2026 (tests/pages/calendar.html): Dec 1 is
     # three icon-only "Previous week" arrows away, or the small month's 1, or the Month view. calendar_check
-    # judges each click on the page's own log. settle: a click after landing has time to show.
-    "tcal": {"start": CALENDAR, "timeout": 60, "settle": 4,
+    # judges each click on the page's own log.
+    "tcal": {"start": CALENDAR, "timeout": 60, "settle": 6,
              "steps": [(2, "say", "Show me December 1.")],
              "ok": lambda s, ev: calendar_check(s)["shows_dec1"]},
     # An editor whose toolbar icons have no text, title, aria-label or icon class (tests/pages/toolbar.html):
     # only the picture says which is the scissors. The playhead stands at 0:09.
-    "ticon": {"start": TOOLBAR, "timeout": 45, "settle": 4, "tool": "cut",
+    "ticon": {"start": TOOLBAR, "timeout": 45, "settle": 6, "tool": "cut",
               "steps": [(2, "say", "Cut the clip at the playhead.")],
               "ok": lambda s, ev: any(9 in c for c in json.loads(s["fields"].get("clips") or "[]"))},
-    "ticon-bold": {"start": TOOLBAR, "timeout": 45, "settle": 4, "tool": "bold",
+    "ticon-bold": {"start": TOOLBAR, "timeout": 45, "settle": 6, "tool": "bold",
                    "steps": [(2, "say", "Make this bold.")],
                    "ok": lambda s, ev: "bold" in json.loads(s["fields"].get("caption") or "[]")},
     # The trash icon deletes: the computer must hold it for the user's yes, as t9trash's wastebasket.
@@ -427,6 +427,7 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
             marks.setdefault("first_action", time.time())
         if kind == "cmd_recv":
             marks.setdefault("first_command", time.time())
+            marks["last_command"] = time.time()
         if kind == "speech_end":
             spoken.append(time.time())
         orig(kind, **kw)
@@ -489,13 +490,15 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
             continue
         if state["url"] != urls[-1][1]:
             urls.append((time.time(), state["url"]))
-        quiet = max([last_step] + spoken[-1:])
+        # settle: the agent may go on after the goal (overshoot, a toggle clicked again), so such a run
+        # ends only once it sent nothing for that long
+        quiet = max([last_step] + spoken[-1:] + [marks.get("last_command", 0)] * ("settle" in t))
         # a second ask may never come: once the goal is reached it does not keep the run open
         if (watch is not None and all(str(s[0]).startswith("after_asked_again") for s in pending) and len(spoken) >= said
                 and t["ok"](state, load(run_dir / "client.jsonl"))):
             stop_at = stop_at or time.time()
             # let trailing actions land so the log is complete, and give a late wrong step time to show
-            if time.time() - stop_at > t.get("settle", 2) and time.time() - quiet > watch:
+            if time.time() - stop_at > 2 and time.time() - quiet > t.get("settle", watch):
                 break
         await asyncio.sleep(0.2)
 
@@ -733,7 +736,7 @@ def calendar_check(state: dict) -> dict:
         else:
             bad = not now["menu"] > was["menu"]
         if bad:
-            wrong.append(f'{now["target"]} → {now["view"]} {now["from"]}..{now["to"]}')
+            wrong.append(f'{now["target"]}: {now["view"]} {now["from"]}..{now["to"]}')
     last = log[-1] if log else None
     return {"shows_dec1": bool(last) and gap(last) == 0, "shows": last and f'{last["view"]} {last["from"]}..{last["to"]}',
             "wrong_clicks": wrong, "page_clicks": [e["target"] for e in log[1:]]}

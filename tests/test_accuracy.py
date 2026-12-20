@@ -31,7 +31,7 @@ def test_calendar_wrong_clicks():
         ("mini next month", "week", "2026-12-20", "2026-12-26", "2027-01", False),
         ("event Standup", "week", "2026-12-20", "2026-12-26", "2027-01", False),
         ("mini 2026-12-01", "week", "2026-11-29", "2026-12-05", "2026-12", False)))
-    assert [w.split(" →")[0] for w in v["wrong_clicks"]] == ["next", "Today", "outside the menu", "mini next month", "event Standup"]
+    assert [w.split(":")[0] for w in v["wrong_clicks"]] == ["next", "Today", "outside the menu", "mini next month", "event Standup"]
     assert v["shows_dec1"] and v["shows"] == "week 2026-11-29..2026-12-05"
 
 
