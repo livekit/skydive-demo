@@ -134,6 +134,25 @@ class App: NSObject, NSApplicationDelegate {
             return true
         }
         item.button?.image?.isTemplate = true
+        // A crowded menu bar hides the icon behind the notch (Roy, 12-20): the Dock icon is always there.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.applicationIconImage = NSImage(size: NSSize(width: 256, height: 256), flipped: false) { r in
+            NSColor(calibratedRed: 0.11, green: 0.13, blue: 0.16, alpha: 1).setFill()
+            NSBezierPath(roundedRect: r.insetBy(dx: 16, dy: 16), xRadius: 52, yRadius: 52).fill()
+            NSColor.white.set()
+            let canopy = NSBezierPath()
+            canopy.appendArc(withCenter: NSPoint(x: 128, y: 140), radius: 70, startAngle: 0, endAngle: 180)
+            canopy.fill()
+            let lines = NSBezierPath()
+            lines.lineWidth = 6
+            for x in [58.0, 128, 198] {
+                lines.move(to: NSPoint(x: x, y: 140))
+                lines.line(to: NSPoint(x: 128, y: 78))
+            }
+            lines.stroke()
+            NSBezierPath(ovalIn: NSRect(x: 113, y: 50, width: 30, height: 30)).fill()
+            return true
+        }
         render()
         log("Skydive up: repo \(repo), room \(room), voice page port \(webPort)")
         timer = DispatchSource.makeTimerSource(queue: work)
@@ -150,6 +169,8 @@ class App: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--start"), i + 1 < args.count { begin(args[i + 1]) }
     }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { item.menu?.copy() as? NSMenu }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Blocking is fine now that nothing needs the main thread. A later reply through the main queue never
