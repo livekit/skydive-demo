@@ -28,7 +28,7 @@ from livekit.plugins import deepgram, google, silero
 from . import delegate, grammar
 from .fast import FastExecutor, server_url
 from .log import EventLog
-from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, parse_line
+from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STOP, TOPIC_EVENTS, parse_line
 
 COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
@@ -366,6 +366,22 @@ class Controller:
             self.log("elements_failed", error=str(e))
             return ""
         return self.listed
+
+    async def show(self, items: list, clear: list) -> str:
+        """Draws on the screen or clears drawings (computer.show): what was drawn, by id, so it can be cleared later."""
+        self.log("show_sent", items=items, clear=clear)
+        try:
+            out = json.loads(await self.ctx.room.local_participant.perform_rpc(
+                destination_identity=COMPUTER, method=RPC_SHOW, payload=json.dumps({"items": items, "clear": clear}),
+                response_timeout=5))
+        except Exception as e:
+            self.log("show_failed", error=str(e))
+            return f"failed: {e}"
+        self.log("show_result", **out)
+        said = [f"drawn: {', '.join(out['shown'])}"] if out["shown"] else []
+        if out["cleared"]:
+            said.append(f"cleared: {', '.join(out['cleared'])}")
+        return "; ".join(said + out["errors"]) or "nothing drawn or cleared"
 
     async def on_screen(self) -> str:
         listed = await self.elements()
