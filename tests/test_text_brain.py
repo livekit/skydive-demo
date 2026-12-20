@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from sky import agent, text_brain
-from sky.protocol import RPC_ACT, RPC_HOLD, RPC_STOP
+from sky.protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP
 
 ASK = 'click "Submit registration" (a submit button)'
 SUBMIT = 'click "Submit registration"'
@@ -32,10 +32,13 @@ class Computer:
 
     def __init__(self, delay: float = 0.0) -> None:
         self.acts, self.rpcs, self.lines, self.user = [], [], [], []
+        self.listed = ""  # the element list computer.elements answers
         self.delay = delay
 
     async def perform_rpc(self, destination_identity, method, payload, response_timeout):
         self.rpcs.append((method, payload))
+        if method == RPC_ELEMENTS:
+            return self.listed
         if method != RPC_ACT:
             return ""
         req = json.loads(payload)
@@ -95,12 +98,13 @@ class Model:
     """decide(words, complete, prompt) -> decision; records what it was asked."""
 
     def __init__(self, decide, delay: float = 0.02) -> None:
-        self.decide, self.delay, self.asked = decide, delay, []
+        self.decide, self.delay, self.asked, self.calls = decide, delay, [], []
 
     async def __call__(self, prompt, jpeg=None):
         m = re.search(r'The user, (done|still) speaking: "(.*)"', prompt)
         words, complete = (m[2], m[1] == "done") if m else ("", True)
         self.asked.append((words, complete))
+        self.calls.append((prompt, jpeg))
         await asyncio.sleep(self.delay(words) if callable(self.delay) else self.delay)
         return self.decide(words, complete, prompt)
 
@@ -177,9 +181,11 @@ def test_acts_on_words_still_being_spoken(make):
     assert log.kinds("do") and lines(comp) == [["open wikipedia.org"]]
 
 
-def test_typing_waits_for_the_last_words(make):
+@pytest.mark.parametrize("step, first", [(['click "Search"', 'type "{}"'], 'click "Search"'),
+                                         (['type "{}" into #3'], "click #3")])
+def test_typing_waits_for_the_last_words_and_the_field_is_clicked_meanwhile(make, step, first):
     def decide(heard, complete, prompt):
-        return {"kind": "act", "lines": ['click "Search"', f'type "{heard.split()[-1]}"']}
+        return {"kind": "act", "lines": [line.format(heard.split()[-1]) for line in step]}
     c, comp, model, log = make(decide, executor=False)
 
     async def main():
@@ -189,14 +195,17 @@ def test_typing_waits_for_the_last_words(make):
         await words(c, "Search for WebRTC", True)
         await asyncio.sleep(0.15)
         return early
-    assert asyncio.run(main()) == []
-    assert lines(comp)[0] == ['click "Search"', 'type "WebRTC"']
+    assert asyncio.run(main()) == [[first]]
+    assert lines(comp)[1] == [line.format("WebRTC") for line in step]
 
 
 def test_interims_are_throttled_and_the_same_words_not_decided_twice(make):
     c, comp, model, log = make(lambda *a: WAIT)
 
     async def main():
+        await words(c, "Open", False)
+        await asyncio.sleep(0.01)
+        first = len(model.asked)  # the first words of a turn are decided on at once
         for i in range(10):
             await words(c, "Open the " + "very " * i, False)
             await asyncio.sleep(0.01)
@@ -205,9 +214,9 @@ def test_interims_are_throttled_and_the_same_words_not_decided_twice(make):
         for _ in range(5):
             await words(c, "Open the " + "very " * 9, False)
             await asyncio.sleep(0.06)
-        return n
-    n = asyncio.run(main())
-    assert 1 <= n <= 3 and len(model.asked) == n
+        return first, n
+    first, n = asyncio.run(main())
+    assert first == 1 and 2 <= n <= 4 and len(model.asked) == n
 
 
 @pytest.mark.parametrize("same", [False, True])
@@ -316,6 +325,8 @@ def test_a_step_that_raises_leaves_the_next_one_running(make):
     calls = []
 
     async def gone(**kw):
+        if kw["method"] != RPC_ACT:  # the element list each decision reads
+            return ""
         calls.append(kw)
         if len(calls) == 1:
             raise ConnectionError("computer left the room")
@@ -547,7 +558,7 @@ class Client:
             if no_budget and config.thinking_config and config.thinking_config.thinking_budget is not None:
                 raise text_brain.errors.ClientError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
                                                                      "message": "thinking_budget is not supported"}})
-            return SimpleNamespace(text='{"kind": "wait"}')
+            return SimpleNamespace(text='{"kind": "wait"}', usage_metadata=None)
 
         async def models_list():
             async def pager():
@@ -563,11 +574,11 @@ def test_a_model_name_not_served_falls_back_and_logs_the_served_ones(monkeypatch
         monkeypatch.setenv("SKY_TEXT_MODEL", env)
     else:
         monkeypatch.delenv("SKY_TEXT_MODEL", raising=False)
-    client = Client(missing={env, *text_brain.FLASH[:5]})
+    client = Client(missing={env, *text_brain.FLASH[:2]})
     monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
     log = Log()
     flash = text_brain.Flash(log, executor=True)
-    assert asyncio.run(flash("hello")) == WAIT
+    assert asyncio.run(flash("hello"))["kind"] == "wait"
     assert flash.names[0] == "gemini-2.5-flash-lite"
     assert log.kinds("text_model_list") == [{"missing": env or text_brain.FLASH[0],
                                              "served": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]}]
@@ -579,7 +590,7 @@ def test_none_of_the_names_served_takes_the_newest_lite_flash(monkeypatch):
                     served=("gemini-2.0-flash", "gemini-9-flash-live", "gemini-9-flash", "gemini-9-flash-lite", "gemini-9-pro"))
     monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
     flash = text_brain.Flash(Log(), executor=True)
-    assert asyncio.run(flash("hello")) == WAIT
+    assert asyncio.run(flash("hello"))["kind"] == "wait"
     assert flash.names == ["gemini-9-flash-lite", "gemini-9-flash", "gemini-2.0-flash"]
 
 
@@ -588,8 +599,16 @@ def test_thinking_off_by_level_when_the_budget_is_refused(monkeypatch):
     monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
     log = Log()
     flash = text_brain.Flash(log, executor=True)
-    assert asyncio.run(flash("hello")) == WAIT
-    assert flash.thinking[0].thinking_level == text_brain.types.ThinkingLevel.MINIMAL and log.kinds("text_model_thinking")
+    assert asyncio.run(flash("hello"))["kind"] == "wait"
+    assert flash.configs[0][0].thinking_level == text_brain.types.ThinkingLevel.MINIMAL and log.kinds("text_model_config")
+
+
+def test_names_that_all_answer_not_found_end_in_an_error_not_a_loop(monkeypatch):
+    monkeypatch.delenv("SKY_TEXT_MODEL", raising=False)
+    client = Client(missing={*text_brain.FLASH, "gemini-9-flash"}, served=("gemini-9-flash",))
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
+    with pytest.raises(RuntimeError):
+        asyncio.run(text_brain.Flash(Log(), executor=True)("hello"))
 
 
 def test_start_puts_the_brain_in_the_sessions_place_and_warms_the_model(monkeypatch):
@@ -603,7 +622,7 @@ def test_start_puts_the_brain_in_the_sessions_place_and_warms_the_model(monkeypa
         await asyncio.sleep(0.05)
     asyncio.run(main())
     assert c.session is c.brain and isinstance(c.brain, text_brain.TextBrain)
-    assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash"]
+    assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash-lite"]
 
 
 def test_without_the_executor_the_model_is_not_offered_do():
@@ -624,3 +643,54 @@ def test_the_ignore_task_fails_on_any_action_or_line_before_the_real_request(mon
     state = {"url": "https://en.wikipedia.org/wiki/Raspberry_Pi", "scroll_y": 0, "submitted": False, "fields": {}}
     v = rt.judge("tignore", "t-x", state, sorted(client, key=lambda e: e["ts"]), agent_log, [], 0, 30)
     assert [b["ok"] for b in v["bars"]] == [not acted, not wrote, True]
+
+
+def test_the_list_goes_in_and_a_screenshot_only_when_the_model_asks(make, monkeypatch):
+    monkeypatch.setattr(text_brain.images, "encode", lambda frame, opts: b"jpeg")
+
+    def decide(heard, complete, prompt):
+        return {"kind": "look"} if "screenshot:" not in prompt else {"kind": "act", "lines": ["click 500 300"]}
+    c, comp, model, log = make(decide, executor=False)
+    comp.listed = '#1 link "Main Page" 50,120\n#2 button "" 900,40'
+    c.pump.latest, c.pump.latest_capture = object(), 1.0
+
+    async def main():
+        await words(c, "Click the gear icon.", True)
+        await asyncio.sleep(0.15)
+    asyncio.run(main())
+    (first, no_image), (second, image) = model.calls[:2]
+    assert '#2 button "" 900,40' in first and no_image is None and image == b"jpeg" and "The screenshot:" in second
+    assert lines(comp)[0] == ["click 500 300"]
+
+
+def test_the_timeline_keeps_results_short_and_without_the_old_list(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+    c.brain.note('you: act ["open wikipedia.org"] → ok: opened\nOn the screen now (click #id):\n#1 link "Main Page" 5,5')
+    c.brain.note("note: " + "x" * 1000)
+    (_, first), (_, second) = c.brain.timeline
+    assert first == 'you: act ["open wikipedia.org"] → ok: opened' and len(second) == text_brain.NOTE_CHARS + 1
+
+
+def test_a_list_that_comes_late_does_not_hold_the_decision(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def slow():
+        await asyncio.sleep(1)
+        return "#1 link new"
+    c.elements, c.listed = slow, '#1 link "old"'
+
+    async def main():
+        await words(c, "Open Wikipedia.", True)
+        await asyncio.sleep(0.35)
+    asyncio.run(main())
+    assert '#1 link "old"' in model.calls[0][0] and log.kinds("list_late")
+
+
+def test_the_model_never_scrolls_on_half_an_instant_phrase(make):
+    c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ["scroll down 1"]})
+
+    async def main():
+        await words(c, "Scroll", False)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert model.asked == [("Scroll", False)] and comp.acts == []
