@@ -365,6 +365,7 @@ def data_url():
     ("upload", False, True), ("power button", False, True), ("mute", False, True), ("fire", False, True),
     ("text selection", False, True), ("no scissors", False, True), ("trash can", False, True), (None, False, True),
     ("minimize", False, True),  # verify7: an icon font's glyph drawn without its font
+    ("up arrow", False, True), ("repeat", False, True),  # a chat's send or an upvote; a repost
 ])
 def test_icon_risk_asks_unless_the_reading_is_on_the_harmless_list(reading, in_row, asks):
     assert bool(icon_risk(reading, in_row)) == asks

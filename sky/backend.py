@@ -80,17 +80,18 @@ def described_risk(desc: str | None) -> str | None:
 # tools an undo takes back, arrows and paging, zoom, media playback, search, a menu, settings or help, a picture, and
 # closing or collapsing a panel. Anything else it reads asks the user first, and so does an icon it could not read:
 # the model names the picture, not the act ("shopping cart", "dollar sign", "share", "power button", and "mute" for
-# a bell that unsubscribed, verify7), and a picture says nothing of what a page made it do.
+# a bell that unsubscribed, verify7), and a picture says nothing of what a page made it do. Not on the list: an up
+# arrow (a chat's send, an upvote) and a repeat or loop (a repost).
 HARMLESS_ICON = (
     r"((the|an?) )?("
     r"bold|italics?|underline|strike ?through|font( size| colou?r)?|text( size| colou?r| style)?|highlight(er)?|colou?r( picker)?"
     r"|(align|alignment|justify)( left| right| center| centre)?|(left|right|center|centre) align(ment)?|bullet(ed)? list|bullets"
     r"|numbered list|list|indent|outdent|quote|code|heading|paragraph|superscript|subscript|link|chain|hyperlink"
     r"|cut|scissors|copy|paste|clipboard|crop|rotate|flip|undo|redo|edit|pencil"
-    r"|(left|right|up|down|back|next|previous|prev)( arrow| chevron| caret)?|forward (arrow|chevron)|arrow|chevron|caret"
+    r"|(left|right|back|next|previous|prev)( arrow| chevron| caret)?|forward (arrow|chevron)|chevron|caret"
     r"|(drop ?down|expand|collapse)( arrow)?|(next|previous|prev|last) (month|week|day|year|page|slide|image|photo|track|song)"
     r"|first|last|home|zoom( in| out)?|magnif\w*( glass)?|search|find|(exit )?full ?screen"
-    r"|play|pause|play/pause|rewind|fast forward|skip|shuffle|repeat|loop|volume( up| down)?|captions|subtitles"
+    r"|play|pause|play/pause|rewind|fast forward|skip|shuffle|volume( up| down)?|captions|subtitles"
     r"|close|x|cross|(hamburger )?menu|more( options)?|((three|3) )?((vertical|horizontal) )?dots|ellipsis|kebab( menu)?|options"
     r"|settings|gear|cog|preferences|filters?|sort|help|info(rmation)?|question mark|grid( view)?|list view|layout|sidebar"
     r"|image|picture|photo|thumbnail|video|avatar|profile|logo|calendar|clock|emoji|smiley|eye|show|hide|visibility|preview"
