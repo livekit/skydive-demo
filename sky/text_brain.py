@@ -24,9 +24,9 @@ from livekit.agents.utils import images
 
 from . import agent, grammar
 
-# Fastest first: Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these.
-FLASH = ("gemini-4-flash-lite", "gemini-4-flash", "gemini-3-flash-lite", "gemini-3-flash", "gemini-3-flash-preview",
-         "gemini-2.5-flash-lite", "gemini-2.5-flash")
+# Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these.
+# The Flash models this key serves (12-20 list), newest first, then the fastest lite ones.
+FLASH = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash")
 DEBOUNCE_S = 0.3  # an interim transcript starts a decision at most this often
 MAX_CALLS = 3  # model calls in flight; an interim waits for the next one beyond this
 CONTINUES = 12  # decisions on results alone, with no new words, before the brain waits for the user
@@ -87,7 +87,7 @@ class Flash:
     """The decision model: one Gemini Flash call, screen in, JSON out. Another model would go behind __call__."""
 
     def __init__(self, log, executor: bool) -> None:
-        self.client = genai.Client(http_options=types.HttpOptions(timeout=10_000))
+        self.client = genai.Client(http_options=types.HttpOptions(timeout=10_000, api_version="v1beta"))  # v1 refuses a system instruction
         self.log = log
         self.names = list(dict.fromkeys(filter(None, (os.environ.get("SKY_TEXT_MODEL"), *FLASH))))
         self.served: list[str] | None = None

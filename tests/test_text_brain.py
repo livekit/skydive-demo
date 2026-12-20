@@ -601,7 +601,7 @@ def test_start_puts_the_brain_in_the_sessions_place_and_warms_the_model(monkeypa
         await asyncio.sleep(0.05)
     asyncio.run(main())
     assert c.session is c.brain and isinstance(c.brain, text_brain.TextBrain)
-    assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash-lite"]
+    assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash"]
 
 
 def test_without_the_executor_the_model_is_not_offered_do():
