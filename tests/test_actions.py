@@ -573,7 +573,7 @@ def test_browser_drag_from_a_stale_frame_is_refused(h):
 
 def test_the_text_brain_describes_the_mac_on_the_desktop():
     browser, mac = text_brain.system(True, desktop=False), text_brain.system(True, desktop=True)
-    assert "Sky operates the user's computer, a browser." in browser and "launch" not in browser and "drag" not in browser
+    assert "Sky operates the user's computer, a browser." in browser and "launch" not in browser and "drag 300 400 600 700" in browser
     assert "a browser" not in mac and "Mac" in mac and "front window" in mac and "Spotlight" in mac
     for line in ('drag 300 400 600 700', "drag #12 600 700", 'launch "QuickTime Player"', 'double "Videos"'):
         assert line in mac

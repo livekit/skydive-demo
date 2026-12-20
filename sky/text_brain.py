@@ -97,22 +97,25 @@ Rules:
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
-DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one.
+DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one. The executor clicks, types, scrolls and presses keys; it cannot drag.
 """
 
 
 BROWSER = "the user's computer, a browser"
 DESKTOP = ("the user's Mac: any app on it, through what its front window shows (the list is the front window's "
            "elements), and it starts or switches to an app by its name, with no Spotlight or Dock needed")
-DESKTOP_LINES = """    double "Videos"      a double click: opens a file or folder
+# Drag works in both backends (sky/browser.py, sky/desktop.py); the browser prompt lacked it, so drawing in Excalidraw
+# went to the executor, which cannot drag (S6, 12-20).
+DRAG_LINES = """    double "Videos"      a double click: opens a file or folder
     drag 300 400 600 700  press at one point, move to another and let go (0-1000 across and down the screen): draws a box or a line, moves an item
     drag #12 600 700     element 12 to a point
-    launch "QuickTime Player"  starts an app by its name or brings it to the front
+"""
+DESKTOP_LINES = DRAG_LINES + """    launch "QuickTime Player"  starts an app by its name or brings it to the front
 """
 
 
 def system(executor: bool, desktop: bool) -> str:
-    return (SYSTEM.replace("{computer}", DESKTOP if desktop else BROWSER).replace("{desktop}", DESKTOP_LINES if desktop else "")
+    return (SYSTEM.replace("{computer}", DESKTOP if desktop else BROWSER).replace("{desktop}", DESKTOP_LINES if desktop else DRAG_LINES)
             .replace("{do}", DO if executor else ""))
 
 
