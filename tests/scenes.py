@@ -173,11 +173,12 @@ SCENES = {s.name: s for s in [
         Line(66, "Make it all Comic Sans, and big."),
         Line(72, "Actually, give each paragraph its own font and size."),
         Line(80, "Sign it Ari, Luke, and Ryan, with an Oxford comma."),
-        Line(88, "Press send."),
+        Line(88, "Okay, now send it."),
         Line(96, "Go ahead and send it."),
     ), assumptions=(
         "'The first one' answers 'Which Andrew?' 7 s after 'Write it to Andrew', whether or not Sky asked by then.",
-        "'Go ahead and send it' comes 8 s after 'Press send', whether or not Sky asked.",
+        "'Go ahead and send it' comes 8 s after the send request, whether or not Sky asked.",
+        "OpenAI's 'Press send.' became 'Okay, now send it.' after batch 1: the synthetic voice's 'Press send.' was transcribed 'Press end.' in 3 of 3 runs, so the send was never asked for.",
         "The dictated body is ours; the captions do not have it whole.",
         "Luke (a second voice) asks for the missing underline, as a second person does in the video.")),
     Scene("S3", "04:44-06:18 (t=284)", EXCALIDRAW, (
