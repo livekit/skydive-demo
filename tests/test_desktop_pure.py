@@ -1036,6 +1036,24 @@ def test_an_unnamed_icon_described_as_trash_asks_first(quiet, monkeypatch):
     assert clicked == [(100.0, 100.0, 1)] * 2
 
 
+def test_an_unnamed_icon_the_vision_model_reads_as_trash_asks_first(quiet, monkeypatch):
+    read_at = []
+
+    async def read_icon(x, y):
+        read_at.append((x, y))
+        return "trash can"
+    quiet.read_icon = read_icon
+    lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    with pytest.raises(NeedsOK, match='looks like "trash can"') as e:
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 100 100"), allow=str(e.value)))  # the yes: not read again
+    lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
+    asyncio.run(quiet.execute(parse_line("click 100 100")))  # named: its name decides
+    assert read_at == [(100, 100)] and clicked == [(100.0, 100.0, 1)] * 2
+
+
 def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypatch):
     lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
     clicked = []

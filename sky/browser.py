@@ -341,15 +341,20 @@ const boxOf = e => {
   const x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0), x1 = Math.min(r.right, w.innerWidth), y1 = Math.min(r.bottom, w.innerHeight);
   return x1 - x0 >= 4 && y1 - y0 >= 4 ? [x0, y0, x1 - x0, y1 - y0] : null;
 };
-const describe = (e, b) => ({role: e.tagName === 'LABEL' ? kindOf(e.control) : kindOf(e), name: nameOf(e), box: b});
-const hitInfo = (node, since, shown, owners) => {
+// on: pressed, checked or selected, where the page says so: a model that cannot see its click turned bold on clicked it off again.
+const describe = (e, b) => ({role: e.tagName === 'LABEL' ? kindOf(e.control) : kindOf(e), name: nameOf(e), box: b,
+  on: ['aria-pressed', 'aria-checked', 'aria-selected'].some(k => e.getAttribute(k) === 'true') || (e.tagName === 'LABEL' ? e.control : e).checked === true});
+const hitInfo = (node, since, shown) => {
   const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
   const risk = clickRisk(node), sel = el && el.closest('select');
   const out = {risk, key: keyOf(risk), bg: !!el && background(el), moved: !!el && (movedSince(el, since) || rewrittenSince(el, shown)),
-               select: sel && {desc: fieldName(sel), options: [...sel.options].filter(o => o.value).map(o => o.text)}};
-  // A click by #id: the listed elements a click here lands in, from the innermost out.
-  if (owners) { out.owners = [];
-    for (let a = el, n = 0; a && n < 8; a = up(a), n++) { const b = listable(a) && boxOf(a); if (b) out.owners.push(describe(a, b)); } }
+               select: sel && {desc: fieldName(sel), options: [...sel.options].filter(o => o.value).map(o => o.text)}, owners: []};
+  // The listed elements a click here lands in, from the innermost out (a click by #id must hit its own), and
+  // whether the innermost is an icon: no name, a picture.
+  let first = null;
+  for (let a = el, n = 0; a && n < 8; a = up(a), n++) { const b = listable(a) && boxOf(a); if (b) { first ||= a; out.owners.push(describe(a, b)); } }
+  out.icon = !!first && !out.owners[0].name
+    && (/^(svg|IMG|CANVAS)$/.test(first.tagName) || !!first.querySelector('svg,img,canvas') || generated(first).length > 0);
   return out;
 };
 // The focused element, looking into open shadow roots and frames of this site.
@@ -377,7 +382,7 @@ const keyRisk = (what, kind) => {
 };
 """
 
-HIT_FN = "function(since, shown, owners) {" + GATE_JS + " return hitInfo(this, since, shown, owners); }"
+HIT_FN = "function(since, shown) {" + GATE_JS + " return hitInfo(this, since, shown); }"
 
 # The visible elements one can click or type into, in page order. Left out: one that something else
 # covers at its middle, one over half the window, one inside a listed element that bears its name (or
@@ -696,19 +701,19 @@ class BrowserBackend:
         self._expect("mousemove", (x, y))
         await self.page.mouse.move(x, y)
 
-    async def _hit(self, x: int, y: int, since: float | None = None, owners: bool = False) -> dict:
+    async def _hit(self, x: int, y: int, since: float | None = None) -> dict:
         """What a click at the point would set off ("risk"), judged on the element there: hit-tested by
         Chrome itself, so through shadow roots (closed ones too) and frames, as the click will be. Also
         what a yes to it is bound to ("key": the ask and the row it names), whether that is the page's
-        background ("bg"), and whether it moved on the page, or its row's text changed, after since ("moved")."""
+        background ("bg"), whether it moved on the page, or its row's text changed, after since ("moved"),
+        the listed elements it lands in ("owners") and whether the innermost is an icon with no name ("icon")."""
         try:
             hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
             obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
             r = await self._cdp.send("Runtime.callFunctionOn", {
                 "objectId": obj["object"]["objectId"], "functionDeclaration": HIT_FN, "returnByValue": True,
                 # a frame is sent after it was painted: text changed before its time is in it
-                "arguments": [{"value": since and 1000 * since}, {"value": since and 1000 * (since + SHIFT_MARGIN_S)},
-                              {"value": owners}]})
+                "arguments": [{"value": since and 1000 * since}, {"value": since and 1000 * (since + SHIFT_MARGIN_S)}]})
             if "exceptionDetails" not in r:
                 return r["result"]["value"]
         except Exception:
@@ -717,7 +722,7 @@ class BrowserBackend:
         if time.time() - self._nav_at < NAV_SETTLE_S:
             raise ValueError("nothing clicked: a new page is loading; look again")
         risk = f"click at ({x}, {y}), where this computer cannot tell what is there"
-        return {"risk": risk, "key": risk + " []", "bg": False, "moved": False, "select": None, "owners": []}
+        return {"risk": risk, "key": risk + " []", "bg": False, "moved": False, "select": None, "owners": [], "icon": False}
 
     async def _click(self, x: int, y: int, cmd: Command, allow: str | None, since: float | None) -> str | None:
         # Judged after the move, as a menu that opens on hover is what the click would hit, and again
@@ -725,8 +730,9 @@ class BrowserBackend:
         # user's yes covers one press on what they were asked about: that label in that row, not
         # another row's that took its place (a list that reuses its row nodes keeps the node).
         await self._move(x, y)
+        reading = None
         for n in range(1, 3 if cmd.verb == "double" else 2):
-            hit = await self._hit(x, y, since if n == 1 else None, cmd.expect is not None or cmd.desc is not None)
+            hit = await self._hit(x, y, since if n == 1 else None)
             if n == 1:
                 # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
                 if cmd.source == "fast" and hit["bg"]:
@@ -746,11 +752,15 @@ class BrowserBackend:
                 if hit["select"]:  # its native popup never shows in the screencast
                     return (f"{hit['select']['desc']!r} is a dropdown with options {hit['select']['options']}; "
                             f"pick one with click \"<option>\" (do not press enter)")
+                # Read before the ring is drawn over it, and not again on the user's yes to it.
+                if hit["icon"] and not hit["key"] and not allow:
+                    reading = await self.read_icon(x, y + BAR)
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key, risk = hit["key"], hit["risk"]
-            if not key and cmd.desc and not (hit["owners"] and hit["owners"][0]["name"]):
-                key = risk = described_risk(cmd.desc)
+            if not key and not (hit["owners"] and hit["owners"][0]["name"]):  # no name: its words and looks decide
+                key = risk = described_risk(cmd.desc) or (described_risk(reading) and (
+                    f'click the icon with no name at ({x}, {y}), which looks like "{reading}"'))
             if key and key != allow:
                 e = NeedsOK(risk)
                 e.allow = key
@@ -863,6 +873,10 @@ class BrowserBackend:
             await asyncio.sleep(cmd.amount / 1000)
             return f"waited {cmd.amount:g} ms"
         raise ValueError(f"unsupported {cmd.verb}")
+
+    async def read_icon(self, x: float, y: float) -> str | None:
+        """What a vision model reads the icon at a frame point as; the computer sets it (sky/client.py)."""
+        return None
 
     async def elements(self) -> list[dict]:
         return [{**e, "box": (e["box"][0], e["box"][1] + BAR, *e["box"][2:])} for e in await self.page.evaluate(ELEMENTS_JS)]

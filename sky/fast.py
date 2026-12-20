@@ -25,6 +25,10 @@ import aiohttp
 import numpy as np
 
 from .backend import described_risk
+from .protocol import expand, parse_line
+
+# What the computer answers a click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
+UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
 
 def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url") -> str | None:
     """The executor's model server, read as each session starts: scripts/fast_up.sh rewrites the file when
@@ -66,6 +70,8 @@ MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The com
                        "click #12            click element 12 of the list: the best way to click anything listed\n"
                        'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
+READ = ("You name what is in the middle of a small piece of a computer screen: the button or icon there, in one to "
+        "three words, for example: trash can, scissors, next month, bold.")
 LOCATE = """You find one thing on a screenshot of a computer screen. Reply with exactly one line: click X Y at its middle, X/1000 across and Y/1000 down the screenshot, then in quotes what it is or does in one to three words, for example: click 512 88 "next month". If it is not on the screen, reply: none"""
 
 SETTLE_S = 0.06
@@ -164,7 +170,7 @@ def says_what(line: str, goal: str, marks: str) -> str:
     name, that does not say what it hits says the goal: the computer cannot tell the trash icon from the
     bold one, and asks the user first (sky/backend.py described_risk)."""
     m = re.fullmatch(r"(click|double) (?:#(\d+)|\d+ \d+)", line)
-    if not described_risk(goal) or not m or (m[2] and not re.search(rf"^#{m[2]} \S+ \d+,\d+$", marks, re.M)):
+    if not described_risk(goal) or not m or (m[2] and not re.search(rf"^#{m[2]} [^\"\n]*$", marks, re.M)):
         return line
     return f"{line} {shlex.quote(goal[:80])}"
 
@@ -205,6 +211,17 @@ async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, hi
             usage = d.get("usage") or usage
     return Step(normalize(raw), raw, sent, first, time.time(), usage.get("prompt_tokens", 0),
                 usage.get("completion_tokens", 0))
+
+
+async def read(http: aiohttp.ClientSession, url: str, jpeg: bytes, model: str = "m") -> str:
+    """What the model names the button or icon in the middle of a crop of the screen."""
+    body = {"model": model, "max_tokens": 8, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "system", "content": READ}, {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                {"type": "text", "text": "What is it?"}]}]}
+    async with http.post(f"{url}/v1/chat/completions", json=body) as r:
+        r.raise_for_status()
+        return (await r.json())["choices"][0]["message"]["content"].strip().strip('".')
 
 
 def to_jpeg(frame, quality: int = 80) -> bytes:
@@ -467,6 +484,8 @@ class FastExecutor:
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)
+                if not repeat:  # 12-20 baseline: "B", "Cut", "Delete" asked for three times, never found
+                    out = await self.by_sight(s.line.splitlines(), out, self.send)
             except asyncio.CancelledError:
                 # The command may still run on the computer; the next goal must not decide on a
                 # frame from before it.
@@ -517,6 +536,29 @@ class FastExecutor:
             return None
         reading = re.search(r'"([^"]+)"', s.raw)
         return float(m[1]), float(m[2]), reading[1] if reading else "", ts
+
+    async def by_sight(self, lines: list[str], out: dict, send: Send) -> dict:
+        """A click by a name nothing on the screen bears ("the scissors icon", or a made-up "B"): found by sight
+        on the newest frame and clicked there as a click by point, then the lines after it. It carries that name
+        and the model's reading, so a trash can or a paper plane still asks the user first."""
+        if out["status"] != "error" or not UNNAMED.match(out["results"][-1]):
+            return out
+        lines = expand(lines)  # the computer's results count these
+        cmd = parse_line(lines[i := len(out["results"]) - 1])
+        try:
+            found = await self.locate(cmd.target)
+        except Exception as e:  # a GPU stopped mid-session
+            self.log("locate_failed", error=repr(e))
+            found = None
+        if found is None:
+            out["results"][-1] += f"; nothing on the screen looks like {cmd.target!r} either"
+            return out
+        x, y, reading, ts = found
+        desc = f"{cmd.target} ({reading})" if reading and reading.lower() not in cmd.target.lower() else cmd.target
+        again = await send([f"{cmd.verb} {x:.0f} {y:.0f} {shlex.quote(desc)}", *lines[i + 1:]], ts)
+        again["results"] = out["results"][:-1] + [f"nothing is named {cmd.target!r}; found by sight at ({x:.0f}, {y:.0f})",
+                                                  *again["results"]]
+        return again
 
     async def close(self) -> None:
         self.stop()

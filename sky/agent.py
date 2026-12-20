@@ -10,7 +10,6 @@ import asyncio
 import json
 import os
 import re
-import shlex
 import time
 import uuid
 from collections import deque
@@ -29,7 +28,7 @@ from livekit.plugins import deepgram, google, silero
 from . import delegate, grammar
 from .fast import FastExecutor, server_url
 from .log import EventLog
-from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, expand, parse_line
+from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, parse_line
 
 COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
@@ -185,8 +184,6 @@ def plain_yes(heard: str, ask: str) -> bool:
 
 
 NO = re.compile(r"\b(no|nope|nah|not|don t|dont|never|cancel|stop|forget it|never mind|leave it)\b")
-# A click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
-UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
 NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
          "say so in a few words.")
 
@@ -365,30 +362,6 @@ class Controller:
         listed = await self.elements()
         return f"\nOn the screen now (click #id):\n{listed}" if listed else ""
 
-    async def _by_sight(self, lines: list[str], out: dict) -> dict:
-        """A click by a name nothing on the screen bears ("the scissors icon"): the executor's model finds it on
-        the newest frame, and it is clicked there as a click by point, with that name and what the model reads
-        it as, so a trash can or a paper plane still asks the user first."""
-        lines = expand(lines)  # the computer's results count these
-        i = len(out["results"]) - 1
-        cmd = parse_line(lines[i])
-        if cmd.verb not in ("click", "double") or not cmd.target:
-            return out
-        try:
-            found = await self.fast.locate(cmd.target)
-        except Exception as e:  # a GPU stopped mid-session
-            self.log("locate_failed", error=repr(e))
-            found = None
-        if found is None:
-            out["results"][-1] += f"; nothing on the screen looks like {cmd.target!r} either"
-            return out
-        x, y, reading, ts = found
-        desc = f"{cmd.target} ({reading})" if reading and reading.lower() not in cmd.target.lower() else cmd.target
-        again = await self.send([f"{cmd.verb} {x:.0f} {y:.0f} {shlex.quote(desc)}", *lines[i + 1:]], "model", frame_ts=ts)
-        again["results"] = out["results"][:-1] + [f"nothing is named {cmd.target!r}; found by sight at ({x:.0f}, {y:.0f})",
-                                                  *again["results"]]
-        return again
-
     def ask_user(self) -> str:
         return (f"Not run yet: it needs the user's OK. Ask them exactly: \"Should I {self.pending['ask']}?\" and wait. "
                 "If they say yes, say only \"Okay.\" and nothing more: it runs by itself and you will be told the result; "
@@ -433,9 +406,9 @@ class Controller:
             return ("Not run: the executor already does the user's repeating request. Call do with until_stopped=true "
                     "and their words to keep it going, or stop to end it.")
         # An icon with no name, clicked by its id, says nothing of what it is: a trash can would not ask first.
-        # Said in words, it is found by sight and its words count (_by_sight).
+        # Said in words, it is found by sight and its words count (FastExecutor.by_sight).
         if self.fast and (icon := next((line for line in lines if (m := re.fullmatch(r"\s*(?:click|double) #(\d+)\s*", line))
-                                        and re.search(rf"^#{m[1]} \S+ \d+,\d+$", self.listed, re.M)), None)):
+                                        and re.search(rf"^#{m[1]} [^\"\n]*$", self.listed, re.M)), None)):
             return (f"Not run: {icon.strip()} is an icon with no name. Click it by what it looks like instead, for example "
                     'click "the scissors icon".')
         if self.fast and self.fast.busy:  # the model's newest step replaces the executor's goal
@@ -445,8 +418,8 @@ class Controller:
         self.acting = True
         try:
             out = await self.send(lines, "model")
-            if out["status"] == "error" and self.fast and UNNAMED.match(out["results"][-1]):
-                out = await self._by_sight(lines, out)
+            if self.fast:
+                out = await self.fast.by_sight(lines, out, lambda again, ts: self.send(again, "model", frame_ts=ts))
         finally:
             self.acting = False
         self.result = (time.time(), out["status"])

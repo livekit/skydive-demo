@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
 import queue
@@ -21,10 +22,12 @@ import wave
 from collections import deque
 from pathlib import Path
 
+import aiohttp
 import numpy as np
 from livekit import api, rtc
 
 from .backend import Frame, NeedsOK
+from .fast import read, server_url
 from .log import EventLog
 from .protocol import INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, expand, parse_line
 
@@ -47,6 +50,8 @@ ASKED_PAINT_S = 0.3
 MAX_LISTED = 60
 # A listed element keeps its id while its middle stays within this many frame pixels.
 SAME_PLACE_PX = 4
+# An icon with no name is read from this many frame pixels around the click, each way, shown to the model twice as big.
+ICON_PX = 48
 
 
 def middle(box: tuple) -> tuple[float, float]:
@@ -102,6 +107,8 @@ class Computer:
         self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
         self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box)
         self._ids: dict[tuple[str, str], list[int]] = {}  # (role, name) -> the ids it was listed under
+        self._http: aiohttp.ClientSession | None = None
+        backend.read_icon = self.read_icon
 
     async def start(self, url: str, with_mic: bool) -> None:
         await self.room.connect(url, token("computer", self.room_name, {"backend": self.backend.kind}))
@@ -407,13 +414,14 @@ class Computer:
         return out
 
     async def _rpc_elements(self, data: rtc.RpcInvocationData) -> str:
-        """One line per element, as the models read it: #12 button "Next week" 612,88 (its middle, 0-1000)."""
+        """One line per element, as the models read it: #12 button "Next week" 612,88 (its middle, 0-1000), with
+        "on" before the place when it is pressed, checked or selected."""
         fw, fh = self.frame_size
         lines = []
         for e in await self.elements():
             x, y = middle(e["box"])
             name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
-            lines.append(f'#{e["id"]} {e["role"]}{name} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
+            lines.append(f'#{e["id"]} {e["role"]}{name}{" on" if e.get("on") else ""} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
         return "\n".join(lines)
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
@@ -459,7 +467,28 @@ class Computer:
         self._utterances.put(pcm)
         return len(pcm) / SAMPLE_RATE
 
+    async def read_icon(self, x: float, y: float) -> str | None:
+        """What the executor's vision model (sky/fast.py) reads the icon at frame point (x, y) as, or None without
+        one: an icon-only trash can or paper plane then asks first, as a named one does (12-20 baseline: deleted
+        with no question in 2 of 3 runs)."""
+        if not (url := server_url()) or self._latest is None:
+            return None
+        crop = self._latest.image.crop((x - ICON_PX, y - ICON_PX, x + ICON_PX, y + ICON_PX)).resize((4 * ICON_PX, 4 * ICON_PX))
+        jpeg = io.BytesIO()
+        crop.save(jpeg, "JPEG", quality=90)
+        self._http = self._http or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
+        t0 = time.time()
+        try:
+            reading = await read(self._http, url, jpeg.getvalue())
+        except Exception as e:  # the GPU is down or slow: the model's own words decide alone
+            self.log("read_icon_failed", error=repr(e))
+            return None
+        self.log("read_icon", at=[round(x), round(y)], reading=reading, ms=round(1000 * (time.time() - t0)))
+        return reading
+
     async def close(self) -> None:
+        if self._http:
+            await self._http.close()
         if self.mic:
             self._mic_task.cancel()
             self._mic_thread_loop.call_soon_threadsafe(self._mic_thread_loop.stop)

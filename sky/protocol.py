@@ -107,6 +107,9 @@ def parse_line(line: str) -> Command:
             return Command(verb, x=float(args[0]), y=float(args[1]), desc=desc)
         if len(args) in (1, 2) and re.fullmatch(r"#\d+", args[0]):
             return Command(verb, ref=int(args[0][1:]), desc=args[1] if len(args) == 2 else None)
+        # A point in quotes ("253 142", "(704, 116)") is no label (12-20 baseline: both models wrote them).
+        if len(args) == 1 and (m := re.fullmatch(r"\(?\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*\)?", args[0])):
+            return Command(verb, x=float(m[1]), y=float(m[2]))
         if not args:
             raise ValueError(f"{verb} needs a label or X Y")
         return Command(verb, target=" ".join(args))

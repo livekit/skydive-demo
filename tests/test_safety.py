@@ -286,6 +286,13 @@ class Harness:
         self.pc.room = SimpleNamespace(local_participant=SimpleNamespace(publish_data=publish_data))
         self.pc.video = SimpleNamespace(capture_frame=lambda *_a, **_k: None)  # frames go nowhere, but are kept
         self.pc.frame_size = (W, H + BAR)
+        # The vision model that reads an icon with no name, stood in for: what it says, and where it was asked.
+        self.reading, self.read_at = None, []
+
+        async def read_icon(x, y):
+            self.read_at.append((x, y))
+            return self.reading
+        self.backend.read_icon = read_icon
         self.run(self.backend.start(self.pc._on_frame, self.pc._on_user_input))
         self.page = self.backend.page
 

@@ -16,6 +16,7 @@ from livekit import rtc
 from sky import agent
 from sky.backend import described_risk
 from sky.browser import BAR, H, W
+from sky.fast import FastExecutor
 from sky.protocol import RPC_ELEMENTS, expand, parse_line
 from tests.test_nudges import ctrl, real_sleep  # noqa: F401 - the fixture
 from tests.test_safety import FIRE, Harness
@@ -193,6 +194,38 @@ def test_an_unnamed_arrow_described_as_forward_needs_no_ok(h):
     assert r["status"] == "ok" and h.fired() == ["forward"]
 
 
+@pytest.mark.parametrize("how", ["point", "id"])
+def test_an_unnamed_icon_the_vision_model_reads_as_trash_asks_first_with_no_words(h, how):
+    h.load("page", PAGE)
+    h.reading, h.read_at[:] = "trash can", []
+    line = h.coords("#trash") if how == "point" else f"click #{unnamed(h)[0]}"
+    r = h.act([line], source="fast")
+    assert r["status"] == "needs_ok" and r["ask"].endswith('which looks like "trash can"') and h.fired() == []
+    assert len(h.read_at) == 1 and abs(h.read_at[0][1] - BAR - h.run(h.page.evaluate(
+        "() => { const r = trash.getBoundingClientRect(); return r.top + r.height / 2; }"))) <= 1  # frame pixels
+    h.reading = "scissors"  # not read again on the yes: the user was asked about this one
+    assert h.act([line], source="fast", ok_id=r["ok_id"])["status"] == "ok" and h.fired() == ["trashed"]
+    assert len(h.read_at) == 1
+    h.reading = None
+
+
+def test_only_an_unnamed_icon_is_read(h):
+    h.load("page", PAGE)
+    h.reading, h.read_at[:] = "scissors", []
+    assert h.act([h.coords("#fwd")])["status"] == "ok" and len(h.read_at) == 1  # an icon: read, harmless
+    h.act([h.coords("#alpha"), h.coords("#prev"), f"click #{ids(h)['clickable']}"])
+    assert h.fired() == ["forward", "alpha", "prev", "tool"] and len(h.read_at) == 1  # named, or no picture
+    h.reading = None
+
+
+def test_the_list_says_what_is_on(h):
+    h.load("page", PAGE)
+    h.run(h.page.evaluate("() => { alpha.setAttribute('aria-pressed', 'true'); document.querySelector('[name=remember]').checked = true; }"))
+    text = h.run(h.pc._rpc_elements(None))
+    assert re.search(r'^#\d+ button "Alpha" on \d+,\d+$', text, re.M) and re.search(r'^#\d+ checkbox "Remember me" on ', text, re.M)
+    assert re.search(r'^#\d+ button "Delete" \d+,\d+$', text, re.M)
+
+
 @pytest.mark.parametrize("desc,risky", [
     ("the trash icon", True), ("trash can", True), ("Delete", True), ("paper plane (send)", True), ("🗑", True),
     ("the scissors icon (remove)", True), ("Pay now", True),
@@ -210,6 +243,9 @@ def test_described_risk(desc, risky):
     ('click 100 200 "the trash icon"', {"x": 100, "y": 200, "desc": "the trash icon", "ref": None}),
     ("click 100 200", {"x": 100, "desc": None}),
     ('click "Next week"', {"target": "Next week", "ref": None}),
+    ('click "253 142"', {"x": 253, "y": 142, "target": None}),  # a point in quotes is no label
+    ('click "(704, 116)"', {"x": 704, "y": 116, "target": None}),
+    ('click "Room 101"', {"target": "Room 101", "x": None}),
 ])
 def test_parse_ids_and_descriptions(line, cmd):
     c = parse_line(line)
@@ -243,10 +279,11 @@ class Computer:
         return json.dumps({"status": "ok", "results": [f"did {line}" for line in req["lines"]], "timing": {}})
 
 
-class Fast:
-    busy, repeat = False, False
+class Fast(FastExecutor):
+    """The executor with its model's look for a thing by sight scripted."""
 
     def __init__(self, found) -> None:
+        super().__init__("http://x", None)
         self.found, self.asked = found, []
 
     async def locate(self, what):

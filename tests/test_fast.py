@@ -472,3 +472,73 @@ def test_locate_finds_a_point_and_reads_what_is_there(monkeypatch, raw, found):
     ex.offer(None, 7.0)
     assert asyncio.run(ex.locate("the trash icon")) == found
     assert seen == {"goal": "find the trash icon", "system": fast.LOCATE}
+
+
+@pytest.mark.parametrize("found,sent", [
+    ((500.0, 80.0, "bold", 3.0), [['click "B"', 'type "x"'], ["click 500 80 'B (bold)'", 'type "x"']]),
+    (None, [['click "B"', 'type "x"']]),
+])
+def test_a_name_nothing_bears_is_found_by_sight(found, sent):
+    # 12-20 baseline: the executor asked for "B", "Cut" and "Delete" three times each and never found them.
+    got = []
+
+    async def send(lines, frame_ts):
+        got.append(lines)
+        missing = lines[0] == 'click "B"'
+        return {"status": "error" if missing else "ok", "timing": {},
+                "results": ["failed: nothing visible matches 'B'; visible: []"] if missing else ["clicked", "typed"]}
+
+    async def locate(what):
+        return found
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.locate = locate
+        return await ex.by_sight(['click "B"', 'type "x"'], await send(['click "B"', 'type "x"'], 1.0), send)
+    out = asyncio.run(main())
+    assert got == sent
+    assert out["results"][0] == ("nothing is named 'B'; found by sight at (500, 80)" if found else
+                                 "failed: nothing visible matches 'B'; visible: []; nothing on the screen looks like 'B' either")
+
+
+@pytest.mark.parametrize("repeat,looked", [(False, True), (True, False)])  # T7s: a target gone is no name to look for
+def test_only_a_one_off_goal_looks_by_sight(monkeypatch, repeat, looked):
+    calls = []
+
+    async def by_sight(self, lines, out, send):
+        calls.append(lines)
+        return out
+    monkeypatch.setattr(fast.FastExecutor, "by_sight", by_sight)
+    run(monkeypatch, ['click "B"', "done"], ["error"], repeat=repeat)
+    assert bool(calls) == looked
+
+
+class Post:
+    """aiohttp's post, answering one chat completion."""
+
+    def __init__(self, text):
+        self.text, self.body = text, None
+
+    def post(self, url, json):
+        self.body = json
+        reply = self.text
+
+        class R:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
+
+            def raise_for_status(self):
+                pass
+
+            async def json(self):
+                return {"choices": [{"message": {"content": reply}}]}
+        return R()
+
+
+def test_read_names_the_icon_in_a_crop():
+    http = Post(' "trash can". ')
+    assert asyncio.run(fast.read(http, "http://x", b"jpeg")) == "trash can"
+    assert http.body["messages"][0]["content"] == fast.READ and http.body["max_tokens"] == 8

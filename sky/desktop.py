@@ -897,8 +897,13 @@ class DesktopBackend:
                         raise ValueError(f'nothing clicked: #{cmd.ref} ({cmd.expect["role"]} "{cmd.expect["name"]}") is no '
                                          "longer there; use the newest list")
                     named = next((describe(node)["name"] for node in chain or [] if node.get("role") in LISTED), "")
-                    risk = (click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there") \
-                        or (described_risk(cmd.desc) if not named else None)
+                    risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
+                    if not risk and not named:  # no name: its words and looks decide, read once and not on the user's yes
+                        icon = any(node.get("role") in LISTED or node.get("role") == "AXImage" for node in chain)
+                        reading = n == 1 and icon and not allow and await self.read_icon(
+                            *screen_to_frame(x, y, self.display, self.frame_size))
+                        risk = described_risk(cmd.desc) or (described_risk(reading) and (
+                            f'click the icon with no name at ({x:.0f}, {y:.0f}), which looks like "{reading}"'))
                     if risk and risk != allow:
                         raise NeedsOK(risk)
                     allow = None if risk else allow
@@ -954,6 +959,10 @@ class DesktopBackend:
                 await asyncio.sleep(cmd.amount / 1000)
                 return f"waited {cmd.amount:.0f} ms"
         raise ValueError(f"unsupported verb {cmd.verb!r}")
+
+    async def read_icon(self, x: float, y: float) -> str | None:
+        """What a vision model reads the icon at a frame point as; the computer sets it (sky/client.py)."""
+        return None
 
     async def elements(self) -> list[dict]:
         out = []
