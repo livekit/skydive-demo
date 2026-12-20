@@ -113,6 +113,25 @@ def icon_risk(reading: str | None, in_row: bool = False) -> str | None:
     return f'which looks like "{reading}"' if reading else "which this computer could not read"
 
 
+# A drag holds the button a moment before it moves (apps start a drag only after a pause and some travel), then
+# moves in DRAG_STEPS steps: about 0.3 s, as a hand drags.
+DRAG_HOLD_S = 0.05
+DRAG_STEPS = 12
+DRAG_STEP_S = 0.02
+
+
+def drag_risk(what: str, start: str | None, end: str | None) -> str | None:
+    """A drag's question from what a click where it starts (start) and where it lets go (end) would ask: 'click
+    "Trash"' at the end asks 'drag "Report.pdf" onto "Trash"'. what is what is dragged ('"Report.pdf"'), or empty."""
+    def place(risk: str) -> str:
+        return re.sub(r"^click (on |at )?", "", risk)
+    if start == end:
+        return start and f"drag on {place(start)}"
+    if start:
+        return f"drag from {place(start)}" + (f" onto {place(end)}" if end else "")
+    return f"drag {what + ' ' if what else ''}onto {place(end)}"
+
+
 class NeedsOK(Exception):
     """The action would submit, send, buy or delete something; it needs the user's yes first.
     The message says exactly what would happen, and is what the user's yes approves. A click's also carries

@@ -45,13 +45,16 @@ Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"
 Command lines (one action each):
     click #ID | click "label" | click X Y          type "text"          press KEY[+KEY]
     scroll up|down [N]                 open URL              back | forward
-    wait MS
+    wait MS               drag X1 Y1 X2 Y2 | drag #ID X Y                     launch "App Name"
 X Y are 0-1000 across and down the frame the model sees; the client maps them to frame
 pixels before a backend sees them. A click by #ID clicks the middle of that listed element, as a
 click by point, and only while what is there is that element. A click by point or id may say what it
 is after it (click X Y "the trash icon"): on something with no name of its own, a risky word there asks
 the user first, as a risky name does.
 `type "text" into #ID` (or into "label") is a click on the field, then the typing.
+A drag presses the mouse at the first point (or the listed element's middle), moves it to the second and lets go:
+where it starts is judged as a click there is, and a drop onto the Trash or anything with a risky name asks first.
+`launch "App Name"` starts that app or brings it to the front (desktop only).
 """
 
 from __future__ import annotations
@@ -70,7 +73,8 @@ TOPIC_EVENTS = "computer.events"
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
 INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup"}
 
-VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait"}
+VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait", "drag", "launch"}
+_NUM = r"-?\d+(\.\d+)?"
 
 
 @dataclass
@@ -87,6 +91,8 @@ class Command:
     desc: str | None = None  # what the model says a click by point or id hits
     expect: dict | None = None  # the listed element (role, name, node), which must be what the point hits (set by the client)
     quoted: str | None = None  # a point written in quotes: click "12 30"
+    x2: float | None = None  # where a drag lets go
+    y2: float | None = None
 
     def __str__(self) -> str:
         if self.x is not None:
@@ -107,7 +113,7 @@ def parse_line(line: str) -> Command:
         raise ValueError(f"unknown verb {verb!r}, use one of {sorted(VERBS)}")
     if verb in ("click", "double"):
         desc = args[2] if len(args) == 3 else None
-        if len(args) in (2, 3) and all(re.fullmatch(r"-?\d+(\.\d+)?", a) for a in args[:2]):
+        if len(args) in (2, 3) and all(re.fullmatch(_NUM, a) for a in args[:2]):
             return Command(verb, x=float(args[0]), y=float(args[1]), desc=desc)
         if len(args) in (1, 2) and re.fullmatch(r"#\d+", args[0]):
             return Command(verb, ref=int(args[0][1:]), desc=args[1] if len(args) == 2 else None)
@@ -141,6 +147,16 @@ def parse_line(line: str) -> Command:
         return Command(verb, target=url)
     if verb == "wait":
         return Command(verb, amount=float(args[0]) if args else 300.0)
+    if verb == "drag":
+        if len(args) == 4 and all(re.fullmatch(_NUM, a) for a in args):
+            return Command(verb, x=float(args[0]), y=float(args[1]), x2=float(args[2]), y2=float(args[3]))
+        if len(args) == 3 and re.fullmatch(r"#\d+", args[0]) and all(re.fullmatch(_NUM, a) for a in args[1:]):
+            return Command(verb, ref=int(args[0][1:]), x2=float(args[1]), y2=float(args[2]))
+        raise ValueError("drag X1 Y1 X2 Y2 | drag #ID X Y")
+    if verb == "launch":
+        if not args:
+            raise ValueError('launch needs an app name: launch "Finder"')
+        return Command(verb, target=" ".join(args))
     return Command(verb)
 
 

@@ -19,7 +19,8 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
-from .backend import LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, icon_risk
+from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame,
+                      OnUserInput, described_risk, drag_risk, icon_risk, named)
 from .protocol import Command
 
 W, H = 1280, 800
@@ -82,6 +83,8 @@ SPY_JS = """
     Document.prototype[m] = function (...a) { const r = f.apply(this, a); if (this === document) listen(); return r; }; }
 })();
 """
+
+CANVAS = "click on a picture the page draws (a canvas), which this computer cannot read"
 
 # The safety rules, judged on the element itself: what a click on it, or a key while it has focus,
 # would set off, or null. Runs in the element's own frame.
@@ -292,7 +295,7 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
     e = fe;
   }
   if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
-  if (el.tagName === 'CANVAS') return 'click on a picture the page draws (a canvas), which this computer cannot read';
+  if (el.tagName === 'CANVAS') return """ + json.dumps(CANVAS) + """;
   let plain = true, r = null;
   const owner = chain.find(clickable), test = owner && goes(owner) ? linkRisky : risky;
   for (const [i, e] of chain.entries()) {
@@ -575,6 +578,9 @@ EXPECT_S = 0.25
 # frame (tens of ms) before a move it does not show yet.
 SHIFT_MARGIN_S = 0.1
 NAV_SETTLE_S = 2.0
+# A drag pressed and let go inside one of these is a click on it.
+CONTROLS = {"button", "link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch",
+            "treeitem"}
 
 
 
@@ -794,21 +800,7 @@ class BrowserBackend:
         for n in range(1, 3 if cmd.verb == "double" else 2):
             hit = await self._hit(x, y, since if n == 1 else None)
             if n == 1:
-                # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
-                if cmd.source == "fast" and hit["bg"]:
-                    raise ValueError("nothing clicked: nothing to click there (the page's background or an empty box); look again")
-                # T5: a second click on a result link landed while its page came in, on whatever the new page has there.
-                if self._doc_at > (since + SHIFT_MARGIN_S if since else self._cmd_at):
-                    raise ValueError("nothing clicked: a new page came in after the frame this was decided on; look again")
-                if hit["moved"]:  # a row removed above: the same-looking button of the next row slid under the point
-                    raise ValueError(f"nothing clicked: what is at ({x}, {y}) moved on the page, or its row was rewritten, "
-                                     "after the frame this was decided on; look again")
-                if (want := cmd.expect) and not any(
-                        o["node"] == want["node"] and o["role"] == want["role"] and o["name"] == want["name"] and not o["faded"]
-                        and abs(o["box"][0] + o["box"][2] / 2 - x) <= 4 and abs(o["box"][1] + o["box"][3] / 2 - y) <= 4
-                        for o in hit["owners"]):
-                    raise ValueError(f'nothing clicked: #{cmd.ref} ({want["role"]} "{want["name"]}") is no longer there; '
-                                     "use the newest list")
+                self._still_there(hit, cmd, x, y, since)
                 if hit["select"]:  # its native popup never shows in the screencast
                     return (f"{hit['select']['desc']!r} is a dropdown with options {hit['select']['options']}; "
                             f"pick one with click \"<option>\" (do not press enter)")
@@ -836,10 +828,62 @@ class BrowserBackend:
             await self.page.mouse.down(click_count=n)
             await self.page.mouse.up(click_count=n)
 
+    def _still_there(self, hit: dict, cmd: Command, x: int, y: int, since: float | None) -> None:
+        """Raises when what a press at (x, y) would hit is not what the frame cmd was decided on showed there."""
+        nothing = "nothing dragged" if cmd.verb == "drag" else "nothing clicked"
+        # The executor clicked empty screen where a target had just gone (T7s), four times in a row, and a spinner.
+        if cmd.source == "fast" and hit["bg"]:
+            raise ValueError(f"{nothing}: nothing to click there (the page's background or an empty box); look again")
+        # T5: a second click on a result link landed while its page came in, on whatever the new page has there.
+        if self._doc_at > (since + SHIFT_MARGIN_S if since else self._cmd_at):
+            raise ValueError(f"{nothing}: a new page came in after the frame this was decided on; look again")
+        if hit["moved"]:  # a row removed above: the same-looking button of the next row slid under the point
+            raise ValueError(f"{nothing}: what is at ({x}, {y}) moved on the page, or its row was rewritten, "
+                             "after the frame this was decided on; look again")
+        if (want := cmd.expect) and not any(
+                o["node"] == want["node"] and o["role"] == want["role"] and o["name"] == want["name"] and not o["faded"]
+                and abs(o["box"][0] + o["box"][2] / 2 - x) <= 4 and abs(o["box"][1] + o["box"][3] / 2 - y) <= 4
+                for o in hit["owners"]):
+            raise ValueError(f'{nothing}: #{cmd.ref} ({want["role"]} "{want["name"]}") is no longer there; use the newest list')
+
+    async def _drag(self, a: tuple[int, int], b: tuple[int, int], cmd: Command, allow: str | None, since: float | None) -> str:
+        """Press at a, move to b and let go. Where it starts is judged as a click there is, by what is there and its name
+        (no picture read: a press that moves away presses nothing); where it lets go by what a click there would ask."""
+        await self._move(*a)
+        hit = await self._hit(*a, since)
+        self._still_there(hit, cmd, *a, since)
+        end = await self._hit(*b)
+        inner = [h["owners"][0] if h["owners"] else {} for h in (hit, end)]
+        if inner[0].get("role") in CONTROLS and inner[0].get("node") == inner[1].get("node"):
+            raise ValueError("nothing dragged: it starts and ends on the same control, which is a click on it; use click")
+        what = f'"{inner[0]["name"]}"' if named(inner[0].get("name", "")) else ""
+        # A canvas is judged by names only, as on the desktop: a click there asks, but a press that moves away presses
+        # nothing, and a stroke ends on it too (Excalidraw).
+        (risk0, key0), (risk1, key1) = ((None, None) if h["risk"] == CANVAS else (h["risk"], h["key"]) for h in (hit, end))
+        key = drag_risk(what, key0, key1)
+        if key and key != allow:
+            e = NeedsOK(drag_risk(what, risk0, risk1))
+            e.allow = key
+            raise e
+        self._expect("mousedown", a)
+        await self.page.mouse.down()
+        try:
+            await asyncio.sleep(DRAG_HOLD_S)
+            for i in range(1, DRAG_STEPS + 1):
+                await self._move(round(a[0] + (b[0] - a[0]) * i / DRAG_STEPS), round(a[1] + (b[1] - a[1]) * i / DRAG_STEPS))
+                await asyncio.sleep(DRAG_STEP_S)
+        except BaseException:  # cut off: it lets go where it started, so nothing lands where no one judged it
+            await self._move(*a)
+            await self.page.mouse.up()
+            raise
+        await self.page.mouse.up()
+        where = f'#{cmd.ref} {cmd.expect["role"]} "{cmd.expect["name"]}"' if cmd.expect else f"from ({cmd.x:.0f}, {cmd.y:.0f})"
+        return f"dragged {where} to ({cmd.x2:.0f}, {cmd.y2:.0f})"
+
     async def execute(self, cmd: Command, allow: str | None = None) -> str:
         self._cmd_at = since = time.time()
         result = await self._run(cmd, allow)
-        if cmd.verb in ("click", "double", "press", "type"):
+        if cmd.verb in ("click", "double", "press", "type", "drag"):
             await asyncio.sleep(0.02)  # the navigation request of a link or Enter lands just after the input
         if cmd.verb in ("open", "back", "forward") or self._nav_at >= since:
             await self._new_page_painted(since)
@@ -885,6 +929,13 @@ class BrowserBackend:
             # What the model decided on by its point must still be there; one found by its label now is.
             since = cmd.frame_ts - SHIFT_MARGIN_S if cmd.x is not None and cmd.frame_ts and not allow else None
             return await self._click(round(x), round(y), cmd, allow, since) or f"{cmd.verb}ed {what}"
+        if cmd.verb == "drag":
+            a, b = (round(cmd.x), round(cmd.y - BAR)), (round(cmd.x2), round(cmd.y2 - BAR))
+            if min(a[1], b[1]) < 0:
+                raise ValueError("that point is on the address bar; a drag stays on the page")
+            return await self._drag(a, b, cmd, allow, cmd.frame_ts - SHIFT_MARGIN_S if cmd.frame_ts and not allow else None)
+        if cmd.verb == "launch":
+            raise ValueError("launch starts apps on the desktop only; in this browser use open URL")
         if cmd.verb == "type":
             # Replace, not append: a query left in a search box after a stop became
             # "Raspberry PiOpus audio format".

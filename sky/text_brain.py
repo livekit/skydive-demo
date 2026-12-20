@@ -56,7 +56,7 @@ JPEG = images.EncodeOptions(format="JPEG", quality=80)
 SMALL = images.EncodeOptions(format="JPEG", quality=70, resize_options=images.ResizeOptions(
     width=768, height=480, strategy="scale_aspect_fit"))
 
-SYSTEM = """You decide what Sky does. Sky operates the user's computer, a browser. You get the user's words as a live transcript, often while they still speak, a timeline, the list of what is on the screen and sometimes a screenshot. Sky has no voice: it acts, and it answers questions in a short line of text.
+SYSTEM = """You decide what Sky does. Sky operates {computer}. You get the user's words as a live transcript, often while they still speak, a timeline, the list of what is on the screen and sometimes a screenshot. Sky has no voice: it acts, and it answers questions in a short line of text.
 
 Answer with one JSON decision:
 - "wait": nothing new to start: the request is not clear yet, what runs covers it, or it is done.
@@ -68,7 +68,7 @@ Answer with one JSON decision:
     scroll down 2 | scroll up 1
     open example.com     a website, in the current tab
     back | forward
-  Pick a dropdown option by clicking its text. An element listed with no name is an icon: click it by what it looks like, e.g. click "the scissors icon" (the computer finds it by sight), never by its number.
+{desktop}  Pick a dropdown option by clicking its text. An element listed with no name is an icon: click it by what it looks like, e.g. click "the scissors icon" (the computer finds it by sight), never by its number.
 {do}- "look": you must see the screen to decide (an icon, a picture, a layout the list cannot tell): you get a screenshot.
 - "stop": the user wants the work on the screen to stop, in any words.
 - "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done".
@@ -98,6 +98,21 @@ Rules:
 
 DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one.
 """
+
+
+BROWSER = "the user's computer, a browser"
+DESKTOP = ("the user's Mac: any app on it, through what its front window shows (the list is the front window's "
+           "elements), and it starts or switches to an app by its name, with no Spotlight or Dock needed")
+DESKTOP_LINES = """    double "Videos"      a double click: opens a file or folder
+    drag 300 400 600 700  press at one point, move to another and let go (0-1000 across and down the screen): draws a box or a line, moves an item
+    drag #12 600 700     element 12 to a point
+    launch "QuickTime Player"  starts an app by its name or brings it to the front
+"""
+
+
+def system(executor: bool, desktop: bool) -> str:
+    return (SYSTEM.replace("{computer}", DESKTOP if desktop else BROWSER).replace("{desktop}", DESKTOP_LINES if desktop else "")
+            .replace("{do}", DO if executor else ""))
 
 
 def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed: str, image: bool) -> str:
@@ -167,7 +182,7 @@ class Flash:
     """The decision model: one Gemini Flash call, text and maybe a screenshot in, JSON out. Another model would go
     behind __call__."""
 
-    def __init__(self, log, executor: bool) -> None:
+    def __init__(self, log, executor: bool, desktop=lambda: False) -> None:
         self.client = genai.Client(http_options=types.HttpOptions(timeout=10_000, api_version="v1beta"))  # v1 refuses a system instruction
         self.log = log
         self.names = list(dict.fromkeys(filter(None, (os.environ.get("SKY_TEXT_MODEL"), *FLASH))))
@@ -178,12 +193,13 @@ class Flash:
         self.configs = [(think, shape) for shape in ("schema", "json") for think in (
             types.ThinkingConfig(thinking_budget=0), types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), None)]
         self.config_of: dict[str, tuple] = {}  # the settings each model took; a later 400 is that call's, not theirs
-        self.system = SYSTEM.replace("{do}", DO if executor else "")
+        self.desktop = desktop  # whether the computer is the Mac's desktop, which it says once it joins
+        self.systems = {d: system(executor, d) for d in (False, True)}
         self.schema = schema(executor)
 
     def config(self, think, shape: str) -> types.GenerateContentConfig:
         return types.GenerateContentConfig(
-            system_instruction=self.system, temperature=0.2, max_output_tokens=1024, response_mime_type="application/json",
+            system_instruction=self.systems[self.desktop()], temperature=0.2, max_output_tokens=1024, response_mime_type="application/json",
             response_json_schema=self.schema if shape == "schema" else None, thinking_config=think,
             media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW if IMAGE == "low" else None)
 
@@ -647,7 +663,7 @@ class TextBrain:
 
 
 async def start(ctrl: TextController, voice_from: str) -> None:
-    model = Flash(ctrl.log, executor=ctrl.fast is not None)
+    model = Flash(ctrl.log, executor=ctrl.fast is not None, desktop=lambda: ctrl.desktop)
     ctrl.brain = ctrl.session = TextBrain(ctrl, model, voice_from)
     ctrl.log("brain", brain="text", model=model.names[0], code=os.path.getmtime(__file__))
     asyncio.create_task(model.warm())

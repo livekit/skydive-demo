@@ -47,7 +47,7 @@ CASES = [
 ]
 THINKING = {"budget 0": types.ThinkingConfig(thinking_budget=0),
             "minimal": types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), "default": None}
-SYSTEM = tb.SYSTEM.replace("{do}", tb.DO)
+SYSTEM = tb.system(executor=True, desktop=False)
 
 
 async def screens() -> dict[str, dict]:
