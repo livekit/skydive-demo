@@ -1,6 +1,6 @@
-# #47 LiveKit Skydive demo: running
-Now: writing the final REPORT.md; desktop series waits for an unlocked Mac until 03:00 UTC, then GPU down, keep-awake off, tracker, done.
-Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
+# #47 LiveKit Skydive demo: done
+Now: done. REPORT.md is final; desktop series ended at 03:00 UTC without a run (screen locked all night); GPU stopped (02:56 UTC).
+Next for you: nothing required. Optional: unlock the Mac and tell me, so the desktop series can run once (REPORT.md 等你 #1).
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
@@ -66,23 +66,9 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
-- Fix round 5 done ~22:00 UTC (N, O, P).
-- Verifier 5 (subagent) until 01:45 UTC, out/verify5/.
-- Modal H100 (worker O's, out/fast/serve-204215.log) up 20:57 UTC, stops itself ~02:57; lead runs scripts/fast_down.sh after verifier 5.
-- (was) Fix round 5: N owns client/browser/backend/desktop/protocol + their tests; O owns agent/fast/grammar + their tests + the GPU (H100, MINUTES=360, stays up for verifier 5; O + verifier 5 ≤ $30); P owns run_task/report/live_path/pages/check_panel/README Check it. Rules in out/fix5/COMMON.md.
-- Desktop series (worker J), pid in out/desktop/series/pid, started 19:39 UTC, waits until 03:00 UTC for an unlocked Mac and Roy idle ≥ 300 s, runs once; stop: `kill $(cat out/desktop/series/pid)` (closes its window, frees the lock). Log out/desktop/series.log.
-- Modal H100 ap-OnkizsriyES09qEaj0pTYZ (verifier 3), up 14:01 UTC, stops itself ~17:58 UTC. Worker L owns the GPU after that (≤ $25). Lead runs scripts/fast_down.sh at the end.
-- Fix round done: K 17:07, M 17:56, L 19:00.
-- Modal H100 (L's, out/fast/serve-180152.log) up 18:14 UTC, stops itself ~21:14; p99 first token 175 ms with stalls up to 2.1 s.
-- Worker J (subagent, desktop mode) until 20:00 UTC. Both share the live-run lock out/.live.lock (mkdir/rmdir).
-- Keep-awake held (session_idle).
-- Agent worker (pid via `pgrep -f 'sky.agent start'`), restart with scripts/await_keys_and_start_agent.sh (Keychain keys, no prompt). Code edits to sky/agent.py take effect in newly spawned job processes; WorkerOptions changes need a restart.
-- Worker A and worker B subagents (background) until 08:45 UTC.
-- Worker C (profiling + fast executor) until 09:30 UTC; Modal GPU budget ≤ $50, scale to zero when idle; it reports every GPU start/stop.
-- Keep-awake held for this session.
-- Local livekit-server --dev on :7880 (pkill -f 'livekit-server --dev' to stop).
-- scripts/await_keys_and_start_agent.sh: retries 1Password once a minute, then starts the agent worker (`pkill -f await_keys_and_start_agent; pkill -f sky.agent` to stop).
-- Voice page server on :8765 (`pkill -f web.server`).
+- Nothing paid is running. Modal skydive app stopped 02:56 UTC; the cache volume skydive-fast-cache (~90 GB) stays until Roy approves deleting it.
+- Left running on purpose for the next `./run.sh browser`: local livekit-server --dev on :7880 (`pkill -f 'livekit-server --dev'`) and the agent worker (`pkill -f sky.agent`).
+- Desktop series ended 03:00 UTC, no batch ran; rerun: edit DEADLINE in out/desktop/series/run_series.sh, then `nohup bash out/desktop/series/run_series.sh &`.
 
 ## Results
 - GPU spend estimate for the whole run ≈ $80 of $150: ≈ $32 by 13:38 UTC (worker I's tally, incl. worker C's $10.22), then H100 at ~$3.95/h from the serve logs' start (file name, UTC) to last write: serve-135801 4.1 h, serve-180152 2.2 h, serve-201324 0.3 h, serve-204215 ~6.2 h (until its 02:57 self-stop) ≈ 12.8 h ≈ $50.
