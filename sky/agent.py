@@ -37,7 +37,7 @@ BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 # Roy (12-20): Skydive does not talk, and talking slows Sky down. SKY_SPEAK=1 gives it its voice back.
-SPEAK = os.environ.get("SKY_SPEAK") == "1"
+SPEAK = os.environ.get("SKY_SPEAK", "1") == "1"  # silent (0) took no action live on 12-20: off until fixed
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
 # long after their last words to replace it: at 2.5 s the old plan ran on once (T4); Gemini's new
 # goal came 1.2-2 s after the correction in 58 of 67 T4 runs, at most 6.7 s.
