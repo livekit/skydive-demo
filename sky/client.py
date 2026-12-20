@@ -16,6 +16,7 @@ import os
 import queue
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -111,6 +112,7 @@ class Computer:
         self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box, node)
         self._ids: dict[tuple, list[int]] = {}  # (role, name, node) -> the ids it was listed under
         self._http: aiohttp.ClientSession | None = None
+        self.overlay: subprocess.Popen | None = None
         backend.read_icon, backend.held = self.read_icon, self.held
 
     async def start(self, url: str, with_mic: bool) -> None:
@@ -150,9 +152,12 @@ class Computer:
         lp.register_rpc_method(RPC_HOLD, self._agent_only(self._rpc_hold))
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
         lp.register_rpc_method(RPC_ELEMENTS, self._agent_only(self._rpc_elements))
-        if self.backend.kind == "desktop" and os.environ.get("SKY_NOTIFY", "1") == "1":
-            # On the desktop the voice page's tab hides behind what Sky opens: its lines show as notifications too.
-            self.room.register_text_stream_handler("lk.transcription", self._on_sky_text)
+        if self.backend.kind == "desktop" and os.environ.get("SKY_OVERLAY", "1") == "1":
+            # On the desktop the voice page's tab hides behind what Sky opens: its lines float over everything instead.
+            self.overlay = subprocess.Popen([sys.executable, "-m", "sky.overlay", str(self.backend.display_id)],
+                                            stdin=subprocess.PIPE, bufsize=0, cwd=Path(__file__).parent.parent)
+            self.backend.hide_pid = self.overlay.pid
+            self.room.register_text_stream_handler("lk.transcription", self._on_transcript)
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
 
@@ -227,6 +232,8 @@ class Computer:
             if self.running:
                 self.running.cancel()
         self.log("user_" + kind, at=ts, what=getattr(self.backend, "last_input_what", ""))
+        if kind == "stop":
+            self.show("status", "stopped")
         await self.room.local_participant.publish_data(
             json.dumps({"type": "stop" if kind == "stop" else "user_input", "ts": ts}),
             reliable=True, topic=TOPIC_EVENTS,
@@ -331,6 +338,7 @@ class Computer:
                     if approved:  # and so is the same step held again from another command
                         for o in self._oks.values():
                             o["spent"] |= o is ok or (ok["target"] is not None and o["target"] == ok["target"])
+                    self.show("status", "working")
                     self.running = asyncio.create_task(self.backend.execute(cmd, allow))
                     await asyncio.wait([self.running])
                     if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
@@ -374,6 +382,7 @@ class Computer:
                     self.log("action_error", cmd_id=cid, i=i, line=line, error=str(e), **spot)
                     break
             end = time.time()
+        self.show("status", "listening")
         timing = {
             "capture_to_ready_ms": round(1000 * (req.get("ready_ts", recv) - frame_ts)),
             "ready_to_start_ms": round(1000 * (start - req.get("ready_ts", recv))),
@@ -395,6 +404,7 @@ class Computer:
         if self.running:
             self.running.cancel()
         self.log("stop_rpc", reason=data.payload)
+        self.show("status", "stopped")
         return "stopped"
 
     async def _rpc_hold(self, data: rtc.RpcInvocationData) -> str:
@@ -405,6 +415,7 @@ class Computer:
         if on and self.running:
             self.running.cancel()
         self.log("stop_rpc" if on else "hold_off", reason="hold")
+        self.show("status", "held" if on else "listening")
         return "held" if on else "released"
 
     def held(self, node, xy: tuple[float, float]) -> None:
@@ -454,13 +465,24 @@ class Computer:
             lines.append(f'#{e["id"]} {e["role"]}{name}{" on" if e.get("on") else ""} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
         return "\n".join(lines)
 
-    def _on_sky_text(self, reader: rtc.TextStreamReader, identity: str) -> None:
-        if identity.startswith("agent-"):
-            asyncio.create_task(self._notify(reader))
+    def _on_transcript(self, reader: rtc.TextStreamReader, identity: str) -> None:
+        # Both come from the agent: Sky's lines as itself, the user's words (interim and final) as "user" (sky/text_brain.py).
+        if kind := "sky" if identity.startswith("agent-") else "you" if identity == "user" else None:
+            asyncio.create_task(self._caption(kind, reader))
 
-    async def _notify(self, reader: rtc.TextStreamReader) -> None:
+    async def _caption(self, kind: str, reader: rtc.TextStreamReader) -> None:
         if text := (await reader.read_all()).strip():
-            subprocess.Popen(["osascript", "-e", f"display notification {json.dumps(text, ensure_ascii=False)} with title \"Sky\""])
+            self.show(kind, text, final=reader.info.attributes.get("lk.transcription_final") == "true")
+
+    def show(self, kind: str, text: str, **more) -> None:
+        """One line for the caption over the desktop (sky/overlay.py). Once its process is gone, the computer goes on without it."""
+        if self.overlay is None:
+            return
+        try:
+            self.overlay.stdin.write(json.dumps({"kind": kind, "text": text, **more}).encode() + b"\n")
+        except OSError:
+            self.log("overlay_gone", code=self.overlay.poll())
+            self.overlay = None
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
         return json.dumps(await self.state())
@@ -525,6 +547,8 @@ class Computer:
         return reading
 
     async def close(self) -> None:
+        if self.overlay:
+            self.overlay.terminate()
         if self._http:
             await self._http.close()
         if self.mic:

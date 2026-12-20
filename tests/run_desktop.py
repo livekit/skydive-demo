@@ -19,7 +19,7 @@ import contextlib
 import json
 import os
 
-os.environ.setdefault("SKY_NOTIFY", "0")  # a banner over the dedicated window would block its clicks
+os.environ.setdefault("SKY_OVERLAY", "0")  # the caption over the desktop (sky/overlay.py) would cover part of the dedicated window
 import re
 import signal
 import subprocess

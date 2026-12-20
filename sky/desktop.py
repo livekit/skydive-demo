@@ -449,6 +449,11 @@ def _locked() -> bool:
     return bool((Q.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked"))
 
 
+def windows_of(windows, pid: int | None) -> list:
+    """The windows ScreenCaptureKit lists for the process pid."""
+    return [w for w in windows if w.owningApplication() and w.owningApplication().processID() == pid]
+
+
 def _owner_at(x: float, y: float) -> int | None:
     """pid of the app a click at the global point would reach, by accessibility's hit test: the
     window list can't tell, as the Dock keeps a transparent window over the whole display."""
@@ -575,6 +580,7 @@ _TAP_EVENTS = _MOVES | {Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCG
 
 
 RESTART_TRIES = 30
+HIDE_TRIES = 25  # x 0.2 s: the caption's window is up within a second of its process starting
 
 
 class DesktopBackend:
@@ -585,6 +591,7 @@ class DesktopBackend:
     another app, the Dock, the menu bar or a system dialog."""
 
     kind = "desktop"
+    hide_pid: int | None = None  # the caption over the desktop (sky/overlay.py), set by the computer: no frame shows it
 
     def __init__(self, only_pid: int | None = None):
         self.only_pid = only_pid or (int(os.environ["SKY_DESKTOP_ONLY"]) if os.environ.get("SKY_DESKTOP_ONLY") else None)
@@ -630,13 +637,27 @@ class DesktopBackend:
         self._output = _StreamOutput.new()
         self._output.on_sample = self._on_sample
         self._output.on_stop = self._on_capture_stopped
-        flt = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, [])
+        hidden = windows_of(content.windows(), self.hide_pid)
+        flt = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, hidden)
         self._stream = SCK.SCStream.alloc().initWithFilter_configuration_delegate_(flt, cfg, self._output)
         ok, err = self._stream.addStreamOutput_type_sampleHandlerQueue_error_(self._output, SCK.SCStreamOutputTypeScreen, None, None)
         if not ok:
             raise RuntimeError(f"cannot add stream output: {err}")
         await _completion(self._stream.startCaptureWithCompletionHandler_)
         self._capture_stopped = False
+        if self.hide_pid and not hidden:
+            self._tasks.add(self._loop.create_task(self._hide_later(display)))
+
+    async def _hide_later(self, display) -> None:
+        """Leaves the caption's window out of the frames once it is there: it comes up a moment after capture starts."""
+        for _ in range(HIDE_TRIES):
+            await asyncio.sleep(0.2)
+            content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
+            if hidden := windows_of(content.windows(), self.hide_pid):
+                flt = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, hidden)
+                with contextlib.suppress(RuntimeError):  # capture stopped meanwhile: its restart leaves the window out
+                    await _completion(self._stream.updateContentFilter_completionHandler_, flt)
+                return
 
     def _on_sample(self, sample) -> None:
         # Runs on a ScreenCaptureKit queue. Idle frames (nothing changed) carry no image.
