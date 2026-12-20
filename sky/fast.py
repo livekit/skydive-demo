@@ -100,8 +100,11 @@ RECHECK_S = 0.5
 # it holds 1.5 s, then fades over 0.6 s) a change there counts only above OWN_CHANGED: the ring
 # moves its cells by 24-32, a new T7 button by 150. Left out all along, a new button in the same
 # place went unseen (T7); left in, each look at them was a chance to click the ring as a new
-# target. A click on them by coordinates is taken as wait until then.
+# target. A click on them by coordinates is taken as wait until then. Only the cells within
+# OWN_NEAR_PX (x, y) of where the click landed are its own, the ring and a typical button: a button
+# that jumps when hit (S8b) is new somewhere else, and was refused as the click's own until it jumped again.
 OWN_GATHER_S = 0.4
+OWN_NEAR_PX = 64, 32
 OWN_S = 2.3
 OWN_CHANGED = 60
 # A repeating goal's click decided on a frame older than this is not sent: on a still screen the newest
@@ -263,13 +266,28 @@ def _grow(cells: np.ndarray) -> np.ndarray:
     return out
 
 
+def _cell(x: float, y: float, shape: tuple[int, int]) -> tuple[int, int]:
+    """The (row, column) of a 0-1000 point."""
+    return min(int(y / 1000 * shape[0]), shape[0] - 1), min(int(x / 1000 * shape[1]), shape[1] - 1)
+
+
 def _hits(line: str, cells) -> bool:
     """Whether a "click X Y" line lands on or next to one of these cells (a bool array over the screen)."""
     m = re.fullmatch(r"click (\d+) (\d+)", line)
     if not m or not isinstance(cells, np.ndarray):
         return False
-    r, c = (min(int(int(v) / 1000 * n), n - 1) for v, n in ((m[2], cells.shape[0]), (m[1], cells.shape[1])))
+    r, c = _cell(int(m[1]), int(m[2]), cells.shape)
     return bool(cells[max(r - 1, 0):r + 2, max(c - 1, 0):c + 2].any())
+
+
+def _near(at: list[float] | None, shape: tuple[int, int]) -> np.ndarray:
+    """The cells within OWN_NEAR_PX of where a click landed (0-1000); all of them for a command that clicked nowhere."""
+    if not at:
+        return np.ones(shape, bool)
+    near = np.zeros(shape, bool)
+    (r, c), dx, dy = _cell(*at, shape), *(px // CELL for px in OWN_NEAR_PX)
+    near[max(r - dy, 0):r + dy + 1, max(c - dx, 0):c + dx + 1] = True
+    return near
 
 
 class FastExecutor:
@@ -375,7 +393,7 @@ class FastExecutor:
             diff = np.abs(th - seen["th"])
             if (own := seen["own"]) and th.shape == own["cells"].shape and ts - own["t0"] < OWN_S:
                 if ts - own["t0"] < OWN_GATHER_S:  # the first frame after the click can come before all of it shows
-                    own["cells"] |= _grow(np.abs(th - own["ref"]) > MOVED)
+                    own["cells"] |= _grow(np.abs(th - own["ref"]) > MOVED) & own["near"]
                     own["after"] = th
                 changed = bool((diff[own["cells"]] > OWN_CHANGED).any())
                 counts &= ~own["cells"]
@@ -396,7 +414,7 @@ class FastExecutor:
         # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
         # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
         after, seen, recheck = self._settled, None, 0.0
-        acted, own, decided_on = time.time(), None, None
+        acted, own, decided_on, landed = time.time(), None, None, None
         newer = None  # a frame that showed a change while the model looked at an older one
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
@@ -411,8 +429,8 @@ class FastExecutor:
                     return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
-                cells = _grow(np.abs(th - decided_on) > MOVED)
-                own = ({"cells": cells, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
+                cells, near = _grow(np.abs(th - decided_on) > MOVED), _near(landed, th.shape)
+                own = ({"cells": cells & near, "near": near, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
                        if cells.mean() <= 0.1 else None)  # else a new page
                 if own:
                     # What is new here is the click's own doing: asked about it, the model clicked its
@@ -508,7 +526,7 @@ class FastExecutor:
                 seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": False, "own": own}
                 after, recheck = ts, ts + RECHECK_S
                 continue
-            acted, seen, decided_on = time.time(), None, th
+            acted, seen, decided_on, landed = time.time(), None, th, out.get("at")
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             # By any id: a list that draws its buttons anew gives them new ids each time (verify7: tcal's "1" four times).
             if not repeat and len(history) >= REPEATS and len({re.sub(r"#\d+", "#", h) for h in history[-REPEATS:]}) == 1:

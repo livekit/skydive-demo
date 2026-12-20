@@ -326,6 +326,52 @@ def test_new_target_in_the_last_ones_place_is_clicked(monkeypatch):
     assert len(sent) >= 2 and 0.7 < sent[1] < 0.8, sent
 
 
+@pytest.mark.parametrize("then, second", [("click 800 800", True), ("click 100 100", False)])
+def test_a_button_that_jumps_when_hit_is_clicked_where_it_went_but_the_ring_is_not(monkeypatch, then, second):
+    # S8b: the hit button comes back elsewhere at once, and was refused as the click's own until it jumped again.
+    sent: list[tuple[float, list[str]]] = []
+    t0 = time.time()
+
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+        await asyncio.sleep(0.02)
+        line = "click 100 100" if not sent else then
+        return fast.Step(line, line, time.time(), None, time.time())
+
+    async def send(lines, frame_ts):
+        sent.append((time.time() - t0, lines))
+        return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0},
+                "at": [100, 100]}
+
+    def thumb(frame):  # 16 px cells of a 1280x800 screen: the button at (100, 100) until hit, then the ring there
+        th = np.zeros((50, 80))
+        th[5, 8] = 30.0 if sent else 200.0
+        th[40, 64] = 200.0 if sent else 0.0
+        return th
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    monkeypatch.setattr(fast, "thumb", thumb)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", send)
+        ex.http = object()
+
+        async def frames():
+            while True:
+                ex.offer(None, time.time())
+                await asyncio.sleep(0.01)
+        feeder = asyncio.create_task(frames())
+        task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
+        await asyncio.sleep(0.6)
+        ex.stop()
+        await task
+        feeder.cancel()
+    asyncio.run(main())
+    if second:
+        assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.3, sent
+    else:
+        assert len(sent) == 1, sent
+
+
 def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
     # T7: the target came while the model looked at an older frame, and waited ~110 ms for that answer.
     sent: list[tuple[float, list[str]]] = []

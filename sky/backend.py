@@ -168,6 +168,8 @@ class DoublePress:
 
 
 class Backend(Protocol):
+    clicked_at: tuple[float, float] | None  # frame pixels where a click pressed, set by execute, cleared by the client
+
     async def start(self, on_frame: OnFrame, on_user_input: OnUserInput) -> None:
         """Begin capture. Call on_frame on every screen change (and at least once a second),
         and on_user_input for every real user mouse or key event ("stop" for Esc twice)."""

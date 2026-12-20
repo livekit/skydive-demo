@@ -1097,6 +1097,7 @@ class DesktopBackend:
                     allow = None if key else allow
                     if page and chain and chain[0]["role"] == "AXPopUpButton":
                         return await self._focus_dropdown(chain[0])
+                    self.clicked_at = target[1]
                     self._button(x, y, n)
                 return f"{done} {what}"
             case "type":
