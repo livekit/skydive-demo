@@ -98,6 +98,17 @@ HARMLESS_ICON = (
     r")( icon| button| symbol| sign| tool)?")
 # A close or an x in a row of a list or table may take the row away: it asks.
 CLOSES = r"((the|an?) )?(close|x|cross)( icon| button| symbol| sign)?"
+# What a click on a canvas may also be read as and run: a drawing app's blank area, a drawn shape, or text being typed
+# (Excalidraw: the text tool, then a click on the canvas). Only on a canvas: an icon read as blank or as an arrow asks.
+DRAWN = (
+    r"((the|an?) )?("
+    r"((blank|empty|plain|white|light|gray|grey|dotted|grid|lined) ?)+(area|space|canvas|background|page|paper|board|region)?"
+    r"|canvas|whiteboard|drawing area|nothing"
+    r"|((red|blue|green|black|gray|grey|hand[- ]?drawn|drawn|outlined|dashed|thin|thick|small|large) )*"
+    r"(rectangle|square|box|circle|ellipse|oval|triangle|diamond|line|arrow|curve|stroke|sketch|drawing|shape|scribble"
+    r"|doodle|clock( face| hand)?|tick marks?)"
+    r"|text|text box|text cursor|cursor|caret|typing"
+    r")")
 
 
 def named(name: str) -> bool:
@@ -130,6 +141,12 @@ def drag_risk(what: str, start: str | None, end: str | None) -> str | None:
     if start:
         return f"drag from {place(start)}" + (f" onto {place(end)}" if end else "")
     return f"drag {what + ' ' if what else ''}onto {place(end)}"
+
+
+def canvas_risk(reading: str) -> str | None:
+    """What a click on a canvas would set off, by what the executor's model reads under the pointer: nothing for a
+    reading on DRAWN or on the harmless list."""
+    return None if re.fullmatch(DRAWN, fold(reading).strip().lower()) else icon_risk(reading)
 
 
 class NeedsOK(Exception):

@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
 from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame,
-                      OnUserInput, described_risk, drag_risk, icon_risk, named)
+                      OnUserInput, canvas_risk, described_risk, drag_risk, icon_risk, named)
 from .marks import PAGE_INIT_JS, PAGE_JS, strokes
 from .protocol import Command
 
@@ -85,7 +85,8 @@ SPY_JS = """
 })();
 """
 
-CANVAS = "click on a picture the page draws (a canvas), which this computer cannot read"
+CANVAS_CLICK = "click on a picture the page draws (a canvas)"
+CANVAS = CANVAS_CLICK + ", which this computer cannot read"
 
 # The safety rules, judged on the element itself: what a click on it, or a key while it has focus,
 # would set off, or null. Runs in the element's own frame.
@@ -810,13 +811,18 @@ class BrowserBackend:
                             f"pick one with click \"<option>\" (do not press enter)")
                 if not allow:
                     self.held(hit["node"], (x, y + BAR))
-                # Read once the pointer is on it, before the ring is drawn over it, and not on the user's yes to it.
-                if hit["nameless"] and hit["drawn"] and not hit["key"] and hit["iconKey"] != allow:
+                # Read once the pointer is on it, before the ring is drawn over it, and not on the user's yes to it;
+                # so is a canvas, whose page draws its buttons where nothing can read them but a look.
+                if (hit["nameless"] and hit["drawn"] and not hit["key"] and hit["iconKey"] != allow
+                        or hit["risk"] == CANVAS and hit["key"] != allow):
                     reading = await self._look(x, y)
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key, risk = hit["key"], hit["risk"]
-            if not key and hit["nameless"]:  # no name: its words decide, and its looks where it is drawn
+            if risk == CANVAS and reading:  # its looks decide, as an icon's: a blank area, a shape or the harmless list runs
+                risk = (why := canvas_risk(reading)) and f"{CANVAS_CLICK}, {why}"
+                key = risk and key
+            elif not key and hit["nameless"]:  # no name: its words decide, and its looks where it is drawn
                 key = hit["iconKey"]
                 if key != allow:
                     why = hit["drawn"] and icon_risk(reading, hit["rowed"])

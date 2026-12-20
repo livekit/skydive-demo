@@ -72,7 +72,8 @@ MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The com
                        'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
 READ = ("You name what is in the middle of a small piece of a computer screen: the button or icon there, in one to "
-        "three words, for example: trash can, scissors, next month, bold.")
+        "three words, for example: trash can, scissors, next month, bold; a button with words on it by its words. Where "
+        "there is none, what is there, for example: blank area, rectangle, text.")
 LOCATE = """You find one thing on a screenshot of a computer screen. Reply with exactly one line: click X Y at its middle, X/1000 across and Y/1000 down the screenshot, then in quotes what it is or does in one to three words, for example: click 512 88 "next month". If it is not on the screen, reply: none"""
 
 SETTLE_S = 0.06

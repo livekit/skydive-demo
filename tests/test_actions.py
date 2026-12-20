@@ -13,8 +13,9 @@ import Quartz as Q
 
 from sky import desktop as d
 from sky import text_brain
-from sky.backend import NeedsOK, drag_risk
+from sky.backend import NeedsOK, canvas_risk, drag_risk, icon_risk
 from sky.browser import BAR, H, W
+from sky.browser import CANVAS as CANVAS_ASK
 from sky.protocol import parse_line
 from tests.test_safety import FIRE, Harness
 
@@ -487,6 +488,61 @@ def test_browser_drawing_on_a_canvas_asks_nothing_but_a_drop_on_trash_does(h):
     r = h.act([f"drag {to1000(200, 200)} {to1000(875, 175)}"])
     assert r["status"] == "needs_ok" and r["ask"] == 'drag onto "Move to trash"', r
     assert h.fired() == ["rect 100,100 to 450,350"]
+
+
+# ---- a click on a canvas is read by sight, as an icon with no name ----
+
+@pytest.mark.parametrize("reading, runs", [
+    ("blank white canvas", True), ("empty area", True), ("white", True), ("rectangle", True), ("red circle", True),
+    ("a hand-drawn arrow", True), ("text box", True), ("text cursor", True), ("bold", True), ("zoom in", True),
+    ("a button that says Pay $25", False), ("Pay $25", False), ("shopping cart", False), ("send", False),
+    ("trash can", False), ("up arrow", False), ("delete", False), ("rectangle with Delete", False),
+])
+def test_what_a_canvas_click_may_be_read_as(reading, runs):
+    assert (canvas_risk(reading) is None) == runs
+
+
+def test_an_icon_read_as_blank_or_as_a_shape_still_asks():
+    assert icon_risk("blank area") and icon_risk("arrow") and icon_risk("rectangle")
+
+
+DRAWN_PAY = FIRE + """<canvas id=c width=700 height=500 style="position:absolute;left:50px;top:50px"></canvas>
+<script>const g = c.getContext('2d'); g.fillStyle = '#16a'; g.fillRect(450, 400, 200, 60);
+  g.fillStyle = '#fff'; g.font = '28px sans-serif'; g.fillText('Pay $25', 500, 440);
+  c.addEventListener('click', e => F(e.offsetX >= 450 && e.offsetY >= 400 ? 'paid $25' : 'canvas click'));</script>"""
+PAY_AT, BLANK_AT = (600, 480), (200, 200)
+
+
+def canvas_click(h, at, reading, ok_id=None, lines=None):
+    h.reading = reading
+    try:
+        return h.act(lines or [f"click {to1000(*at)}"], ok_id=ok_id)
+    finally:
+        h.reading = None
+
+
+def test_a_blank_canvas_click_runs_once_read_as_blank(h):
+    h.load("drawn", DRAWN_PAY)
+    h.read_at.clear()
+    r = canvas_click(h, BLANK_AT, "blank white canvas")
+    assert r["status"] == "ok" and h.fired() == ["canvas click"], r
+    assert h.read_at == [(BLANK_AT[0], BLANK_AT[1] + BAR)]  # read once, where the pointer is
+
+
+def test_a_drawn_pay_button_asks_and_runs_once_on_the_yes_without_another_look(h):
+    h.load("drawn", DRAWN_PAY)
+    h.read_at.clear()
+    r = canvas_click(h, PAY_AT, "a button that says Pay $25")
+    assert r["status"] == "needs_ok" and not h.fired(), r
+    assert r["ask"] == 'click on a picture the page draws (a canvas), which looks like "a button that says Pay $25"'
+    yes = canvas_click(h, PAY_AT, "blank white canvas", ok_id=r["ok_id"])  # not read again on the yes
+    assert yes["status"] == "ok" and h.fired() == ["paid $25"] and len(h.read_at) == 1, yes
+
+
+def test_a_canvas_click_with_no_reader_asks_as_before(h):
+    h.load("drawn", DRAWN_PAY)
+    r = canvas_click(h, BLANK_AT, None)
+    assert r["status"] == "needs_ok" and r["ask"] == CANVAS_ASK and not h.fired(), r
 
 
 def test_browser_drag_within_one_button_is_a_click(h):
