@@ -68,7 +68,7 @@ Answer with one JSON decision:
     scroll down 2 | scroll up 1
     open example.com     a website, in the current tab
     back | forward
-  Pick a dropdown option by clicking its text.
+  Pick a dropdown option by clicking its text. An element listed with no name is an icon: click it by what it looks like, e.g. click "the scissors icon" (the computer finds it by sight), never by its number.
 {do}- "look": you must see the screen to decide (an icon, a picture, a layout the list cannot tell): you get a screenshot.
 - "stop": the user wants the work on the screen to stop, in any words.
 - "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done".
@@ -87,6 +87,8 @@ Rules:
 - "Scroll down/up", "go back/forward", "page down/up" and "stop" said alone run by themselves: wait.
 - The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; if the answer was neither, answer it in a few words and end with the same question.
 - After a step: if the request is not done, give the next step; once the screen shows what was asked, wait.
+- The list cannot tell apart same-named buttons on different rows (a "Move to trash" on each email): name the row in a do ('Click "Move to trash" on the email from Mom'), or answer look.
+- Say only what a result or the screen shows: never that something was deleted, sent or done unless it shows.
 - After a step ran on the user's yes, check the screenshot: if it did not go through (an error, a field marked wrong, the form still unsent), say so in a few words.
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
@@ -580,7 +582,8 @@ class TextBrain:
                 self.ran = (d["lines"], time.time(), snap.closed)
         if c.pending and not c.pending["asked"]:
             await self.ask()
-        elif kind == "act" and out.startswith(("ok", "error", "Cut off")):  # a broken line is not retried (verify8)
+        # A broken line ("Not run, bad") is not retried; "Not run: #3 is an icon with no name" says how to go on (verify8).
+        elif kind == "act" and out.startswith(("ok", "error", "Cut off", "Not run:")):
             t = time.time()
             while c.pump.latest_capture <= t and time.time() - t < 1:  # the next decision sees what it did
                 await asyncio.sleep(0.03)

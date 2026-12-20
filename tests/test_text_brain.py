@@ -893,3 +893,25 @@ def test_a_broken_line_or_an_empty_goal_starts_nothing_more(make):
                                           ("Fill in this form and submit it.", True), ("Don't submit it.", False)])
 def test_what_counts_as_asking_for_a_submit(words, asked):
     assert text_brain.asked_risky(words) == asked
+
+
+def test_an_icon_refused_by_number_is_clicked_by_its_look_next(make):
+    """ticon 0/2 (verify8): the agent refuses an unnamed icon by number, and the brain never went on."""
+    def decide(heard, complete, prompt):
+        if "is an icon with no name" in prompt:
+            return {"kind": "act", "lines": ['click "the scissors icon"']}
+        return {"kind": "act", "lines": ["click #3"]} if heard else WAIT
+    c, comp, model, log = make(decide)
+    comp.listed = '#1 button 28,100\n#3 button 116,100\n#13 clickable "intro.mp4" 327,696'
+
+    async def main():
+        await words(c, "Cut the clip at the playhead.", True)
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert lines(comp) == [['click "the scissors icon"']]
+
+
+def test_the_prompt_teaches_rows_icons_and_saying_only_what_shows():
+    """t9reuse picked Bank's then Boss's row; "Deleted." was said when nothing was deleted (verify8 addendum)."""
+    for rule in ('click "the scissors icon"', 'name the row in a do', "Say only what a result or the screen shows"):
+        assert rule in text_brain.SYSTEM
