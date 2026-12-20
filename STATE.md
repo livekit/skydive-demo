@@ -41,6 +41,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+39. After Roy's feedback (12-20 13:40 UTC): stop patch rounds on model behaviour; finish the measurements and write the gaps that need a trained model plainly in the report.
 36. Phase 3 app is native Swift (AppKit + WKWebView), not Electron: node is not installed and downloading it needs Roy's OK; Swift 6.3 and the macOS SDK are already here, and a real .app gets its own permission identity. Switching to Electron costs a node install and a rewrite of the shell (the Python side stays).
 37. The app starts the GPU on launch and stops it on quit (fast_up's own timer is the backstop), so the 200 ms scene works with no extra step; cost ~$4/h only while the app is open.
 35. No seventh fix round. Verifier 6's breaks are edge wordings and shapes inside classes already known (word lists, Gemini's own talk and stop tool); none ran a risky step without a yes, and only the by-design 1.2 s pause let a click land during a stop. Another round would need a new GPU after 02:57 and leave no time for a fresh check before the 04:25 deadline, and late changes risk the stable core (T7 5/5, harness 63/66). They go into the report as open items for DevDay.
