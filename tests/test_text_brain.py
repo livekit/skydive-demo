@@ -667,3 +667,18 @@ def test_the_timeline_keeps_results_short_and_without_the_old_list(make):
     c.brain.note("note: " + "x" * 1000)
     (_, first), (_, second) = c.brain.timeline
     assert first == 'you: act ["open wikipedia.org"] → ok: opened' and len(second) == text_brain.NOTE_CHARS + 1
+
+
+def test_a_list_that_comes_late_does_not_hold_the_decision(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def slow():
+        await asyncio.sleep(1)
+        return "#1 link new"
+    c.elements, c.listed = slow, '#1 link "old"'
+
+    async def main():
+        await words(c, "Open Wikipedia.", True)
+        await asyncio.sleep(0.35)
+    asyncio.run(main())
+    assert '#1 link "old"' in model.calls[0][0] and log.kinds("list_late")

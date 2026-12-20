@@ -117,9 +117,9 @@ async def main() -> None:
     if args.models:
         models = args.models.split(",")
     else:
-        models = sorted((m.name.removeprefix("models/") async for m in await client.aio.models.list()
+        models = sorted([m.name.removeprefix("models/") async for m in await client.aio.models.list()
                          if "flash" in m.name and "generateContent" in (m.supported_actions or [])
-                         and not re.search(r"live|tts|image|audio", m.name)), key=tb._rank)
+                         and not re.search(r"live|tts|image|audio", m.name)], key=tb._rank)
     shots = await screens()
     print("models:", ", ".join(models), "\nlist lines:", {k: v["listed"].count("\n") + 1 for k, v in shots.items()}, flush=True)
     report = {"models": {}}

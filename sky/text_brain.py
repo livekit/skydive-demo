@@ -39,6 +39,7 @@ MID_REQUEST_S = 1.5
 EARLY = {"open", "scroll", "back", "forward", "click", "wait"}  # what words still being spoken may start
 TRANSCRIPTION = "lk.transcription"
 NOTE_CHARS = 300  # a timeline entry's length: each one is read again by every decision
+LIST_S = 0.25  # the element list's wait: a page still loading answers late, and the last list serves meanwhile
 JPEG = images.EncodeOptions(format="JPEG", quality=80)
 SMALL = images.EncodeOptions(format="JPEG", quality=70, resize_options=images.ResizeOptions(
     width=768, height=480, strategy="scale_aspect_fit"))
@@ -81,7 +82,7 @@ def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed:
     user = (f'The user, {"done speaking" if complete else "still speaking"}: "{heard}"' if heard
             else "The user says nothing new.")
     return "\n".join(["Timeline, oldest first:", *(timeline or ["- nothing yet"]), "", f"Now: {status}",
-                      "On the screen (click #id):", listed or "(no list: see the screenshot)", user]
+                      "On the screen (click #id):", listed or "(nothing listed: answer look to see the screen)", user]
                      + (["The screenshot:"] if image else []))
 
 
@@ -325,9 +326,10 @@ class TextBrain:
         if self.interim and c.interim_at > c.final_at and c.heard_all(agent.FINAL_WAIT_S):
             self.interim = ""  # Deepgram drops a final with no words in it ("Uh"): its interim never ends
         snap = Snap(self._words(), self._upto(), not self.interim and not c.talking, time.time())
-        (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), c.elements())
-        if IMAGE == "look" and listed:
-            jpeg = None
+        if IMAGE == "look":
+            jpeg, snap.frame_ts, listed = None, c.pump.latest_capture, await self._listed()
+        else:
+            (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), self._listed())
         self.calls += 1
         t0 = time.time()
         try:
@@ -356,6 +358,13 @@ class TextBrain:
             return
         self.applied, self.judged = seq, max(self.judged, snap.upto)
         await self._apply(seq, d, snap)
+
+    async def _listed(self) -> str:
+        try:
+            return await asyncio.wait_for(self.ctrl.elements(), LIST_S)
+        except TimeoutError:
+            self.log("list_late")
+            return self.ctrl.listed
 
     async def _frame(self) -> tuple[bytes | None, float]:
         pump = self.ctrl.pump
