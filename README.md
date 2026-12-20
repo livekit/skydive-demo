@@ -18,7 +18,7 @@ cd ~/Desktop/livekit/skydive-demo
 
 run.sh opens the voice page (http://localhost:8765) in your own browser. Press "Start talking", allow the mic, and say for example "open Wikipedia and search for WebRTC". The page shows what the agent sees. The Chromium window that pops up is the agent's own: if the voice page is opened there, it moves to your browser. Move the mouse in that window or press Esc twice to take over.
 
-`./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing, and run.sh stops when one is. Run it from Terminal so the grant survives Claude Code updates. To keep Sky inside one app, start it as `SKY_DESKTOP_ONLY=<pid> ./run.sh desktop` (for Chrome: `SKY_DESKTOP_ONLY=$(pgrep -xn "Google Chrome") ./run.sh desktop`): a click, key or scroll that would land on another app, the Dock, the menu bar or a system dialog is refused. Nothing is typed, clicked or opened while the screen is locked. `open URL` types the address into the browser on screen (Cmd-L) rather than opening the default browser.
+`./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing, and run.sh stops when one is. Run it from Terminal so the grant survives Claude Code updates. To keep Sky inside one app, start it as `SKY_DESKTOP_ONLY=<pid> ./run.sh desktop` (for Chrome: `SKY_DESKTOP_ONLY=$(pgrep -xn "Google Chrome") ./run.sh desktop`): a click, key or scroll that would land on another app, the Dock, the menu bar or a system dialog is refused. Nothing is typed, clicked or opened while the screen is locked. `open URL` types the address into the browser on screen (Cmd-L) rather than opening the default browser. Sky's lines and your words float in a small dark caption at the bottom of the screen, over every app and Space (`sky/overlay.py`): a question stays up in amber and chimes once, and a dot says listening, working, asking or stopped. Sky never sees it (its window is left out of the frames) and clicks go through it. `SKY_OVERLAY=0` turns it off.
 
 Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
 
@@ -110,6 +110,7 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 - `sky/agent.py` the LiveKit agent: Gemini Live, screen pump, `act`, `do`, `stop` and `delegate` tools, instant commands, stop and hold.
 - `sky/client.py` the computer: publishes the screen, runs commands, refuses stale ones.
 - `sky/browser.py`, `sky/desktop.py` the two backends. `sky/protocol.py` the command lines.
+- `sky/overlay.py` the caption over the desktop in desktop mode, its own process fed by the computer.
 - `sky/delegate.py` runs Claude Code in the background for the `delegate` tool.
 - `web/` the voice page. `tests/` checks and scripted tasks.
 - `BRIEF.md`, `STATE.md`, `JOURNAL.md`, `REPORT.md` the long-run record.
