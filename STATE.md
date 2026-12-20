@@ -1,6 +1,6 @@
-# #47 LiveKit Skydive demo: running
-Now: worker R round 4 (verifier 8's text-brain breaks: mid-sentence takeover, filler Okay, repeat dropped, unasked fields, executor submit, spoken emails, 400 fallback); verifier 9 re-attacking the merged icon gate. Then final measurements on both brains, decide the default, REPORT by ~16:30 UTC, GPU down 16:45.
-Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
+# #47 LiveKit Skydive demo: done
+Now: handed over to #52 (session repro-skydive-demo, local_3ee455f7) at 14:45 UTC: it owns this directory, the live lock and the agent worker from now. #47's phases 4-5 are in REPORT.md's 12-20 section.
+Next for you: nothing for #47. #52 reproduces OpenAI's launch demo while you rest.
 
 ## Plan
 Phase 4 (12-20 08:45 UTC, Roy's ranked todo 1): clicks land right.
@@ -100,6 +100,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - No desktop series, client or caffeinate left. Series scripts for reruns: out/desktop/series/run_series.sh (full), run_round*.sh (subsets); edit DEADLINE first.
 
 ## Results
+- 12-20 final text-brain runs (out/final): text-std 29/29, first model action p50 -944 ms (17/18 before speech end); text-more 27/30; text-t7 3/3; verifier-8 repro after round 4: 5/14 (fixed: v8next, v8prize; worse: v8never 0/2 opened the page after 'never mind', v8stopmid stop 418-456 ms > 300, v8snake 0/2; v8okay fields right but never submitted). Default-brain final block (live-std/acc/t7 on round 4) was not run: stopped for Roy's session.
+- GPU estimate at handover: ~$125 of $150.
 - GPU tonight for desktop: H100 03:32-05:58 UTC, ~2.4 h at ~$3.95/h ≈ $10; total ≈ $90.
 - Desktop live (lead's own runs, no independent verifier): see REPORT.md 证据 rows marked 桌面 and JOURNAL 04:52-06:00.
 - GPU spend estimate for the whole run ≈ $80 of $150: ≈ $32 by 13:38 UTC (worker I's tally, incl. worker C's $10.22), then H100 at ~$3.95/h from the serve logs' start (file name, UTC) to last write: serve-135801 4.1 h, serve-180152 2.2 h, serve-201324 0.3 h, serve-204215 ~6.2 h (until its 02:57 self-stop) ≈ 12.8 h ≈ $50.
