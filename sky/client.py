@@ -26,7 +26,7 @@ from livekit import api, rtc
 
 from .backend import Frame, NeedsOK
 from .log import EventLog
-from .protocol import INSTANT_LINES, RPC_ACT, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, parse_line
+from .protocol import INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, expand, parse_line
 
 SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
@@ -43,6 +43,15 @@ SPOT_DIFF = 32
 SPOT_SHARE = 0.2
 FRAMES_KEEP_S = 5.0  # the model decides on frames up to a few seconds old
 ASKED_PAINT_S = 0.3
+# An element list is cut here, in the backend's order: each element costs the models ~12 tokens.
+MAX_LISTED = 60
+# A listed element keeps its id while its middle stays within this many frame pixels.
+SAME_PLACE_PX = 4
+
+
+def middle(box: tuple) -> tuple[float, float]:
+    x, y, w, h = box
+    return x + w / 2, y + h / 2
 
 
 class AskAgain(Exception):
@@ -91,6 +100,8 @@ class Computer:
         self._oks: dict[str, dict] = {}
         self._latest: Frame | None = None
         self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
+        self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box)
+        self._ids: dict[tuple[str, str], list[int]] = {}  # (role, name) -> the ids it was listed under
 
     async def start(self, url: str, with_mic: bool) -> None:
         await self.room.connect(url, token("computer", self.room_name, {"backend": self.backend.kind}))
@@ -128,6 +139,7 @@ class Computer:
         lp.register_rpc_method(RPC_STOP, self._rpc_stop)
         lp.register_rpc_method(RPC_HOLD, self._agent_only(self._rpc_hold))
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
+        lp.register_rpc_method(RPC_ELEMENTS, self._agent_only(self._rpc_elements))
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
 
@@ -240,7 +252,7 @@ class Computer:
     async def _rpc_act(self, data: rtc.RpcInvocationData) -> str:
         recv = time.time()
         req = json.loads(data.payload)
-        cid, frame_ts, lines = req["cmd_id"], req.get("frame_ts", recv), req["lines"]
+        cid, frame_ts, lines = req["cmd_id"], req.get("frame_ts", recv), expand(req["lines"])
         self.log("cmd_recv", cmd_id=cid, lines=lines, source=req.get("source"), frame_ts=frame_ts,
                  ready_ts=req.get("ready_ts"), ok_id=req.get("ok_id"))
         results: list[str] = []
@@ -279,6 +291,13 @@ class Computer:
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
+                    if cmd.ref is not None:  # its middle, as a click by point, which must still hit it
+                        if (el := self._listed.get(cmd.ref)) is None:
+                            raise ValueError(f"nothing clicked: no list had #{cmd.ref}; use an id from the newest list")
+                        (cmd.x, cmd.y), cmd.expect = middle(el["box"]), {"role": el["role"], "name": el["name"]}
+                        # The list shows the screen as it was when it was made, newer than the frame the model had
+                        # (an act's result lists the screen its clicks made): nothing there may change after that.
+                        cmd.frame_ts = max(frame_ts, el["at"])
                     if approved and not ok["valid"]:  # an ok_id spent or too late: the held line waits for a new yes
                         e = NeedsOK(ok["ask"])
                         e.allow, e.why = ok["allow"], "that yes was already used or came too late; ask them again"
@@ -287,7 +306,7 @@ class Computer:
                     if cmd.x is not None:
                         g0 = time.perf_counter()
                         moved = self._differs(self._now_at(ok["spot"][0]), ok["spot"][1]) if approved \
-                            else self._spot_changed(cmd.x, cmd.y, frame_ts)
+                            else self._spot_changed(cmd.x, cmd.y, cmd.frame_ts)
                         spot = {"spot_ms": round(1000 * (time.perf_counter() - g0), 2)}
                         if moved and approved:
                             raise AskAgain("the screen at that spot changed since the user was asked; ask them again")
@@ -370,6 +389,32 @@ class Computer:
             self.running.cancel()
         self.log("stop_rpc" if on else "hold_off", reason="hold")
         return "held" if on else "released"
+
+    async def elements(self) -> list[dict]:
+        """The backend's list, cut to MAX_LISTED, each with an id: one listed before with the same role and
+        name, its middle within SAME_PLACE_PX, keeps its id, so an id from an older list still names it."""
+        out, used, at = [], set(), time.time()
+        for e in (await self.backend.elements())[:MAX_LISTED]:
+            e["at"] = at
+            here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"]), [])
+            e["id"] = next((i for i in same if i not in used and max(
+                abs(a - b) for a, b in zip(middle(self._listed[i]["box"]), here)) <= SAME_PLACE_PX), None) or len(self._listed) + 1
+            if e["id"] not in same:
+                same.append(e["id"])
+            used.add(e["id"])
+            self._listed[e["id"]] = e
+            out.append(e)
+        return out
+
+    async def _rpc_elements(self, data: rtc.RpcInvocationData) -> str:
+        """One line per element, as the models read it: #12 button "Next week" 612,88 (its middle, 0-1000)."""
+        fw, fh = self.frame_size
+        lines = []
+        for e in await self.elements():
+            x, y = middle(e["box"])
+            name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
+            lines.append(f'#{e["id"]} {e["role"]}{name} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
+        return "\n".join(lines)
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
         return json.dumps(await self.state())

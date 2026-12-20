@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import time
 import uuid
 from collections import deque
@@ -28,7 +29,7 @@ from livekit.plugins import deepgram, google, silero
 from . import delegate, grammar
 from .fast import FastExecutor, server_url
 from .log import EventLog
-from .protocol import RPC_ACT, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, parse_line
+from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, expand, parse_line
 
 COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
@@ -74,14 +75,16 @@ Never say you are doing something without calling `act` or `do` for it in the sa
 When the user asks you to write or build something, such as a script, a small program or a document, do not do it on the screen: hand it to Claude Code with the `delegate` tool, passing the request in the user's own words with every detail they gave. It works in the background: say in a few words that Claude Code is on it, then keep helping the user with anything else. You will be told when it is done; then tell the user in a sentence or two what it made.
 
 Command lines for `act`, one action per line:
-  click "visible label"      prefer this: the text, placeholder or name of a button, link or field
-  click X Y                  only if there is no label; X and Y are 0-1000 across and down the frame
-  type "text"                types into the focused field
+  click #12                  best: element 12 of the newest element list
+  click "visible label"      the text, placeholder or name of a button, link or field
+  click X Y                  only for what no list has and nothing names; X and Y are 0-1000 across and down the frame
+  type "text"                types into the focused field; type "text" into #3 clicks field 3 first
   press enter | press tab | press cmd+a | press escape
   scroll down 2 | scroll up 1
   open example.com           go straight to a website
   back | forward | wait 500
 To pick from a dropdown, click the option's text directly, e.g. click "Training". Never press enter in a dropdown.
+The frames you see are small and come about once a second, so do not guess places from them. Every act result ends with the element list of the screen after it, one line per thing to click or type into: #id, role, name (none for an icon) and its middle X,Y; `look` gives you the list now. Click by the id: for "show me December 1", find the month's arrow or the date in the list and click its id.
 
 Rules:
 - The user's simple commands "scroll down", "scroll up", "go back" and "go forward" are executed automatically. Never call act or do for them; just continue.
@@ -96,6 +99,8 @@ SILENT = """Nobody hears you: what you say only shows as one line of text on the
 
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
+
+An element listed without a name is an icon: click it by what it looks like, e.g. click "the scissors icon", and the computer finds it on the screen.
 
 For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Grace Hopper" into "Name", type "grace@example.org" into "Email", pick "Workshop" in "Session" and click "Register"'). Include a submit or send step whenever the user asked for it: the computer holds it for their yes. For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Anything with more than one step goes to one `do`, the opening step included, for example do('Open calendar.google.com and click "Next week"'). Use `act` only for a request that is a single command, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later (after "hold on" or "wait", once they say more)."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
@@ -180,6 +185,8 @@ def plain_yes(heard: str, ask: str) -> bool:
 
 
 NO = re.compile(r"\b(no|nope|nah|not|don t|dont|never|cancel|stop|forget it|never mind|leave it)\b")
+# A click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
+UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
 NUDGE = ("If the user's request is not finished, call act or do for the next step now. If it is finished, "
          "say so in a few words.")
 
@@ -343,6 +350,43 @@ class Controller:
         except Exception as e:  # a computer without holds still gets the stop itself
             self.log("hold_rpc_failed", error=str(e))
 
+    async def elements(self) -> str:
+        """The computer's element list now, or "" from a computer that cannot list (an older client)."""
+        try:
+            return await self.ctx.room.local_participant.perform_rpc(
+                destination_identity=COMPUTER, method=RPC_ELEMENTS, payload="", response_timeout=3)
+        except Exception as e:
+            self.log("elements_failed", error=str(e))
+            return ""
+
+    async def on_screen(self) -> str:
+        listed = await self.elements()
+        return f"\nOn the screen now (click #id):\n{listed}" if listed else ""
+
+    async def _by_sight(self, lines: list[str], out: dict) -> dict:
+        """A click by a name nothing on the screen bears ("the scissors icon"): the executor's model finds it on
+        the newest frame, and it is clicked there as a click by point, with that name and what the model reads
+        it as, so a trash can or a paper plane still asks the user first."""
+        lines = expand(lines)  # the computer's results count these
+        i = len(out["results"]) - 1
+        cmd = parse_line(lines[i])
+        if cmd.verb not in ("click", "double") or not cmd.target:
+            return out
+        try:
+            found = await self.fast.locate(cmd.target)
+        except Exception as e:  # a GPU stopped mid-session
+            self.log("locate_failed", error=repr(e))
+            found = None
+        if found is None:
+            out["results"][-1] += f"; nothing on the screen looks like {cmd.target!r} either"
+            return out
+        x, y, reading, ts = found
+        desc = f"{cmd.target} ({reading})" if reading and reading.lower() not in cmd.target.lower() else cmd.target
+        again = await self.send([f"{cmd.verb} {x:.0f} {y:.0f} {shlex.quote(desc)}", *lines[i + 1:]], "model", frame_ts=ts)
+        again["results"] = out["results"][:-1] + [f"nothing is named {cmd.target!r}; found by sight at ({x:.0f}, {y:.0f})",
+                                                  *again["results"]]
+        return again
+
     def ask_user(self) -> str:
         return (f"Not run yet: it needs the user's OK. Ask them exactly: \"Should I {self.pending['ask']}?\" and wait. "
                 "If they say yes, say only \"Okay.\" and nothing more: it runs by itself and you will be told the result; "
@@ -393,6 +437,8 @@ class Controller:
         self.acting = True
         try:
             out = await self.send(lines, "model")
+            if out["status"] == "error" and self.fast and UNNAMED.match(out["results"][-1]):
+                out = await self._by_sight(lines, out)
         finally:
             self.acting = False
         self.result = (time.time(), out["status"])
@@ -407,7 +453,7 @@ class Controller:
         # The model sometimes took a step's result as the end of the request (opened the site,
         # never searched).
         return result + (". Check the new screen and do the next step until the request is done."
-                         if out["status"] == "ok" else "")
+                         if out["status"] == "ok" else "") + await self.on_screen()
 
     async def do(self, goal: str, until_stopped: bool) -> str:
         self.last_act_at = time.time()
@@ -451,7 +497,7 @@ class Controller:
         else:
             news = (f"The executor's result for \"{goal}\": {result}"
                     + ("; do it with act instead" if result.startswith("failed") else "")
-                    + ". Go on with the user's request, or tell them in a few words that it is done.")
+                    + ". Go on with the user's request, or tell them in a few words that it is done." + await self.on_screen())
         self.session.generate_reply(instructions=news)
 
     async def _answer(self, p: dict) -> None:
@@ -713,6 +759,12 @@ class Sky(Agent):
         return await self.ctrl.act(lines)
 
     @function_tool
+    async def look(self) -> str:
+        """List what is on the screen now to click or type into, one line each: #id, role, name (none for an
+        icon) and its middle X,Y (0-1000). Call it when you need an id and have no list since the screen changed."""
+        return await self.ctrl.elements() or "The computer lists nothing here: click by label, or by X Y."
+
+    @function_tool
     async def stop(self) -> str:
         """Stop everything on the screen at once: the executor's steps, also a goal that repeats until
         stopped, and any command still running. Call it whenever the user wants the work to stop."""
@@ -813,7 +865,7 @@ async def entrypoint(ctx: JobContext) -> None:
     pump = ScreenPump(log)
     ctrl = Controller(ctx, log, pump)
     if url := server_url():
-        ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log)
+        ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log, marks=ctrl.elements)
     fast = ctrl.fast
 
     def on_track(track: rtc.Track, pub: rtc.RemoteTrackPublication, p: rtc.RemoteParticipant) -> None:

@@ -13,6 +13,7 @@ from sky import fast
 calls: list[float] = []  # when each model call was made
 histories: list[list[str]] = []  # the history each model call was shown
 systems: list[str] = []  # the system prompt of each model call
+listings: list[str] = []  # the element list each model call was shown
 
 
 @pytest.mark.parametrize("raw,line", [
@@ -21,22 +22,26 @@ systems: list[str] = []  # the system prompt of each model call
     ("open the menu", ""),
     ('type "Ada" into "Full name"', 'click "Full name"\ntype "Ada"'),
     ("click 0.5, 0.3", "click 500 300"),
+    ("click #12", "click #12"),
+    ('click on #7 "Next week"', "click #7"),
+    ('type "Ada" into #3', 'click #3\ntype "Ada"'),
 ])
 def test_normalize(raw, line):
     assert fast.normalize(raw) == line
 
 
 def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
-        thumb=lambda frame: np.random.rand(2, 2) * 255, points: bool = False) -> tuple[str, list[list[str]]]:
+        thumb=lambda frame: np.random.rand(2, 2) * 255, points: bool = False, marks=None) -> tuple[str, list[list[str]]]:
     """Run a goal against scripted model replies; the fake computer answers with the given
     statuses. Frames look new each time unless thumb says otherwise."""
     script, statuses, sent = iter(replies), iter(computer), []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         line = next(script, "wait")
         calls.append(time.time())
         histories.append(list(history))
         systems.append(system)
+        listings.append(marks)
         return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
 
     async def send(lines, frame_ts):
@@ -51,9 +56,10 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
     calls.clear()
     histories.clear()
     systems.clear()
+    listings.clear()
 
     async def main():
-        ex = fast.FastExecutor("http://x", send)
+        ex = fast.FastExecutor("http://x", send, marks=marks)
         ex.http, ex.points = object(), points
 
         async def frames():
@@ -116,7 +122,7 @@ def test_paused_goal_sends_nothing_until_resumed(monkeypatch):
     # The user talks over a one-off goal: its next command waits until they have been heard.
     sent: list[tuple[float, list[str]]] = []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         await asyncio.sleep(0.02)
         line = 'click "Search"' if not history else "done"
         return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
@@ -205,7 +211,7 @@ def test_held_command_keeps_the_goal(monkeypatch):
 def test_retarget_changes_the_goal_of_the_running_loop(monkeypatch):
     goals: list[str] = []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         goals.append(goal)
         await asyncio.sleep(0.02)
         return fast.Step("wait", "wait", time.time(), None, time.time())
@@ -239,7 +245,7 @@ def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, 
     sent: list[list[str]] = []
     tick = iter(range(10**6))
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         await asyncio.sleep(0.03)  # newer frames come meanwhile
         return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
 
@@ -278,7 +284,7 @@ def test_new_target_in_the_last_ones_place_is_clicked(monkeypatch):
     sent: list[float] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         await asyncio.sleep(0.02)
         return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
 
@@ -318,7 +324,7 @@ def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
     sent: list[tuple[float, list[str]]] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         target = jpeg == b"target"
         await asyncio.sleep(0.02 if target else 0.15)
         line = 'click "Go"' if target else "click 10 10"
@@ -358,7 +364,7 @@ def test_a_repeating_goal_does_not_click_from_an_old_frame(monkeypatch):
     sent: list[list[str]] = []
     stamps = iter([time.time() - 1.0] + [time.time() + 0.1 * i for i in range(1, 10**4)])
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
         return fast.Step('click "Hello"', 'click "Hello"', time.time(), None, time.time())
 
     async def send(lines, frame_ts):
@@ -392,3 +398,59 @@ def test_server_url_is_read_per_session_from_fast_up_file(tmp_path, monkeypatch)
     url.write_text("")
     assert fast.server_url(url) is None
     assert fast.server_url(tmp_path / "none") == "https://old.modal.host"
+
+
+LIST = '#1 button "Previous month" 20,60\n#2 button 60,60'
+
+
+def test_a_one_off_goal_sees_the_element_list_and_clicks_by_id(monkeypatch):
+    asked = []
+
+    async def marks():
+        asked.append(time.time())
+        return LIST
+    out, sent = run(monkeypatch, ["click #1", "done"], [], repeat=False, marks=marks)
+    assert sent == [["click #1"]] and out.startswith("done")
+    assert listings == [LIST, LIST] and set(systems) == {fast.MARKS} and len(asked) == 2
+    assert "click #12" in fast.MARKS and "click #12" not in fast.SYSTEM
+
+
+@pytest.mark.parametrize("listed", ["", None])
+def test_without_a_list_the_prompt_is_as_before(monkeypatch, listed):
+    async def marks():
+        return listed
+    run(monkeypatch, ["done"], [], repeat=False, marks=marks if listed is not None else None)
+    assert systems == [fast.SYSTEM] and listings == [""]
+
+
+def test_a_repeating_goal_gets_no_list(monkeypatch):
+    async def marks():
+        pytest.fail("listed for a repeating goal")
+    run(monkeypatch, ["wait"], [], repeat=True, marks=marks)
+    assert systems and set(listings) == {""}
+
+
+def test_the_list_comes_after_the_screenshot():
+    text = [c for c in fast.messages(b"", "goal", [], fast.MARKS, LIST)[1]["content"] if c["type"] == "text"]
+    assert text[-1]["text"] == f"Elements on the screen:\n{LIST}\nNext command:"
+    assert fast.messages(b"", "goal", [])[1]["content"][-1]["text"] == "Next command:"
+
+
+@pytest.mark.parametrize("raw,found", [
+    ('click 512 88 "trash can"', (512.0, 88.0, "trash can", 7.0)),
+    ("click(512, 88)", (512.0, 88.0, "", 7.0)),
+    ("none", None),
+])
+def test_locate_finds_a_point_and_reads_what_is_there(monkeypatch, raw, found):
+    seen = {}
+
+    async def step(http, url, jpeg, goal, history, model, max_tokens=20, system=fast.SYSTEM, marks=""):
+        seen.update(goal=goal, system=system)
+        return fast.Step(fast.normalize(raw), raw, time.time(), None, time.time())
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: b"")
+    ex = fast.FastExecutor("http://x", None)
+    ex.http = object()
+    ex.offer(None, 7.0)
+    assert asyncio.run(ex.locate("the trash icon")) == found
+    assert seen == {"goal": "find the trash icon", "system": fast.LOCATE}

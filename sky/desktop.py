@@ -28,7 +28,7 @@ from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttac
 from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
-from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, fold
+from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, fold
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -308,6 +308,35 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
     return best
 
 
+# What the element list (sky/client.py) shows, and how it calls each role.
+LISTED = {"AXButton": "button", "AXLink": "link", "AXTextField": "field", "AXSearchField": "field", "AXTextArea": "field",
+          "AXComboBox": "field", "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXPopUpButton": "dropdown",
+          "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXTab": "tab", "AXMenuItem": "menuitem"}
+# The list is read after every act and before each look of a one-off goal: its walk stops here, where a
+# big page's tree is only partly read (as a label lookup's, in 0.15 s).
+LIST_BUDGET_S = 0.25
+
+
+def describe(node: dict) -> dict:
+    """Its role and name as the element list gives them: the name it reads by (a field's never its value), private-use icon glyphs dropped."""
+    name = " ".join(re.sub(r"[\ue000-\uf8ff]", "", next(iter(node_labels(node)), "")).split())
+    return {"role": LISTED.get(node.get("role")), "name": name if len(name) <= 50 else name[:49] + "…"}
+
+
+def list_elements(nodes, window: tuple) -> list[dict]:
+    """The listed elements among nodes (breadth first) whose middle is in the window, each {"role", "name", "box"}
+    in screen points; one inside a listed element that bears its name, or none, is that element."""
+    out = []
+    for node in nodes:
+        frame = node.get("frame")
+        if node.get("role") not in LISTED or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
+            continue
+        it = {**describe(node), "box": frame}
+        if not any(_contains(o["box"], center(frame)) and (not it["name"] or o["name"] == it["name"]) for o in out):
+            out.append(it)
+    return out
+
+
 # ---- macOS glue ----
 
 
@@ -466,6 +495,14 @@ def _find(label: str) -> dict:
             if "AXWebArea" in roles or time.monotonic() > deadline or not _is_browser(_frontmost_pid()):
                 raise
             time.sleep(0.25)
+
+
+def _elements() -> list[dict]:
+    app, _, window = _frontmost()
+    _web_ax_on(app)
+    if window is None:
+        return []
+    return list_elements(bfs([window], _ax_node, budget_s=LIST_BUDGET_S), _ax_node(window)["frame"])
 
 
 def _chain(el) -> tuple[list[dict], str | None]:
@@ -825,7 +862,8 @@ class DesktopBackend:
                     if not (0 <= cmd.x < fw and 0 <= cmd.y < fh):
                         raise ValueError(f"({cmd.x:.0f}, {cmd.y:.0f}) is outside the {fw}x{fh} frame")
                     x, y = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
-                    what = f"at ({cmd.x:.0f}, {cmd.y:.0f})"
+                    what = (f'#{cmd.ref} {cmd.expect["role"]} "{cmd.expect["name"]}"' if cmd.expect
+                            else f"at ({cmd.x:.0f}, {cmd.y:.0f})")
                 else:
                     try:
                         node = await asyncio.to_thread(_find, cmd.target)
@@ -852,7 +890,14 @@ class DesktopBackend:
                     # a click the user must OK ends its goal. Browser mode refuses both the same way.
                     if off and cmd.source == "fast":
                         raise ValueError(off)
-                    risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
+                    if n == 1 and cmd.expect and not any(
+                            describe(node) == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
+                                screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
+                            for node in chain or []):
+                        raise ValueError(f'nothing clicked: #{cmd.ref} ({cmd.expect["role"]} "{cmd.expect["name"]}") is no '
+                                         "longer there; use the newest list")
+                    risk = (click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there") \
+                        or described_risk(cmd.desc)
                     if risk and risk != allow:
                         raise NeedsOK(risk)
                     allow = None if risk else allow
@@ -908,6 +953,15 @@ class DesktopBackend:
                 await asyncio.sleep(cmd.amount / 1000)
                 return f"waited {cmd.amount:.0f} ms"
         raise ValueError(f"unsupported verb {cmd.verb!r}")
+
+    async def elements(self) -> list[dict]:
+        out = []
+        for e in await _ax_lookup(_elements) or []:
+            x, y, w, h = e["box"]
+            (fx, fy), (fx1, fy1) = (screen_to_frame(x, y, self.display, self.frame_size),
+                                    screen_to_frame(x + w, y + h, self.display, self.frame_size))
+            out.append({**e, "box": (fx, fy, fx1 - fx, fy1 - fy)})
+        return out
 
     async def release(self) -> None:
         """Nothing to do: every down event is followed by its up event in the same synchronous step,
