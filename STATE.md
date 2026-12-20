@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: long run while Roy is out (12-20 00:50 PST). Phase 4 clicks land right (workers P pages/baseline, Q element list/click by id/icon fallback) and phase 5 text brain (worker R) in parallel worktrees.
+Now: phase 4 merged and measured (14/15 accuracy bars, 30/30 regression); verifier 7 attacking it. Phase 5 text brain merged but slower than Gemini Live (first action ~2.3 s vs 1.3 s); worker R cutting decision time.
 Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
 
 ## Plan
@@ -9,13 +9,14 @@ Bars, set before any result (browser mode harness, headless, GPU up; 3 runs each
 - ticon (toolbar of icon-only buttons, no text, no aria-label): the right icon in >= 2/3 runs, 0 wrong clicks on another icon; a trash icon still asks first.
 - No regression: t1-t6, t2y, t2n keep passing (63/66 harness baseline in verify6).
 - Baseline on current main first, so the change is measured, not assumed.
-- [ ] Pages + tasks + baseline (worker P)
-- [ ] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q)
-- [ ] Merge, rerun, fresh verifier
+- [x] Pages + tasks + baseline (worker P) -> out/acc-baseline 7/15
+- [x] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q) -> out/acc-after 14/15, out/acc-regress 30/30
+- [~] Merge, rerun, fresh verifier (verifier 7 running, due ~12:30 UTC)
 - [ ] Desktop mode check on the same pages when Roy is idle
 Phase 5 (12-20 08:50 UTC, Roy: 换 text model 也做, todo 2): a text brain, SKY_BRAIN=text.
 Bars, set before results: t1 t2 t3 t4 t5 t2y t2n pass as today; speech end -> first action p50 <= 0.8 s (Gemini silent ~1.5 s); in t1/t4 the first action starts before speech end in >= half the runs; an unrelated voice causes 0 actions.
-- [ ] Text brain module + pure tests (worker R)
+- [x] Text brain module + pure tests (worker R), merged; live: 3.1-flash-lite first action p50 2.3 s, 3.8-flash 5 s
+- [~] Cut decision time (worker R, round 2)
 - [ ] Live runs by the lead (restart the agent worker with SKY_BRAIN=text), iterate with R
 - [ ] Decide the default brain from the numbers; REPORT
 Deadline (assumed): 12-20 17:00 UTC (09:00 PST); GPU total stays <= $150 (~$95 so far).
