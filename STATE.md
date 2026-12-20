@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: rest of the desktop series (smoke, t4, t5 t6, t2y t2n, record) since 04:50 UTC; worker V (worktree) diagnosing t1 1/3, t2 0/3, t4, t7 75.8% clicked from the 04:22 rerun.
+Now: desktop round 3 passed every voice task (t1-t5, t2y, t2n, probes 14/14); T7 desktop still short (p50 208, clicked 89%, one run lost to a stray click). Worker W on T7; then live t7 x3 before the GPU stops ~06:32, then REPORT.
 Next for you: nothing (Roy is away; he said fix and test it yourself).
 
 ## Plan
