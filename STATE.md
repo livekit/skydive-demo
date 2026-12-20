@@ -15,6 +15,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+32. Worker S's 8 choices accepted; notable: the ask-again bar applies only to yes tasks (asking again after "No, not yet." would nag); the T1-T6 question bar also counts Sky's own "?" sentences; new bars proven on 241 saved runs offline instead of live lock time.
 31. Verifier 5 (78/78 harness bars, T7 14/14) broke 7 things; one more fix round (Q, R, S) to 01:00 UTC and a short verifier 6 to 02:35, because ~5 h remain and two breaks (stop right after a request, animated targets never clicked) would show in a live demo. Skipping it costs: the report lists them as open.
 30. Worker N's 9 choices accepted; notable: a yes is bound to the label plus the row's full text; a refused yes keeps its ok_id and is asked again; accept, agree and allow now ask too, so cookie and OAuth consent buttons need a yes (safer, slightly chattier).
 29. Worker O's 11 choices accepted; notable: the answer is decided after 1.5 s of quiet (a 0.9 s spoken pause measures ~1.2 s at the mic), costing ~0.75 s before a confirmed submit; a hold is taken at every speech onset while work runs and re-sent every 2 s; wait words keep it; Sky says at most "Okay." after a yes until the computer's result.

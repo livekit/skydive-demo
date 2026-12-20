@@ -42,3 +42,4 @@
 - ~22:05 UTC lead: worker O done (STATE Results, Decision 29). Waiting on N; verifier 5 brief next.
 - ~22:05 UTC lead: worker N done (STATE Results, Decision 30); its README safety patch applied. Launching verifier 5.
 - 23:35 UTC lead: verifier 5 done (report saved to out/verify5/REPORT.md, c52601a). Fix round 6 launched: Q (agent.py, grammar.py), R (browser.py, backend.py, client.py, desktop.py), S (harness). Decision 31.
+- 00:23 UTC lead: worker S done (3d64a72, 7c91cf7): six new bars (t7quickstop, t7nostop/t7okstop, t2ythanks/t9mergeit + ask-again, Okay-until-result in every confirm task, no needless question in t1-t6, t7dot); re-judged 241 saved runs: all v5 breaks caught, 0 false fails in 142 older runs. pytest 493 passed. S's 8 choices accepted (Decision 32).
