@@ -1,0 +1,1 @@
+- 15:12 UTC lead: #47 handed over at 14:45. Scenes extracted from the video's captions and stills (SCENES.md). BRIEF, STATE with pass bars written. Tracker #52 added under 进行中. Workers A-D starting in worktrees under ../wt/.
