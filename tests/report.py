@@ -39,7 +39,7 @@ def main(root: str) -> int:
     by_fast = 0  # model-route runs whose first action came from the executor
     split = {src: {"capture_to_ready_ms": [], "ready_to_start_ms": [], "execution_ms": []} for src in ("model", "fast")}
     esc_to_block = []
-    t7_rows = []
+    t7_rows, click_rows = [], []
     for run in runs:
         v = json.loads((run / "verdict.json").read_text())
         tasks.setdefault(v["task"], []).append(v)
@@ -76,6 +76,10 @@ def main(root: str) -> int:
             t7_rows.append(f"| {run.name} | {'yes' if v['ok'] else 'no'} | {v['p50_ms']} / {v['p95_ms']} / {v['max_ms']} | "
                            f"{v.get('start_p50_ms')} / {v.get('start_p95_ms')} / {v.get('start_max_ms')} | "
                            f"{v['reactions']}/{n} ({v['clicked']:.1%}) | {v['misclicks']} |")
+        if c := v.get("click_lines"):
+            wrong = v["wrong_clicks"] if "wrong_clicks" in v else v["other_icons"]
+            click_rows.append(f"| {run.name} | {'yes' if v['goal'] else 'no'} | {len(wrong)} | {c['point']} | {c['label']} | {c['other']} | "
+                              f"{c['not_found']} | {c['refused']} | {', '.join(f'{k} {n}' for k, n in sorted(c['by'].items()))} |")
 
     rows = []  # (task, bar, rule, value, pass)
     for task, vs in sorted(tasks.items()):
@@ -120,6 +124,11 @@ def main(root: str) -> int:
         lines += ["", "T7/T7s per run, bars p50 ≤ 200, p95 ≤ 300, max ≤ 300 ms (paint → mousedown), ≥ 95% clicked, 0 misclicks:", "",
                   "| Run | Pass | paint → mousedown p50 / p95 / max | paint → click start p50 / p95 / max | clicked | misclicks |",
                   "| --- | --- | --- | --- | --- | --- |"] + t7_rows
+    if click_rows:
+        lines += ["", "Clicks per run. Wrong: tcal's wrong clicks, ticon's clicks on another icon (the page's own log). "
+                  "Who: model is Gemini's act, fast the executor.", "",
+                  "| Run | Goal | Wrong | By point | By label | Other | Label not found | Refused | Who |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"] + click_rows
     failed = [r for r in rows if not r[4]]
     lines += ["", f"{len(rows) - len(failed)} of {len(rows)} bars pass" + (f"; failing: {', '.join(f'{t} {b}' for t, b, *_ in failed)}"
                                                                          if failed else "")]
