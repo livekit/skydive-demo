@@ -617,10 +617,10 @@ def quiet(backend, monkeypatch):
     return backend
 
 
-def lookups(monkeypatch, at=None, focus=None, off=None):
+def lookups(monkeypatch, at=None, focus=None, off=None, page=False):
     async def fake(fn, *args):
         if fn is d._chain_at:
-            return (at, off) if at or off else None
+            return (at, off, page) if at or off else None
         return focus
     monkeypatch.setattr(d, "_ax_lookup", fake)
 
@@ -676,17 +676,18 @@ def chain_at(monkeypatch, chain, top, browser):
     return d._chain_at(1, 1)
 
 
-@pytest.mark.parametrize("chain,top,browser,off", [
-    ([BACK, {"role": "AXToolbar"}], "AXWindow", True, CHROME),  # the toolbar or tab strip
-    ([{"role": "AXMenuBarItem", "title": "Apple"}, {"role": "AXMenuBar"}], "AXApplication", True, CHROME),
-    ([], None, True, CHROME),  # gone mid-walk, or no parent: not the page either
-    ([], "AXWebArea", True, BACKGROUND),  # a click there needed the user's OK, which ended a repeating goal
-    ([BUTTON], "AXWebArea", True, None),
-    ([BUTTON] * d.CHAIN_DEPTH, None, True, None),  # cut off deep inside a page
-    ([BACK], "AXWindow", False, None),  # another app's own buttons are its UI
+@pytest.mark.parametrize("chain,top,browser,off,page", [
+    ([BACK, {"role": "AXToolbar"}], "AXWindow", True, CHROME, False),  # the toolbar or tab strip
+    ([{"role": "AXMenuBarItem", "title": "Apple"}, {"role": "AXMenuBar"}], "AXApplication", True, CHROME, False),
+    ([], None, True, CHROME, False),  # gone mid-walk, or no parent: not the page either
+    ([], "AXWebArea", True, BACKGROUND, True),  # a click there needed the user's OK, which ended a repeating goal
+    ([BUTTON], "AXWebArea", True, None, True),
+    ([BUTTON] * d.CHAIN_DEPTH, None, True, None, True),  # cut off deep inside a page
+    ([BUTTON] * d.CHAIN_DEPTH, None, False, None, False),  # deep inside another app's own UI
+    ([BACK], "AXWindow", False, None, False),  # another app's own buttons are its UI
 ])
-def test_chain_at_tells_a_browsers_own_controls_from_its_page(monkeypatch, chain, top, browser, off):
-    assert chain_at(monkeypatch, chain, top, browser) == (chain or None, off)
+def test_chain_at_tells_a_browsers_own_controls_from_its_page(monkeypatch, chain, top, browser, off, page):
+    assert chain_at(monkeypatch, chain, top, browser) == (chain or None, off, page)
 
 
 def test_chain_says_where_it_stopped(monkeypatch):
@@ -744,6 +745,41 @@ def test_click_on_a_dropdown_focuses_it_without_opening_its_menu(quiet, monkeypa
     out = asyncio.run(quiet.execute(parse_line('click "Choose a track"')))
     assert focused == [("popup", "AXFocused", True)] and 'click "<option>"' in out
     assert not hasattr(quiet, "moved")
+
+
+def test_point_click_on_a_page_dropdown_focuses_it_without_opening_its_menu(quiet, monkeypatch):
+    # t2-214235: the executor's "click 499 680" hit the dropdown it had just focused by label, its native
+    # menu opened, and seven click "Training" found only Chrome's menus.
+    lookups(monkeypatch, at=[POPUP, {"role": "AXGroup", "children": []}], page=True)
+    focused = []
+    monkeypatch.setattr(d.AS, "AXUIElementSetAttributeValue", lambda el, attr, v: focused.append((el, attr, v)))
+    for line in ("click 499 680", "double 499 680"):
+        cmd = parse_line(line)
+        cmd.source = "fast"
+        out = asyncio.run(quiet.execute(cmd))
+        assert out.startswith('focused the dropdown "Track" without opening it') and 'click "<option>"' in out
+    assert focused == [("popup", "AXFocused", True)] * 2
+
+
+def test_point_click_on_a_dropdown_still_passes_the_click_checks(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**POPUP, "value": "Delete my account"}], page=True)
+    monkeypatch.setattr(d.AS, "AXUIElementSetAttributeValue", lambda *a: pytest.fail("focused"))
+    with pytest.raises(NeedsOK, match="Delete my account"):
+        asyncio.run(quiet.execute(parse_line("click 499 680")))
+    lookups(monkeypatch, at=[POPUP], off=CHROME)
+    cmd = parse_line("click 499 680")
+    cmd.source = "fast"
+    with pytest.raises(ValueError, match="browser's own toolbar"):
+        asyncio.run(quiet.execute(cmd))
+
+
+def test_point_click_on_a_dropdown_outside_a_page_clicks_it(quiet, monkeypatch):
+    lookups(monkeypatch, at=[POPUP], page=False)  # a browser's own popup button for the voice model, another app's
+    monkeypatch.setattr(d.AS, "AXUIElementSetAttributeValue", lambda *a: pytest.fail("focused"))
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    assert asyncio.run(quiet.execute(parse_line("click 499 680"))) == "clicked at (499, 680)"
+    assert clicked == [(499.0, 680.0, 1)]
 
 
 def chooser(quiet, monkeypatch, value_after):
