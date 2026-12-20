@@ -424,6 +424,11 @@ def _owner_at(x: float, y: float) -> int | None:
     return None if err or el is None else _pid(el)
 
 
+def _on_voice_page(pid: int) -> bool:
+    window = _ax(AS.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    return window is not None and re.match(r"Sky( [-\u2013\u2014] |$)", _ax(window, "AXTitle") or "") is not None
+
+
 def _is_browser(pid: int) -> bool:
     """The app opens web pages: http is among the URL schemes its Info.plist claims."""
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
@@ -844,6 +849,9 @@ class DesktopBackend:
                 if pid is not None and _is_browser(pid):
                     # In the browser on screen, the way a person does it, rather than in the default
                     # browser, which may be another app and window.
+                    if await asyncio.to_thread(_on_voice_page, pid):
+                        # Typed into this tab, the address would replace the page the user talks on.
+                        self._press("cmd+t")
                     self._press("cmd+l")
                     await asyncio.sleep(0.15)  # in full screen the toolbar slides in first
                     await self._type(cmd.target)

@@ -870,3 +870,20 @@ def test_window_settle_waits_out_a_moment_it_is_wrong(monkeypatch):
     win.problem = lambda: "frontmost app is pid None"
     with pytest.raises(RuntimeError, match="dedicated window not ready: frontmost app is pid None"):
         asyncio.run(win.settle())
+
+
+@pytest.mark.parametrize("title, new_tab", [("Sky", True), ("Sky - Google Chrome", True), ("Wikipedia", False),
+                                            ("Skyscanner", False), (None, False)])
+def test_open_in_a_browser_leaves_the_voice_page_alone(quiet, monkeypatch, title, new_tab):
+    pressed = []
+    monkeypatch.setattr(quiet, "_press", pressed.append)
+
+    async def typed(text):
+        pressed.append(f"typed {text}")
+
+    monkeypatch.setattr(quiet, "_type", typed)
+    monkeypatch.setattr(d, "_frontmost_pid", lambda: 42)
+    monkeypatch.setattr(d, "_is_browser", lambda pid: True)
+    monkeypatch.setattr(d, "_ax", lambda el, attr: object() if attr == "AXFocusedWindow" else title)
+    asyncio.run(quiet.execute(parse_line("open wikipedia.org")))
+    assert pressed[:2] == ["cmd+t", "cmd+l"] if new_tab else pressed[0] == "cmd+l" and "cmd+t" not in pressed
