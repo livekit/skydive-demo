@@ -1,7 +1,7 @@
 """macOS desktop backend: ScreenCaptureKit frames, CGEvent input, accessibility label clicks, takeover tap.
 
 Needs Screen Recording and Accessibility for the app that launched this process.
-`python -m sky.desktop --check` says which are missing and how to grant them, without prompting.
+`python -m sky.desktop --check` says which are missing and how to grant them; run by Skydive.app, it also asks macOS to prompt.
 """
 
 from __future__ import annotations
@@ -1073,6 +1073,14 @@ def check() -> int:
 
     app = _responsible_app()
     name = os.path.basename(app).removesuffix(".app")
+    if name == "Skydive":
+        # Skydive.app runs this on Start (Desktop): macOS shows its own prompts for Skydive, so Roy only clicks Allow.
+        if not perms["Screen Recording"]:
+            Q.CGRequestScreenCaptureAccess()
+        if not perms["Accessibility"]:
+            AS.AXIsProcessTrustedWithOptions({AS.kAXTrustedCheckOptionPrompt: True})
+        if not perms["Input Monitoring"]:
+            Q.CGRequestListenEventAccess()
     panes = {"Screen Recording": ("Screen & System Audio Recording", "Privacy_ScreenCapture"), "Accessibility": ("Accessibility", "Privacy_Accessibility"),
              "Input Monitoring": ("Input Monitoring", "Privacy_ListenEvent")}
     print(f"\nmacOS checks these permissions against the app that launched this process:\n  {name}  ({app})\n\nTo grant them:")
