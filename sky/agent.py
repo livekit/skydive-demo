@@ -811,7 +811,11 @@ async def entrypoint(ctx: JobContext) -> None:
     log = EventLog(os.path.join(os.environ.get("SKY_LOG_DIR", "out/agent"), f"{ctx.room.name}.jsonl"))
     await ctx.connect()
     pump = ScreenPump(log)
-    ctrl = Controller(ctx, log, pump)
+    if text_brain := os.environ.get("SKY_BRAIN") == "text":
+        from .text_brain import TextController
+        ctrl = TextController(ctx, log, pump)
+    else:
+        ctrl = Controller(ctx, log, pump)
     if url := server_url():
         ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log)
     fast = ctrl.fast
@@ -847,6 +851,12 @@ async def entrypoint(ctx: JobContext) -> None:
             log("fast_unreachable", url=url, error=repr(e))
             ctrl.fast = None
             await fast.close()
+
+    if text_brain:
+        from .text_brain import start
+        await start(ctrl, voice_from)
+        log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE, brain="text")
+        return
 
     llm = google.realtime.RealtimeModel(
         model=os.environ.get("SKY_MODEL", "gemini-4-live"),

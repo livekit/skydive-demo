@@ -1,0 +1,624 @@
+"""The text brain without a model or a room: scripted transcripts, a scripted decision model, a fake computer
+and executor. It acts on words still being spoken, replaces a goal the rest of the sentence changed, ignores
+speech not meant for Sky, and leaves the yes for a held step to the Controller."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from sky import agent, text_brain
+from sky.protocol import RPC_ACT, RPC_HOLD, RPC_STOP
+
+ASK = 'click "Submit registration" (a submit button)'
+SUBMIT = 'click "Submit registration"'
+
+
+class Log(list):
+    def __call__(self, kind, **kw):
+        self.append((kind, kw))
+
+    def kinds(self, kind):
+        return [kw for k, kw in self if k == kind]
+
+
+class Computer:
+    """computer.act: needs_ok for SUBMIT without an ok_id, ok for the rest. Also the room's text streams."""
+
+    def __init__(self, delay: float = 0.0) -> None:
+        self.acts, self.rpcs, self.lines, self.user = [], [], [], []
+        self.delay = delay
+
+    async def perform_rpc(self, destination_identity, method, payload, response_timeout):
+        self.rpcs.append((method, payload))
+        if method != RPC_ACT:
+            return ""
+        req = json.loads(payload)
+        self.acts.append(req)
+        await asyncio.sleep(self.delay)
+        if SUBMIT in req["lines"] and "ok_id" not in req:
+            return json.dumps({"status": "needs_ok", "ok_id": "ok1", "ask": ASK,
+                               "results": [f"needs the user's OK: {ASK}"], "timing": {}})
+        return json.dumps({"status": "ok", "results": ["done"], "timing": {}})
+
+    async def send_text(self, text, topic, attributes):
+        self.lines.append(text)
+
+    async def stream_text(self, topic, sender_identity, attributes):
+        user = self.user
+
+        class Writer:
+            async def write(self, text):
+                user.append((attributes["lk.segment_id"], attributes["lk.transcription_final"], text))
+
+            async def aclose(self):
+                pass
+        return Writer()
+
+
+class Executor:
+    def __init__(self) -> None:
+        self.goals, self.goal, self.repeat, self.paused, self.current = [], "", False, False, None
+
+    @property
+    def busy(self) -> bool:
+        return self.current is not None and not self.current.is_set()
+
+    def stop(self) -> None:
+        if self.current:
+            self.current.set()
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    def retarget(self, goal) -> None:
+        self.goal = goal
+
+    async def run(self, goal, max_steps=None, repeat=False) -> str:
+        self.stop()
+        self.goals.append(goal)
+        self.goal, self.repeat, self.paused = goal, repeat, False
+        self.current = done = asyncio.Event()
+        await done.wait()
+        return "stopped: a new goal or the user interrupted"
+
+
+class Model:
+    """decide(words, complete, prompt) -> decision; records what it was asked."""
+
+    def __init__(self, decide, delay: float = 0.02) -> None:
+        self.decide, self.delay, self.asked = decide, delay, []
+
+    async def __call__(self, prompt, jpeg=None):
+        m = re.search(r'The user, (done|still) speaking: "(.*)"', prompt)
+        words, complete = (m[2], m[1] == "done") if m else ("", True)
+        self.asked.append((words, complete))
+        await asyncio.sleep(self.delay(words) if callable(self.delay) else self.delay)
+        return self.decide(words, complete, prompt)
+
+
+WAIT = {"kind": "wait"}
+
+
+@pytest.fixture
+def make(monkeypatch):
+    monkeypatch.setattr(text_brain, "DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(agent, "ANSWER_QUIET_S", 0.05)
+    monkeypatch.setattr(agent, "FINAL_WAIT_S", 0.3)
+    monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
+
+    def make(decide, executor: bool = True, delay: float = 0.0):
+        log = Log()
+        c = text_brain.TextController(None, log, None)
+        comp = Computer(delay)
+        c.ctx = SimpleNamespace(room=SimpleNamespace(local_participant=comp))
+        c.pump = SimpleNamespace(last_act=0.0, latest=None, latest_capture=float("inf"))
+        c.fast = Executor() if executor else None
+        model = Model(decide)
+        c.brain = c.session = text_brain.TextBrain(c, model, "user")
+        return c, comp, model, log
+    return make
+
+
+async def words(c, text: str, final: bool) -> None:
+    """A transcript: an interim while the user talks, a final once they went quiet."""
+    now = time.time()
+    if final:
+        c.final_at = now
+        if c.talking:
+            c.talking, c.quiet_at = False, now
+    else:
+        c.interim_at, c.talking = now, True
+    await c.on_transcript(text, final)
+
+
+async def breath(c, finals: list[str]) -> None:
+    """The user says something and goes quiet; Deepgram's finals come."""
+    c.on_voice(True, time.time())
+    await asyncio.sleep(0.01)
+    c.on_voice(False, time.time())
+    c.flushed_at = time.time()
+    for text in finals:
+        await words(c, text, True)
+
+
+def lines(comp) -> list[list[str]]:
+    return [a["lines"] for a in comp.acts]
+
+
+def test_acts_on_words_still_being_spoken(make):
+    def decide(heard, complete, prompt):
+        if not complete and heard.startswith("Open Wikipedia and"):
+            return {"kind": "act", "lines": ["open wikipedia.org"]}
+        if complete:
+            return {"kind": "do", "goal": 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'}
+        return WAIT
+    c, comp, model, log = make(decide)
+
+    async def main():
+        await words(c, "Open", False)
+        await asyncio.sleep(0.1)
+        await words(c, "Open Wikipedia and", False)
+        await asyncio.sleep(0.15)
+        before_final = lines(comp)
+        await words(c, "Open Wikipedia and search for WebRTC.", True)
+        await asyncio.sleep(0.15)
+        return before_final
+    assert asyncio.run(main()) == [["open wikipedia.org"]]
+    assert c.fast.goals == ['Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter']
+    assert log.kinds("do") and lines(comp) == [["open wikipedia.org"]]
+
+
+def test_typing_waits_for_the_last_words(make):
+    def decide(heard, complete, prompt):
+        return {"kind": "act", "lines": ['click "Search"', f'type "{heard.split()[-1]}"']}
+    c, comp, model, log = make(decide, executor=False)
+
+    async def main():
+        await words(c, "Search for Web", False)
+        await asyncio.sleep(0.15)
+        early = lines(comp)
+        await words(c, "Search for WebRTC", True)
+        await asyncio.sleep(0.15)
+        return early
+    assert asyncio.run(main()) == []
+    assert lines(comp)[0] == ['click "Search"', 'type "WebRTC"']
+
+
+def test_interims_are_throttled_and_the_same_words_not_decided_twice(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        for i in range(10):
+            await words(c, "Open the " + "very " * i, False)
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        n = len(model.asked)
+        for _ in range(5):
+            await words(c, "Open the " + "very " * 9, False)
+            await asyncio.sleep(0.06)
+        return n
+    n = asyncio.run(main())
+    assert 1 <= n <= 3 and len(model.asked) == n
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_the_rest_of_the_sentence_replaces_the_goal_once(make, same):
+    first = 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'
+    then = first if same else first + ', then click "History"'
+
+    def decide(heard, complete, prompt):
+        if "history" in heard:
+            return {"kind": "do", "goal": then}
+        return {"kind": "do", "goal": first} if "WebRTC" in heard else WAIT
+    c, comp, model, log = make(decide)
+
+    async def main():
+        await words(c, "Open Wikipedia and search for WebRTC", True)
+        await asyncio.sleep(0.1)
+        c.fast.pause()  # the Controller pauses it while the user goes on
+        await words(c, "and show me its history.", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert c.fast.goals == ([first] if same else [first, then]) and not c.fast.paused
+    assert bool(log.kinds("brain_repeat")) == same
+
+
+def test_a_do_never_starts_on_words_still_being_spoken(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "do", "goal": f"Search Wikipedia for {heard[11:]}"})
+
+    async def main():
+        await words(c, "Search for Rasp", False)
+        await asyncio.sleep(0.15)
+        early = list(c.fast.goals)
+        await words(c, "Search for Raspberry Pi.", True)
+        await asyncio.sleep(0.1)
+        return early
+    assert asyncio.run(main()) == [] and c.fast.goals == ["Search Wikipedia for Raspberry Pi."]
+
+
+def test_an_act_that_did_not_run_may_be_tried_again(make):
+    tries = []
+
+    async def flaky(**kw):
+        tries.append(kw)
+        if len(tries) == 1:
+            return json.dumps({"status": "error", "results": ['no "Search" on screen'], "timing": {}})
+        return json.dumps({"status": "ok", "results": ["clicked"], "timing": {}})
+    c, comp, model, log = make(lambda heard, complete, p: WAIT if "→ ok" in p else {"kind": "act", "lines": ['click "Search"']},
+                               executor=False)
+    comp.perform_rpc = flaky
+
+    async def main():
+        await words(c, "Click search.", True)
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert len(tries) == 2 and not log.kinds("brain_repeat")
+
+
+def test_after_hold_on_a_step_from_before_waits_for_more_words(make):
+    old, new = "Search Wikipedia for WebRTC", "Search Wikipedia for Raspberry Pi"
+
+    def decide(heard, complete, prompt):
+        if "Raspberry" in heard:
+            return {"kind": "do", "goal": new}
+        if "No, wait" in heard:
+            return WAIT
+        return {"kind": "do", "goal": old} if "WebRTC" in heard else {"kind": "act", "lines": ["open wikipedia.org"]}
+    c, comp, model, log = make(decide, delay=0.3)
+
+    async def main():
+        await words(c, "Open Wikipedia and", False)
+        await asyncio.sleep(0.1)  # the open runs
+        await words(c, "Open Wikipedia and search for WebRTC.", True)
+        await asyncio.sleep(0.05)  # its do waits for the open
+        c.on_voice(True, time.time())  # held: the open runs
+        await asyncio.sleep(0.01)
+        c.on_voice(False, time.time())
+        c.flushed_at = time.time()
+        await words(c, "No, wait.", True)
+        await asyncio.sleep(0.4)
+        before = list(c.fast.goals)
+        await breath(c, ["Search for Raspberry Pi instead."])
+        await asyncio.sleep(0.2)
+        return before
+    assert asyncio.run(main()) == [] and c.fast.goals == [new]
+
+
+def test_a_failed_decision_is_tried_once_more_then_the_user_is_told(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+    fails = []
+
+    async def broken(prompt, jpeg=None):
+        fails.append(prompt)
+        raise RuntimeError("503")
+    c.brain.model = broken
+
+    async def main():
+        await words(c, "Open Wikipedia.", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert len(fails) == 2 and comp.lines == ["Sorry, that did not get through. Please say it again."]
+    assert c.brain.judged == 1 and not c.brain.turn
+
+
+def test_a_step_that_raises_leaves_the_next_one_running(make):
+    calls = []
+
+    async def gone(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise ConnectionError("computer left the room")
+        return json.dumps({"status": "ok", "results": ["done"], "timing": {}})
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": [f"open {heard.split()[1]}"]}
+                               if complete and heard else WAIT, executor=False)
+    comp.perform_rpc = gone
+
+    async def main():
+        await words(c, "Open wikipedia.org", True)
+        await asyncio.sleep(0.1)
+        await words(c, "Open youtube.com", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert log.kinds("brain_step_failed") and json.loads(calls[1]["payload"])["lines"] == ["open youtube.com"]
+
+
+def test_an_interim_whose_final_never_came_is_dropped(make, monkeypatch):
+    c, comp, model, log = make(lambda *a: WAIT)
+    monkeypatch.setattr(agent, "FINAL_WAIT_S", 0.2)
+
+    async def main():
+        c.on_voice(True, time.time())
+        await words(c, "Uh", False)
+        c.on_voice(False, time.time())
+        await asyncio.sleep(0.3)
+        c.brain._start("note")
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert model.asked == [("Uh", False), ("", True)]
+
+
+def test_a_step_decided_before_a_takeover_is_dropped(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ['click "Search"']}, delay=0.3)
+
+    async def main():
+        await words(c, "Open Wikipedia.", True)  # its act is slow, the next step waits behind it
+        await asyncio.sleep(0.05)
+        await words(c, "Click search.", True)
+        await asyncio.sleep(0.05)
+        c.take_over()
+        await asyncio.sleep(0.05)
+        c.held_at = 0.0  # the user spoke again
+        await asyncio.sleep(0.4)
+    asyncio.run(main())
+    assert log.kinds("brain_dropped")
+
+
+def test_a_correction_runs_once_the_computer_is_free(make):
+    new = 'Type "Raspberry Pi" into "Search Wikipedia" and press enter'
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "do", "goal": new} if "Raspberry" in heard else WAIT)
+
+    async def main():
+        c.fast.goal, c.fast.current = "Open wikipedia.org and search for WebRTC", asyncio.Event()
+        c.last_act_at = time.time()
+        c.on_voice(True, time.time())  # the executor works: the computer is held while the user talks
+        await asyncio.sleep(0.01)
+        held = bool(c.hearing)
+        c.on_voice(False, time.time())
+        c.flushed_at = time.time()
+        await words(c, "No, wait. Search for Raspberry Pi instead.", True)
+        await asyncio.sleep(0.2)
+        return held
+    assert asyncio.run(main())
+    assert c.fast.goals == [new]
+    order = [k for k, _ in log if k in ("hold_kept", "do")]
+    assert order == ["hold_kept", "do"]  # "No, wait." keeps the computer held until the new goal takes it
+    assert [p for m, p in comp.rpcs if m == RPC_HOLD] == ["on", "off"] and not c.waiting
+
+
+def test_a_step_for_words_the_user_since_corrected_never_starts(make):
+    old, new = "Search Wikipedia for WebRTC", "Search Wikipedia for Raspberry Pi"
+
+    def decide(heard, complete, prompt):
+        if "Raspberry" in heard:
+            return {"kind": "do", "goal": new}
+        if "WebRTC" in heard:
+            return {"kind": "do", "goal": old}
+        return {"kind": "act", "lines": ["open wikipedia.org"]} if "Wikipedia" in heard else WAIT
+    c, comp, model, log = make(decide, delay=0.3)  # the open loads slowly
+    model.delay = lambda heard: 0.25 if "Raspberry" in heard else 0.02
+
+    async def main():
+        await words(c, "Open Wikipedia and", False)
+        await asyncio.sleep(0.1)  # the open runs
+        await words(c, "Open Wikipedia and search for WebRTC.", True)
+        await asyncio.sleep(0.05)  # its do waits for the open
+        await words(c, "No, wait.", True)
+        await words(c, "Search for Raspberry Pi instead.", True)
+        await asyncio.sleep(0.4)
+    asyncio.run(main())
+    assert lines(comp) == [["open wikipedia.org"]] and c.fast.goals == [new]
+
+
+def test_speech_not_for_sky_runs_nothing_and_the_paused_goal_goes_on(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "ignore"} if complete else WAIT)
+
+    async def main():
+        run = asyncio.create_task(c.fast.run("Open wikipedia.org and search for WebRTC"))
+        await asyncio.sleep(0.01)
+        c.last_act_at = time.time()
+        await asyncio.sleep(0.01)
+        c.speech_onset = time.time()
+        await words(c, "Hey Sam, can you open the window?", False)
+        paused = c.fast.paused
+        await asyncio.sleep(0.1)
+        await words(c, "Hey Sam, can you open the window? It's hot in here.", True)
+        await asyncio.sleep(0.15)
+        c.fast.stop()
+        await run
+        return paused
+    assert asyncio.run(main())
+    assert not c.fast.paused and comp.acts == [] and comp.lines == []
+    assert any("not for Sky" in what for _, what in c.brain.timeline)
+
+
+def held_step(c, comp, answer: str, bad_model_acts: bool = True):
+    async def main():
+        await breath(c, ["Fill in this form and submit it."])
+        await asyncio.sleep(0.15)
+        asked = list(comp.lines)
+        await breath(c, [answer])
+        await asyncio.sleep(0.3)
+        return asked
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize("answer, runs", [("Yes, go ahead.", True), ("No, not yet.", False)])
+def test_the_controller_decides_the_answer_to_its_question(make, answer, runs):
+    def decide(heard, complete, prompt):
+        if "Fill in" in heard or "Yes" in heard:  # a model that would act on the yes itself
+            return {"kind": "act", "lines": [SUBMIT]}
+        return WAIT
+    c, comp, model, log = make(decide, executor=False)
+    asked = held_step(c, comp, answer)
+    assert asked == [f"Should I {ASK}?"]
+    assert len([a for a in comp.acts if a.get("ok_id")]) == runs
+    assert lines(comp).count([SUBMIT]) == 1 + runs  # the held try, and the yes's resend
+    assert ("Yes, go ahead.", True) not in model.asked
+    assert log.kinds("say_assistant") == [{"text": f"Should I {ASK}?"}]
+    if not runs:
+        assert ("No, not yet.", True) in model.asked and c.pending is None
+
+
+def test_a_line_shows_on_the_page_in_the_harness_order(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "say", "text": "It is WebRTC's history."}
+                               if complete else WAIT)
+
+    async def main():
+        await breath(c, ["What is this page about?"])
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    order = [k for k, kw in log if k in ("agent_state", "say_assistant")]
+    assert order == ["agent_state", "say_assistant", "agent_state"] and comp.lines == ["It is WebRTC's history."]
+    assert c.state == "listening" and c.said[1] == "It is WebRTC's history."
+    assert [(f, t) for _, f, t in comp.user] == [("true", "What is this page about?")]
+
+
+def test_a_stop_drops_what_was_about_to_run(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["open wikipedia.org"]}
+                               if complete and "Wikipedia" in heard else WAIT)
+    model.delay = 0.1
+
+    async def main():
+        await words(c, "Open Wikipedia.", True)
+        await asyncio.sleep(0.02)
+        await words(c, "Stop.", True)
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert comp.acts == [] and (RPC_STOP, "spoken stop") in comp.rpcs
+    assert [kw["heard"] for kw in log.kinds("brain_decision")] == ["Open Wikipedia."]
+
+
+def test_instant_phrases_never_reach_the_model(make):
+    c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ["scroll down 1"]})
+
+    async def main():
+        await words(c, "Scroll down", False)
+        await asyncio.sleep(0.1)
+        await words(c, "Scroll down.", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert model.asked == [] and lines(comp) == [["scroll down 1"]]  # the instant route's own
+
+
+def test_steps_go_on_until_the_screen_shows_it_done(make, monkeypatch):
+    monkeypatch.setattr(text_brain, "CONTINUES", 2)
+    steps = [["open wikipedia.org"], ['click "Search Wikipedia"'], ['type "WebRTC"'], ["press enter"]]
+
+    def decide(heard, complete, prompt):
+        done = prompt.count("you: act ")
+        return {"kind": "act", "lines": steps[done]} if done < len(steps) else WAIT
+    c, comp, model, log = make(decide, executor=False)
+
+    async def main():
+        await words(c, "Search Wikipedia for WebRTC.", True)
+        await asyncio.sleep(0.4)
+    asyncio.run(main())
+    assert lines(comp) == steps[:3] and log.kinds("brain_rests")  # the third look on results alone is one too many
+
+
+@pytest.mark.parametrize("early, final_since, held", [(True, False, False), (True, True, True), (False, False, True)])
+def test_only_more_words_of_a_sentence_a_step_started_from_take_no_hold(make, early, final_since, held):
+    """A breath inside the sentence keeps its first step running; after its final, a "No, wait" or "Stop" is held."""
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        c.acting = True  # the request's first step runs
+        c.brain.early, c.interim_at = early, time.time() - 0.3
+        c.final_at = time.time() - (0.1 if final_since else 1.0)
+        c.on_voice(True, time.time())
+        await asyncio.sleep(0.01)
+        return bool(c.hearing)
+    assert asyncio.run(main()) == held
+    assert [p for m, p in comp.rpcs if m == RPC_HOLD] == (["on"] if held else [])
+
+
+class Client:
+    """genai.Client's aio.models: 404 for the names in missing, a 400 about thinking while the budget is set."""
+
+    def __init__(self, missing=(), no_budget=False, served=("gemini-2.5-flash", "gemini-2.5-flash-lite")):
+        self.calls = []
+
+        async def generate_content(model, contents, config):
+            self.calls.append(model)
+            if model in missing:
+                raise text_brain.errors.ClientError(404, {"error": {"code": 404, "message": f"{model} is not found",
+                                                                     "status": "NOT_FOUND"}})
+            if no_budget and config.thinking_config and config.thinking_config.thinking_budget is not None:
+                raise text_brain.errors.ClientError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                                                     "message": "thinking_budget is not supported"}})
+            return SimpleNamespace(text='{"kind": "wait"}')
+
+        async def models_list():
+            async def pager():
+                for name in served:
+                    yield SimpleNamespace(name="models/" + name, supported_actions=["generateContent"])
+            return pager()
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content, list=models_list))
+
+
+@pytest.mark.parametrize("env", [None, "gemini-9-flash"])
+def test_a_model_name_not_served_falls_back_and_logs_the_served_ones(monkeypatch, env):
+    if env:
+        monkeypatch.setenv("SKY_TEXT_MODEL", env)
+    else:
+        monkeypatch.delenv("SKY_TEXT_MODEL", raising=False)
+    client = Client(missing={env, *text_brain.FLASH[:5]})
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
+    log = Log()
+    flash = text_brain.Flash(log, executor=True)
+    assert asyncio.run(flash("hello")) == WAIT
+    assert flash.names[0] == "gemini-2.5-flash-lite"
+    assert log.kinds("text_model_list") == [{"missing": env or text_brain.FLASH[0],
+                                             "served": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]}]
+
+
+def test_none_of_the_names_served_takes_the_newest_lite_flash(monkeypatch):
+    monkeypatch.delenv("SKY_TEXT_MODEL", raising=False)
+    client = Client(missing=set(text_brain.FLASH),
+                    served=("gemini-2.0-flash", "gemini-9-flash-live", "gemini-9-flash", "gemini-9-flash-lite", "gemini-9-pro"))
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
+    flash = text_brain.Flash(Log(), executor=True)
+    assert asyncio.run(flash("hello")) == WAIT
+    assert flash.names == ["gemini-9-flash-lite", "gemini-9-flash", "gemini-2.0-flash"]
+
+
+def test_thinking_off_by_level_when_the_budget_is_refused(monkeypatch):
+    client = Client(no_budget=True)
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
+    log = Log()
+    flash = text_brain.Flash(log, executor=True)
+    assert asyncio.run(flash("hello")) == WAIT
+    assert flash.thinking[0].thinking_level == text_brain.types.ThinkingLevel.MINIMAL and log.kinds("text_model_thinking")
+
+
+def test_start_puts_the_brain_in_the_sessions_place_and_warms_the_model(monkeypatch):
+    monkeypatch.delenv("SKY_TEXT_MODEL", raising=False)
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: Client(missing={text_brain.FLASH[0]}))
+    log = Log()
+    c = text_brain.TextController(None, log, None)
+
+    async def main():
+        await text_brain.start(c, "user")
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert c.session is c.brain and isinstance(c.brain, text_brain.TextBrain)
+    assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash-lite"]
+
+
+def test_without_the_executor_the_model_is_not_offered_do():
+    assert "do" not in text_brain.schema(False)["properties"]["kind"]["enum"]
+    assert "do" in text_brain.schema(True)["properties"]["kind"]["enum"]
+
+
+@pytest.mark.parametrize("acted, wrote", [(False, False), (True, False), (False, True)])
+def test_the_ignore_task_fails_on_any_action_or_line_before_the_real_request(monkeypatch, acted, wrote):
+    from tests import run_task as rt
+    monkeypatch.setattr(rt, "audible_offset", lambda text: 0.0)
+    client = [e for i, (start, end) in enumerate(((0, 9), (11, 14), (17, 19)))
+              for e in ({"kind": "say", "text": f"u{i}", "ts": start}, {"kind": "speech_start", "ts": start},
+                        {"kind": "speech_end", "ts": end})]
+    client.append({"kind": "action", "cmd_id": "c", "line": "open wikipedia.org", "start": 12 if acted else 20,
+                   "end": 21, "ts": 21})
+    agent_log = [{"kind": "say_assistant", "text": "Sure.", "ts": 15 if wrote else 30}]
+    state = {"url": "https://en.wikipedia.org/wiki/Raspberry_Pi", "scroll_y": 0, "submitted": False, "fields": {}}
+    v = rt.judge("tignore", "t-x", state, sorted(client, key=lambda e: e["ts"]), agent_log, [], 0, 30)
+    assert [b["ok"] for b in v["bars"]] == [not acted, not wrote, True]
