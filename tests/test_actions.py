@@ -545,3 +545,10 @@ def test_start_passes_the_controllers_computer_to_the_model(monkeypatch):
     assert not c.brain.model.desktop()
     c.desktop = True
     assert c.brain.model.desktop()
+
+
+def test_a_key_written_as_words_is_one_key():
+    from sky.protocol import parse_line
+    for line, key in [("press arrow left", "ArrowLeft"), ("press left arrow", "ArrowLeft"), ("press Down", "ArrowDown"),
+                      ("press up arrow key", "ArrowUp"), ("press page down", "PageDown"), ("press cmd+w", "cmd+w")]:
+        assert parse_line(line).text == key, line

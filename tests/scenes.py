@@ -104,8 +104,15 @@ KEYLOG = """(() => {
   if (window.top !== window || !location.host.endsWith('play2048.co') || window.__log) return;  // once per page
   window.__log = [];
   addEventListener('keydown', e => __log.push({t: Date.now() / 1000, key: e.key}), true);
-  addEventListener('click', e => __log.push({t: Date.now() / 1000,
+  addEventListener('click', e => window.__harnessClick || __log.push({t: Date.now() / 1000,
     click: ((e.target.closest && e.target.closest('button,a')) || e.target).textContent.trim().slice(0, 40)}), true);
+  // A fresh profile gets a "Welcome to 2048!" tutorial toast; OpenAI's page had none, so the harness closes it.
+  const t0 = Date.now(), closer = setInterval(() => {
+    const tut = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Play Tutorial');
+    const x = tut && [...tut.parentElement.parentElement.querySelectorAll('button')].find(b => b !== tut && !b.textContent.trim());
+    if (x) { window.__harnessClick = true; x.click(); window.__harnessClick = false; }
+    if (x || Date.now() - t0 > 20000) clearInterval(closer);
+  }, 250);
 })()"""
 GAME2048 = """(() => { const label = [...document.querySelectorAll('span')].find(e => e.textContent.trim() === 'Score');
   const last = label && label.parentElement.lastElementChild;

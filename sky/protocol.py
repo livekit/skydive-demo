@@ -135,6 +135,13 @@ def parse_line(line: str) -> Command:
     if verb == "press":
         if not args:
             raise ValueError("press needs a key")
+        # Both models also write a key as words ("arrow left", "left arrow", "page down"): one key, not "arrow"
+        # with a stray word, which the gate took for an unknown shortcut (S1, 12-20).
+        words = " ".join(args).lower()
+        if m := re.fullmatch(r"(?:arrow\s*)?(left|right|up|down)(?:\s*arrow)?(?:\s+key)?", words):
+            return Command(verb, text="Arrow" + m[1].capitalize())
+        if m := re.fullmatch(r"page\s*(up|down)(?:\s+key)?", words):
+            return Command(verb, text="Page" + m[1].capitalize())
         return Command(verb, text=args[0])
     if verb == "scroll":
         direction = (args[0].lower() if args else "down")
