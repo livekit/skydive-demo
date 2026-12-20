@@ -1,0 +1,197 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Calendar - Week of December 20, 2026</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px -apple-system,Helvetica,Arial,sans-serif;color:#3c4043;background:#fff;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+header{height:64px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid #dadce0}
+.logo{display:flex;align-items:center;gap:8px;width:224px;font-size:22px;color:#5f6368}
+.logo i{width:32px;height:32px;border-radius:6px;background:#1a73e8;display:inline-block}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.today{border:1px solid #dadce0;border-radius:18px;padding:8px 18px;font-weight:500;margin-right:8px}
+.icon{width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center}
+.icon:hover,.today:hover{background:#f1f3f4}
+.icon svg{width:22px;height:22px;stroke:#5f6368;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+h1{font-size:22px;font-weight:400;margin:0 0 0 12px;flex:1;white-space:nowrap}
+.viewbtn{border:1px solid #dadce0;border-radius:18px;padding:8px 12px 8px 18px;display:flex;align-items:center;gap:6px;font-weight:500}
+.viewbtn svg{width:18px;height:18px;stroke:#5f6368;fill:none;stroke-width:2}
+#menu{position:fixed;right:16px;top:58px;background:#fff;border-radius:6px;box-shadow:0 4px 12px #0003;padding:8px 0;display:none;z-index:3;min-width:140px}
+#menu button{display:block;width:100%;text-align:left;padding:10px 24px}
+#menu button:hover{background:#f1f3f4}
+#scrim{position:fixed;inset:0;display:none;z-index:2}
+.wrap{flex:1;display:flex;min-height:0}
+aside{width:256px;padding:12px 8px 0 16px}
+.create{display:flex;align-items:center;gap:12px;padding:14px 22px 14px 16px;border-radius:16px;box-shadow:0 1px 3px #0004;font-weight:500;margin-bottom:22px}
+.create b{font-size:26px;font-weight:300;color:#1a73e8;line-height:16px}
+.mhead{display:flex;align-items:center;justify-content:space-between;padding-left:8px;font-weight:500}
+.mhead .icon{width:28px;height:28px}.mhead svg{width:16px;height:16px}
+.mini{display:grid;grid-template-columns:repeat(7,28px);gap:2px 4px;margin-top:6px;font-size:11px;text-align:center}
+.mini span{line-height:24px;color:#70757a}
+.mini button{width:28px;height:28px;border-radius:50%;font-size:11px}
+.mini button:hover{background:#f1f3f4}
+.mini .out{color:#9aa0a6}.mini .now{background:#1a73e8;color:#fff}.mini .sel{background:#d2e3fc;color:#185abc}
+main{flex:1;display:flex;flex-direction:column;min-width:0;border-left:1px solid #dadce0}
+.days{display:flex;padding-left:56px;border-bottom:1px solid #dadce0}
+.dh{flex:1;text-align:center;padding:8px 0 6px;font-size:11px;font-weight:500;color:#70757a}
+.dh button{display:block;margin:2px auto 0;width:44px;height:44px;border-radius:50%;font-size:24px;color:#3c4043}
+.dh button:hover{background:#f1f3f4}.dh .now{background:#1a73e8;color:#fff}
+.grid{flex:1;display:flex;position:relative;overflow:hidden}
+.hours{width:56px;font-size:10px;color:#70757a;text-align:right;padding-right:8px}
+.hours div{height:52px;transform:translateY(-6px)}
+.col{flex:1;position:relative;border-left:1px solid #dadce0;background:repeating-linear-gradient(#fff 0 51px,#dadce0 51px 52px)}
+.ev{position:absolute;left:2px;right:8px;border-radius:4px;padding:2px 6px;color:#fff;font-size:12px;overflow:hidden}
+.month{flex:1;display:grid;grid-template-columns:repeat(7,1fr)}
+.mc{border-right:1px solid #dadce0;border-bottom:1px solid #dadce0;padding:4px;text-align:center;font-size:11px;color:#70757a;overflow:hidden}
+.mc button{width:24px;height:24px;border-radius:50%;font-size:12px;color:#3c4043;margin:2px auto 4px;display:block}
+.mc.out button{color:#9aa0a6}.mc .now{background:#1a73e8;color:#fff!important}
+.chip{border-radius:4px;padding:1px 6px;color:#fff;text-align:left;font-size:11px;margin:1px 0;white-space:nowrap;overflow:hidden}
+</style></head>
+<body>
+<header>
+  <div class="logo"><i></i>Calendar</div>
+  <button class="today" id="today">Today</button>
+  <button class="icon" id="prev"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+  <button class="icon" id="next"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+  <h1 id="title"></h1>
+  <button class="viewbtn" id="viewbtn"><span id="viewname"></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+</header>
+<div id="scrim"></div>
+<div id="menu"><button id="vday">Day</button><button id="vweek">Week</button><button id="vmonth">Month</button></div>
+<div class="wrap">
+  <aside>
+    <button class="create" id="create"><b>+</b>Create</button>
+    <div class="mhead"><span id="mtitle"></span><span>
+      <button class="icon" id="mprev" aria-label="Previous month" title="Previous month"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+      <button class="icon" id="mnext" aria-label="Next month" title="Next month"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button></span></div>
+    <div class="mini" id="mini"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<!-- the computer.state RPC carries these to the tests: what the main view shows and every click -->
+<input type="hidden" id="view"><input type="hidden" id="from"><input type="hidden" id="to">
+<input type="hidden" id="minimonth"><input type="hidden" id="clicks" value="[]">
+<script>
+// A Google-Calendar-like page, fixed on "today" = Sunday, December 20, 2026, with no clock and no network.
+// Dates are UTC midnights so day arithmetic never meets a DST change.
+const DAY = 864e5, TODAY = Date.UTC(2026, 11, 20);
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WD = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const EVENTS = {'2026-11-24': [[14, 15, 'Dentist']], '2026-11-30': [[10, 11, 'Sprint planning']],
+  '2026-12-01': [[9.5, 10, 'Standup'], [13, 14, 'Design review']], '2026-12-03': [[15, 16, 'Quarterly planning']],
+  '2026-12-08': [[11, 12, 'Interview']], '2026-12-15': [[10, 11.5, 'Launch prep']], '2026-12-17': [[16, 17, 'Team offsite']],
+  '2026-12-21': [[9.5, 10, 'Standup']], '2026-12-22': [[11, 12, '1:1 with Alex']], '2026-12-24': [[17, 19, 'Holiday party']],
+  '2026-12-28': [[10, 11, 'Year review']], '2027-01-04': [[9.5, 10, 'Standup']]};
+const COLORS = ['#039be5', '#7986cb', '#33b679', '#e67c73', '#f4511e'];
+const $ = id => document.getElementById(id);
+const iso = t => new Date(t).toISOString().slice(0, 10);
+const d = t => new Date(t);
+const firstOf = (y, m) => Date.UTC(y, m, 1);
+const st = {view: 'week', at: TODAY, my: 2026, mm: 11, menu: false};
+// What each control is, kept off the DOM so nothing reads it as the control's name.
+const what = new WeakMap();
+const on = (el, name, fn) => { what.set(el, name); el.addEventListener('click', fn); return el; };
+
+function range() {
+  if (st.view === 'day') return [st.at, st.at];
+  if (st.view === 'week') { const s = st.at - d(st.at).getUTCDay() * DAY; return [s, s + 6 * DAY]; }
+  const f = firstOf(d(st.at).getUTCFullYear(), d(st.at).getUTCMonth()), l = firstOf(d(f).getUTCFullYear(), d(f).getUTCMonth() + 1) - DAY;
+  return [f - d(f).getUTCDay() * DAY, l + (6 - d(l).getUTCDay()) * DAY];
+}
+function go(t) { st.at = t; st.my = d(t).getUTCFullYear(); st.mm = d(t).getUTCMonth(); render(); }
+function step(n) {
+  const a = d(st.at);
+  if (st.view === 'month') st.at = Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + n, 1);
+  else st.at += n * (st.view === 'week' ? 7 : 1) * DAY;
+  st.my = d(st.at).getUTCFullYear(); st.mm = d(st.at).getUTCMonth(); render();
+}
+function heading([s, e]) {
+  const a = d(s), b = d(e), M = t => MONTHS[t.getUTCMonth()];
+  if (st.view === 'day') return `${WEEKDAYS[a.getUTCDay()]}, ${M(a)} ${a.getUTCDate()}, ${a.getUTCFullYear()}`;
+  if (st.view === 'month') return `${M(d(st.at))} ${d(st.at).getUTCFullYear()}`;
+  if (a.getUTCFullYear() !== b.getUTCFullYear()) return `${M(a)} ${a.getUTCDate()}, ${a.getUTCFullYear()} – ${M(b)} ${b.getUTCDate()}, ${b.getUTCFullYear()}`;
+  return a.getUTCMonth() === b.getUTCMonth() ? `${M(a)} ${a.getUTCDate()} – ${b.getUTCDate()}, ${a.getUTCFullYear()}`
+    : `${M(a)} ${a.getUTCDate()} – ${M(b)} ${b.getUTCDate()}, ${b.getUTCFullYear()}`;
+}
+function dayButton(t, cls) {
+  const b = document.createElement('button');
+  b.textContent = d(t).getUTCDate(); if (t === TODAY) b.className = 'now'; if (cls) b.classList.add(cls);
+  return b;
+}
+function render() {
+  const [s, e] = range(), unit = {day: 'day', week: 'week', month: 'month'}[st.view];
+  $('title').textContent = heading([s, e]);
+  document.title = 'Calendar - ' + heading([s, e]);
+  $('viewname').textContent = st.view[0].toUpperCase() + st.view.slice(1);
+  for (const [id, word] of [['prev', 'Previous'], ['next', 'Next']]) {
+    $(id).setAttribute('aria-label', `${word} ${unit}`); $(id).title = `${word} ${unit}`;
+  }
+  $('menu').style.display = $('scrim').style.display = st.menu ? 'block' : 'none';
+  const main = $('main'); main.innerHTML = '';
+  if (st.view === 'month') {
+    const g = document.createElement('div'); g.className = 'month';
+    WD.forEach(w => { const h = document.createElement('div'); h.className = 'mc'; h.style.borderBottom = '0'; h.textContent = w; g.appendChild(h); });
+    for (let t = s; t <= e; t += DAY) {
+      const c = document.createElement('div'); c.className = 'mc' + (d(t).getUTCMonth() !== d(st.at).getUTCMonth() ? ' out' : '');
+      c.appendChild(on(dayButton(t), 'day ' + iso(t), () => { st.view = 'day'; go(t); }));
+      (EVENTS[iso(t)] || []).forEach(([h0, , name], i) => { const x = document.createElement('div'); x.className = 'chip';
+        x.style.background = COLORS[(t / DAY + i) % COLORS.length]; x.textContent = `${(Math.floor(h0) - 1) % 12 + 1}${h0 % 1 ? ':30' : ''}${h0 < 12 ? 'am' : 'pm'} ${name}`;
+        what.set(x, 'event ' + name); c.appendChild(x); });
+      g.appendChild(c);
+    }
+    g.style.gridTemplateRows = `auto repeat(${(e - s + DAY) / DAY / 7}, 1fr)`;
+    main.appendChild(g);
+  } else {
+    const days = document.createElement('div'); days.className = 'days';
+    const grid = document.createElement('div'); grid.className = 'grid';
+    const hours = document.createElement('div'); hours.className = 'hours';
+    for (let h = 8; h < 20; h++) hours.innerHTML += `<div>${h === 8 ? '' : h === 12 ? '12 PM' : h > 12 ? h - 12 + ' PM' : h + ' AM'}</div>`;
+    grid.appendChild(hours);
+    for (let t = s; t <= e; t += DAY) {
+      const dh = document.createElement('div'); dh.className = 'dh'; dh.textContent = WD[d(t).getUTCDay()];
+      dh.appendChild(on(dayButton(t), 'day ' + iso(t), () => { st.view = 'day'; go(t); }));
+      days.appendChild(dh);
+      const col = document.createElement('div'); col.className = 'col'; what.set(col, 'empty slot ' + iso(t));
+      (EVENTS[iso(t)] || []).forEach(([h0, h1, name], i) => { const x = document.createElement('div'); x.className = 'ev';
+        x.style.top = (h0 - 8) * 52 + 'px'; x.style.height = (h1 - h0) * 52 - 2 + 'px';
+        x.style.background = COLORS[(t / DAY + i) % COLORS.length]; x.textContent = name;
+        what.set(x, 'event ' + name); col.appendChild(x); });
+      grid.appendChild(col);
+    }
+    main.append(days, grid);
+  }
+  $('mtitle').textContent = `${MONTHS[st.mm]} ${st.my}`;
+  const mini = $('mini'); mini.innerHTML = '';
+  'SMTWTFS'.split('').forEach(w => mini.innerHTML += `<span>${w}</span>`);
+  const f = firstOf(st.my, st.mm), m0 = f - d(f).getUTCDay() * DAY;
+  for (let t = m0; t < m0 + 42 * DAY; t += DAY) {
+    const sel = t !== TODAY && st.at === t && st.view === 'day';
+    mini.appendChild(on(dayButton(t, d(t).getUTCMonth() !== st.mm ? 'out' : sel ? 'sel' : ''), 'mini ' + iso(t), () => go(t)));
+  }
+  $('view').value = st.view; $('from').value = iso(s); $('to').value = iso(e);
+  $('minimonth').value = `${st.my}-${String(st.mm + 1).padStart(2, '0')}`;
+}
+
+on($('today'), 'Today', () => go(TODAY));
+on($('prev'), 'previous', () => step(-1));
+on($('next'), 'next', () => step(1));
+on($('viewbtn'), 'view menu', () => { st.menu = true; render(); });
+on($('scrim'), 'outside the menu', () => { st.menu = false; render(); });
+for (const v of ['day', 'week', 'month']) on($('v' + v), 'view ' + v, () => { st.menu = false; st.view = v; render(); });
+on($('create'), 'Create', () => {});
+on($('mprev'), 'mini previous month', () => { if (--st.mm < 0) { st.mm = 11; st.my--; } render(); });
+on($('mnext'), 'mini next month', () => { if (++st.mm > 11) { st.mm = 0; st.my++; } render(); });
+// Every click, after the page handled it: what it hit and what the page shows now.
+function log(target) {
+  const l = JSON.parse($('clicks').value);
+  l.push({t: performance.timeOrigin + performance.now(), target, view: $('view').value, from: $('from').value, to: $('to').value,
+          mini: $('minimonth').value, menu: st.menu});
+  $('clicks').value = JSON.stringify(l);
+}
+document.addEventListener('click', e => {
+  let el = e.target; while (el && !what.has(el)) el = el.parentElement;
+  log(el ? what.get(el) : 'nothing (' + e.target.tagName.toLowerCase() + (e.target.id ? '#' + e.target.id : '') + ')');
+});
+render();
+log('start');
+</script>
+</body></html>

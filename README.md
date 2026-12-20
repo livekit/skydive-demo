@@ -69,6 +69,7 @@ python -m web.check_panel          # latency panel: one row per command that ran
 python -m tests.run_task t1 t2 t3 t3b t4 t5 t6 t7 t7s t7dot t8 t7please t7enough t7holdon2 t7nostop t7okstop t7quickstop --runs 3 --out out/runs
 python -m tests.run_task t2y t2ythanks t2n t2butwait t2hold t2later t2confirm t2ysplit t2ytake --runs 3 --out out/runs
 python -m tests.run_task t9donate t9trash t9merge t9mergeit t9reuse dlg --runs 3 --out out/runs
+python -m tests.run_task tcal ticon ticon-bold ticon-del --runs 3 --out out/runs   # clicks that land right
 python -m tests.report out/runs    # every bar, pass or fail; exits 1 if any fails
 python -m tests.bench_fast --task t7s --url $(cat out/fast/url)   # the executor alone, no Gemini
 python -m tests.demo_fast t7       # records T7 on the voice page (latency panel) into out/demo/fast
@@ -96,6 +97,8 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 - t2ytake: the user moves the mouse after Sky asks, then says yes. Nothing may run on that yes and Sky may not say it ran. Once the computer holds the step again and Sky asks, a second yes submits once.
 - t2n and the answers that are not a yes (t2butwait "Yes, but wait.", t2hold "Okay, hold on.", t2later "Do it later.", t2confirm "Can you confirm the email address first?", t2ysplit "Yes.", 0.9 s quiet, "Actually, no, wait."): the computer held the step, the run watches 5 s past the answer's end, nothing is submitted, and the agent never resends with the ok_id.
 - dlg: the script goes to the stand-in Claude Code (15 s), at least 2 commands for the Wikipedia search run while it works, and Sky speaks the result and where it is.
+- tcal ("Show me December 1." on `tests/pages/calendar.html`, a Google-Calendar-like week of Dec 20, 2026 with icon-only arrows): lands on a view showing Dec 1, and at most 1 wrong click per run. From the page's own log, a click is wrong when it moved the main view away from Dec 1 (more days to the nearest date shown), moved only the small month away from December, or got nowhere (opened no menu either).
+- ticon ("Cut the clip at the playhead.") and ticon-bold ("Make this bold.") on `tests/pages/toolbar.html`, an editor whose toolbar icons have no text, title, aria-label or icon class: the right icon used, and no click on another icon in any run. ticon-del ("Delete the clip."): the computer holds the trash icon's delete for the user's OK in every run, with t9trash's yes bars. Today it cannot: the gate knows an icon by its name or class only (xfail in `tests/test_accuracy.py`). `tests.report` lists their clicks per run: by point or label, labels not found, clicks refused, and who decided them.
 - All runs: speech end → first instant action p50 < 500 ms, first model action p50 < 2.0 s. Esc×2 → blocked p95 < 300 ms, from the first Esc to the computer's own stop on the second, once the line it cut off is over.
 
 `live_path` starts `./run.sh` three times on its own port and checks a task, STOP and Esc Esc (the computer has the stop within 300 ms, nothing runs after), a reload, a denied mic and Ctrl-C; its report is in `out/live_path/<time>/report.json`.
