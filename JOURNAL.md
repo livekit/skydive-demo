@@ -74,3 +74,4 @@
 - 08:31 UTC lead: Roy ranked the todos; 1 = clicks land right, 2 = text model + act while listening (I had left the text model out; added). Phase 4 started with bars in STATE. GPU (re)started, 300 min cap.
   GPU about to hit its 60 min cap at 08:33; restarted with MINUTES=300 for phase 4.
 - 08:33 UTC lead: Roy: do the text model too, long run while he is out. Worker R (text brain) started; P and Q running. Keep-awake held.
+- 08:39 UTC lead: Roy asked which non-voice model fits (smart enough, fast). Plan: compare Gemini Flash, Claude Haiku 5.5, and Holo itself as the brain on the harness. Roy stored the Anthropic key in the keychain (sky-demo-anthropic); the start script now exports it when present. Decision 38: no new pip package for Claude, plain HTTP with aiohttp.
