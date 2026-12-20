@@ -1,5 +1,6 @@
 # #47 LiveKit Skydive demo: done
 Now: handed over to #52 (session repro-skydive-demo, local_3ee455f7) at 14:45 UTC: it owns this directory, the live lock and the agent worker from now. #47's phases 4-5 are in REPORT.md's 12-20 section.
+Also: #52 (repro/STATE.md) is waiting on Roy as of 18:20 UTC: report repro/REPORT.md, S4 desktop chain armed until 22:00.
 Next for you: nothing for #47. #52 reproduces OpenAI's launch demo while you rest.
 
 ## Plan
