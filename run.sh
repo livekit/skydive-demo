@@ -5,6 +5,11 @@
 # Extra arguments go to the computer client, e.g.  ./run.sh browser --headless --record-dir out/rec
 set -euo pipefail
 cd "$(dirname "$0")"
+trap exit INT TERM HUP
+# A shell started with SIGINT ignored (a background job of another script) can neither trap nor reset
+# it, so the trap above does not take and all it starts ignore Ctrl-C too: start over with SIGINT reset.
+[ -n "$(trap -p INT)" ] || exec .venv/bin/python -c \
+  'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' ./run.sh "$@"
 MODE=${1:-browser}
 shift || true
 export SKY_ROOM=${SKY_ROOM:-skydive} SKY_WEB_PORT=${SKY_WEB_PORT:-8765}
@@ -49,9 +54,18 @@ set -m
 CLIENT=
 python -m web.server > out/web.log 2>&1 &
 WEB=$!
-stop() { set +e; [ -n "$CLIENT" ] && kill -INT $CLIENT 2>/dev/null && wait $CLIENT; kill $WEB 2>/dev/null; }
+# The computer must not stay usable after Ctrl-C, even when its close hangs: after 3 s it is killed.
+stop() {
+  set +e
+  if [ -n "$CLIENT" ]; then
+    kill -INT $CLIENT 2>/dev/null
+    for _ in $(seq 30); do kill -0 $CLIENT 2>/dev/null || break; sleep 0.1; done
+    kill -KILL -$CLIENT 2>/dev/null  # the group: a killed client's Playwright driver would outlive it
+    wait $CLIENT
+  fi
+  kill $WEB 2>/dev/null
+}
 trap stop EXIT
-trap exit INT TERM HUP
 echo "voice page: http://localhost:$SKY_WEB_PORT"
 if [ "$MODE" = desktop ]; then
   # Without all three permissions the computer cannot see, act or notice a takeover.
