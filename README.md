@@ -22,6 +22,8 @@ run.sh opens the voice page (http://localhost:8765) in your own browser. Press "
 
 On the desktop Sky can also drag and start apps. `drag X1 Y1 X2 Y2` (or `drag #ID X Y`) presses at one point, moves to the other in about 0.3 s and lets go: it draws shapes in Excalidraw or Freeform and moves files. Where it starts is judged as a click there is, and a drop onto the Dock's Trash or onto anything with a risky name asks first; a drag cut off by a stop or the user's mouse lets go where it started. `launch "QuickTime Player"` starts an app by its name or brings it to the front. To keep Sky inside a few apps, start it as `SKY_DESKTOP_APPS="Google Chrome for Testing,Finder,QuickTime Player" ./run.sh desktop`: every click, drag, key and scroll must land on one of them, and `launch` starts no other.
 
+The text brain can also draw over any app: text, check marks, circles, boxes, arrows, lines and sketches at points of the screen, and Sky's line in another color or size when asked (`sky/marks.py`). The drawings are in the frames, so Sky sees what it drew. In browser mode they are drawn in a layer over the page that clicks go through.
+
 Or from the menu bar: `app/build.sh` builds `app/build/Skydive.app` (Command Line Tools only). Open it and pick Start (Desktop) or Start (Browser) under its parachute icon. It does what run.sh does, and also starts the agent worker (text brain) and warms up the GPU when they are not running. Stop or Quit ends everything it started, and the computer runs under `app/guard.py`, so it stops within 3 s even if the app crashes. The menu shows each part as off, warming or ready. Logs are in `out/app/`. The first time, allow Skydive into the Desktop folder. Desktop mode needs Screen Recording, Accessibility and Input Monitoring for Skydive itself: the menu links each missing pane, then quit and reopen it. After a rebuild macOS may not match the old grant: remove Skydive from that list and add it again.
 
 Keys come from the Keychain (`sky-demo-gemini`, `sky-demo-deepgram`), else from 1Password (`env.sh`). The LiveKit server is a local `livekit-server --dev`. The agent worker keeps running between starts; after editing `sky/agent.py`, the next two rooms still run the old code (the worker keeps two processes warm).
@@ -119,6 +121,7 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 - `sky/client.py` the computer: publishes the screen, runs commands, refuses stale ones.
 - `sky/browser.py`, `sky/desktop.py` the two backends. `sky/protocol.py` the command lines.
 - `sky/overlay.py` the caption over the desktop in desktop mode, its own process fed by the computer.
+- `sky/marks.py` what Sky draws on the screen: the shapes, its line's style, the layer over a page.
 - `sky/delegate.py` runs Claude Code in the background for the `delegate` tool.
 - `web/` the voice page. `tests/` checks and scripted tasks.
 - `BRIEF.md`, `STATE.md`, `JOURNAL.md`, `REPORT.md` the long-run record.

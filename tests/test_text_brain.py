@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from sky import agent, text_brain
-from sky.protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STOP
+from sky import agent, marks, text_brain
+from sky.protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STOP
 
 ASK = 'click "Submit registration" (a submit button)'
 SUBMIT = 'click "Submit registration"'
@@ -31,7 +31,7 @@ class Computer:
     """computer.act: needs_ok for SUBMIT without an ok_id, ok for the rest. Also the room's text streams."""
 
     def __init__(self, delay: float = 0.0) -> None:
-        self.acts, self.rpcs, self.lines, self.user = [], [], [], []
+        self.acts, self.rpcs, self.lines, self.user, self.styles = [], [], [], [], []
         self.listed = ""  # the element list computer.elements answers
         self.delay = delay
 
@@ -39,6 +39,10 @@ class Computer:
         self.rpcs.append((method, payload))
         if method == RPC_ELEMENTS:
             return self.listed
+        if method == RPC_SHOW:
+            req = json.loads(payload)
+            return json.dumps({"shown": [f'{i.get("id", "m1")} {i["type"]}' for i in req["items"]],
+                               "cleared": req["clear"], "errors": []})
         if method != RPC_ACT:
             return ""
         req = json.loads(payload)
@@ -51,6 +55,7 @@ class Computer:
 
     async def send_text(self, text, topic, attributes):
         self.lines.append(text)
+        self.styles.append(json.loads(attributes.get("sky.style", "null")))
 
     async def stream_text(self, topic, sender_identity, attributes):
         user = self.user
@@ -915,3 +920,67 @@ def test_the_prompt_teaches_rows_icons_and_saying_only_what_shows():
     """t9reuse picked Bank's then Boss's row; "Deleted." was said when nothing was deleted (verify8 addendum)."""
     for rule in ('click "the scissors icon"', 'name the row in a do', "Say only what a result or the screen shows"):
         assert rule in text_brain.SYSTEM
+
+
+def test_a_line_restyled_on_request_and_cleared(make):
+    """OpenAI's first scene: "can you hear me?", "write that in red", "make it way bigger", "get rid of that"."""
+    answers = {"Can you hear me?": {"kind": "say", "text": "Yes, I can hear you"},
+               "Write that in red.": {"kind": "say", "style": {"color": "red"}},
+               "Make it way bigger.": {"kind": "say", "text": "Yes, I can hear you", "style": {"size": 48}},
+               "Get rid of that.": {"kind": "show", "clear": ["caption"]}}
+    c, comp, model, log = make(lambda heard, complete, p: answers.get(heard, WAIT) if complete else WAIT)
+
+    async def main():
+        for said in answers:
+            await breath(c, [said])
+            await asyncio.sleep(0.15)
+    asyncio.run(main())
+    assert comp.lines == ["Yes, I can hear you"] * 3
+    assert comp.styles == [None, {"color": "#ff3b30"}, {"size": 48.0}]  # the computer keeps the red (sky/marks.py)
+    assert [json.loads(p) for m, p in comp.rpcs if m == RPC_SHOW] == [{"items": [], "clear": ["caption"]}]
+    assert any("you: show → cleared: caption" in p for p, _ in model.calls)  # the next decision knows
+
+
+def test_drawings_go_to_the_computer_and_their_ids_into_the_timeline(make):
+    labels = [{"type": "text", "text": "Ryan 0", "x": 300, "y": 120, "id": "ryan"}, {"type": "text", "text": "Luke 0", "x": 700, "y": 120}]
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "show", "items": labels} if heard else WAIT)
+
+    async def main():
+        await breath(c, ["Label Luke and Ryan above their heads."])
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert [json.loads(p) for m, p in comp.rpcs if m == RPC_SHOW] == [{"items": labels, "clear": []}]
+    assert log.kinds("show_result") == [{"shown": ["ryan text", "m1 text"], "cleared": [], "errors": []}]
+    prompt, _ = model.calls[-1]  # a decision on the result: a step may follow the drawing
+    assert "you: show → drawn: ryan text, m1 text" in prompt and comp.acts == []
+
+
+def test_a_style_the_computer_cannot_show_is_noted_and_the_line_shown_plain(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "say", "text": "Hi", "style": {"color": "mauve"}}
+                               if heard else WAIT)
+
+    async def main():
+        await breath(c, ["Say hi in mauve."])
+        await asyncio.sleep(0.15)
+    asyncio.run(main())
+    assert comp.lines == ["Hi"] and comp.styles == [None]
+    assert any("style not used: unknown color 'mauve'" in what for _, what in c.brain.timeline)
+
+
+def test_a_style_with_nothing_said_yet_writes_nothing(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "say", "style": {"color": "red"}} if heard else WAIT)
+
+    async def main():
+        await breath(c, ["Make it red."])
+        await asyncio.sleep(0.15)
+    asyncio.run(main())
+    assert comp.lines == []
+
+
+def test_the_model_is_offered_drawing_and_styles():
+    props = text_brain.schema(True)["properties"]
+    assert "show" in props["kind"]["enum"] and props["items"]["items"]["properties"]["type"]["enum"] == list(marks.SHAPES)
+    assert set(props["style"]["properties"]) == {"color", "size"} and props["clear"]["items"] == {"type": "string"}
+    for words in ('"show": draws on the screen over any app', '"style" without "text" restyles the line shown now',
+                  '"caption" for your line', "0-1000 across and down the screen"):
+        assert words in text_brain.SYSTEM

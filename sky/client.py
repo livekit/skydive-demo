@@ -28,10 +28,12 @@ import aiohttp
 import numpy as np
 from livekit import api, rtc
 
+from . import marks
 from .backend import Frame, NeedsOK
 from .fast import read, server_url
 from .log import EventLog
-from .protocol import INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, Command, expand, parse_line
+from .protocol import (INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STATE, RPC_STOP, TOPIC_EVENTS, Command,
+                       expand, parse_line)
 
 SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
@@ -113,6 +115,7 @@ class Computer:
         self._ids: dict[tuple, list[int]] = {}  # (role, name, node) -> the ids it was listed under
         self._http: aiohttp.ClientSession | None = None
         self.overlay: subprocess.Popen | None = None
+        self.board = marks.Board()  # what Sky drew on the screen, and its line
         backend.read_icon, backend.held = self.read_icon, self.held
 
     async def start(self, url: str, with_mic: bool) -> None:
@@ -152,12 +155,13 @@ class Computer:
         lp.register_rpc_method(RPC_HOLD, self._agent_only(self._rpc_hold))
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
         lp.register_rpc_method(RPC_ELEMENTS, self._agent_only(self._rpc_elements))
+        lp.register_rpc_method(RPC_SHOW, self._agent_only(self._rpc_show))
         if self.backend.kind == "desktop" and os.environ.get("SKY_OVERLAY", "1") == "1":
             # On the desktop the voice page's tab hides behind what Sky opens: its lines float over everything instead.
             self.overlay = subprocess.Popen([sys.executable, "-m", "sky.overlay", str(self.backend.display_id)],
                                             stdin=subprocess.PIPE, bufsize=0, cwd=Path(__file__).parent.parent)
             self.backend.hide_pid = self.overlay.pid
-            self.room.register_text_stream_handler("lk.transcription", self._on_transcript)
+        self.room.register_text_stream_handler("lk.transcription", self._on_transcript)
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
 
@@ -474,11 +478,50 @@ class Computer:
             asyncio.create_task(self._caption(kind, reader))
 
     async def _caption(self, kind: str, reader: rtc.TextStreamReader) -> None:
-        if text := (await reader.read_all()).strip():
-            self.show(kind, text, final=reader.info.attributes.get("lk.transcription_final") == "true")
+        if not (text := (await reader.read_all()).strip()):
+            return
+        final = reader.info.attributes.get("lk.transcription_final") == "true"
+        if kind != "sky":
+            return self.show(kind, text, final=final)
+        was = self.board.line
+        line = self.board.say(text, json.loads(reader.info.attributes.get("sky.style") or "{}"))
+        if self.backend.kind == "browser" and (line["style"] or was and was["style"]):
+            await self._paint()
+        self.show(kind, text, final=final, **({"style": line["style"]} if line["style"] else {}))
+        self.log("caption", text=text, **{"size": marks.CAPTION_SIZE, **line["style"]},
+                 drawn=self.overlay is not None or self.backend.kind == "browser" and bool(line["style"]))
 
-    def show(self, kind: str, text: str, **more) -> None:
-        """One line for the caption over the desktop (sky/overlay.py). Once its process is gone, the computer goes on without it."""
+    async def _rpc_show(self, data: rtc.RpcInvocationData) -> str:
+        """Draws on the screen over any app, or clears what was drawn (protocol.py), and logs each item as it shows."""
+        if self.backend.kind == "desktop" and self.overlay is None:
+            raise rtc.RpcError(rtc.RpcError.ErrorCode.APPLICATION_ERROR, "nothing drawn: the overlay is off (SKY_OVERLAY=0)")
+        req = json.loads(data.payload or "{}")
+        drawn, gone, errors = self.board.show(req.get("items") or [], req.get("clear") or [])
+        if self.backend.kind == "browser":
+            await self._paint()
+        else:
+            if "caption" in gone:
+                self.show("clear")
+            self.show("marks", items=list(self.board.items.values()))
+        for i in gone:
+            self.log("mark_cleared", id=i)
+        for m in drawn:
+            self.log("mark_shown", **m)
+        for e in errors:
+            self.log("mark_refused", error=e)
+        return json.dumps({"shown": [marks.describe(m) for m in drawn], "cleared": gone, "errors": errors})
+
+    async def _paint(self) -> None:
+        """The board in the agent's page: Sky's drawings, and its line once the user had it restyled (the voice page
+        shows the others)."""
+        line = self.board.line if self.board.line and self.board.line["style"] else None
+        try:
+            await self.backend.show(list(self.board.items.values()), line)
+        except Exception as e:  # a page coming in: it gets the board once loaded
+            self.log("paint_failed", error=repr(e))
+
+    def show(self, kind: str, text: str = "", **more) -> None:
+        """One message for the overlay over the desktop (sky/overlay.py). Once its process is gone, the computer goes on without it."""
         if self.overlay is None:
             return
         try:

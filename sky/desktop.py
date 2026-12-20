@@ -31,6 +31,7 @@ from PIL import Image, ImageChops
 
 from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput,
                       described_risk, drag_risk, fold, icon_risk, named)
+from .marks import DRAWING_TITLE
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -470,8 +471,9 @@ def _locked() -> bool:
 
 
 def windows_of(windows, pid: int | None) -> list:
-    """The windows ScreenCaptureKit lists for the process pid."""
-    return [w for w in windows if w.owningApplication() and w.owningApplication().processID() == pid]
+    """The windows ScreenCaptureKit lists for the process pid, but the overlay's drawing: Sky sees what it drew."""
+    return [w for w in windows if w.owningApplication() and w.owningApplication().processID() == pid
+            and w.title() != DRAWING_TITLE]
 
 
 def _owner_at(x: float, y: float) -> int | None:

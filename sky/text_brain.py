@@ -22,7 +22,7 @@ from google import genai
 from google.genai import errors, types
 from livekit.agents.utils import images
 
-from . import agent, grammar
+from . import agent, grammar, marks
 
 # Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Fastest first (tests/probe_brain.py,
 # 12-20, one text-only decision): 2.5-flash 515 ms, 3.5-flash-lite 529 ms (thinking off by level, not budget),
@@ -71,7 +71,8 @@ Answer with one JSON decision:
 {desktop}  Pick a dropdown option by clicking its text. An element listed with no name is an icon: click it by what it looks like, e.g. click "the scissors icon" (the computer finds it by sight), never by its number.
 {do}- "look": you must see the screen to decide (an icon, a picture, a layout the list cannot tell): you get a screenshot.
 - "stop": the user wants the work on the screen to stop, in any words.
-- "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done".
+- "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done". "style": {"color": "red", "size": 40} shows it in that color and size (points, 15 is normal); "style" without "text" restyles the line shown now.
+- "show": draws on the screen over any app, and the screenshots show it. "items": {"type": "text", "text", "x", "y"} (starts at x,y), {"type": "check", "x", "y"}, {"type": "circle" or "rect", "box": [x0, y0, x1, y1]} (the circle fills the box), {"type": "arrow" or "line", "from": [x, y], "to": [x, y]}, {"type": "path", "points": [[x, y], ...]} (a freehand sketch); each may have "color", "size" (text and check, points), "width" and an "id" (the same id replaces it). "clear": ids to remove first, "caption" for your line, or "all". X and Y are 0-1000 across and down the screen, as in the list.
 - "delegate" with "task": the user wants something written or built (a script, a program, a document): Claude Code does it. Pass their words with every detail, and add "text": "Claude Code is on it." When the timeline says Claude Code finished, say in one or two sentences what it made and that it is in Sky's delegate folder.
 - "ignore": the words are not for Sky: the user talking to someone else ("Hey Sam, can you open the window?"), a podcast, video or another person in the background (stories, past tense, a host talking to listeners), thinking aloud, small talk.
 
@@ -165,12 +166,19 @@ def unasked(d: dict, words: str, listed: str) -> dict | None:
 
 
 def schema(executor: bool) -> dict:
-    kinds = ["wait", "act", "do", "look", "stop", "say", "delegate", "ignore"]
+    kinds = ["wait", "act", "do", "look", "stop", "say", "show", "delegate", "ignore"]
+    point, number = {"type": "array", "items": {"type": "number"}}, {"type": "number"}
     return {"type": "object", "required": ["kind"], "properties": {
         "kind": {"type": "string", "enum": kinds if executor else [k for k in kinds if k != "do"]},
         "lines": {"type": "array", "items": {"type": "string"}},
         "goal": {"type": "string"}, "until_stopped": {"type": "boolean"},
-        "text": {"type": "string"}, "task": {"type": "string"}}}
+        "text": {"type": "string"}, "task": {"type": "string"},
+        "style": {"type": "object", "properties": {"color": {"type": "string"}, "size": number}},
+        "items": {"type": "array", "items": {"type": "object", "required": ["type"], "properties": {
+            "type": {"type": "string", "enum": list(marks.SHAPES)}, "id": {"type": "string"}, "text": {"type": "string"},
+            "x": number, "y": number, "box": point, "from": point, "to": point, "points": {"type": "array", "items": point},
+            "color": {"type": "string"}, "size": number, "width": number}}},
+        "clear": {"type": "array", "items": {"type": "string"}}}}
 
 
 def _rank(name: str) -> tuple:
@@ -526,8 +534,12 @@ class TextBrain:
             c.hand_off(d.get("task") or snap.heard)
             if text:
                 await self.say(text)
-        elif kind == "say" and text:
-            await self.say(text)
+        elif kind == "show":
+            self.note(f"you: show → {await c.show(d.get('items') or [], d.get('clear') or [])}")
+            if self.seq == seq and not self.queued:  # what to do next may need what was drawn (a check after a step)
+                self._start("result")
+        elif kind == "say" and (line := text or d.get("style") and c.said[1]):
+            await self.say(line, d.get("style"))
         if c.pending and not c.pending["asked"]:
             await self.ask()
 
@@ -626,18 +638,25 @@ class TextBrain:
             return
         await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
 
-    async def say(self, text: str) -> None:
+    async def say(self, text: str, style: dict | None = None) -> None:
+        """Sky's line on the page and the screen; a style ({"color", "size"}) restyles it on the screen."""
         c = self.ctrl
+        attributes = {"lk.segment_id": uuid.uuid4().hex[:12], "lk.transcription_final": "true"}
+        try:
+            if style := style and marks.style(style):
+                attributes["sky.style"] = json.dumps(style)
+        except ValueError as e:
+            self.note(f"style not used: {e}")
+            style = None
         self.log("agent_state", state="speaking")
         c.on_state("speaking")  # marks the Controller's question as asked
         c.said = (c.speaking_at, text)
-        self.log("say_assistant", text=text)
+        self.log("say_assistant", text=text, **({"style": style} if style else {}))
         c.state, c.state_at = "listening", time.time()  # set, not on_state: the Live session's nudges stay off
         self.log("agent_state", state="listening")
-        self.note(f'you wrote: "{text}"')
+        self.note(f'you wrote: "{text}"' + (f" in {json.dumps(style)}" if style else ""))
         try:
-            await c.ctx.room.local_participant.send_text(text, topic=TRANSCRIPTION, attributes={
-                "lk.segment_id": uuid.uuid4().hex[:12], "lk.transcription_final": "true"})
+            await c.ctx.room.local_participant.send_text(text, topic=TRANSCRIPTION, attributes=attributes)
         except Exception as e:
             self.log("say_failed", error=repr(e))
 
