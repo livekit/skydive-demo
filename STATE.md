@@ -1,6 +1,6 @@
 # #47 LiveKit Skydive demo: done
 Now: done. Roy is trying browser mode himself. The one-stop app (phase 3) is parked as tracker #51 at his word (23:00 PST); worker Y was stopped before committing.
-Next for you: restart ./run.sh browser to get the reopen fix (2d8d288).
+Next for you: restart ./run.sh browser (it now opens the voice page in your own browser).
 
 ## Plan
 Phase 3 (parked as tracker #51, 12-20 07:00 UTC, Roy's call): Skydive.app, one window, one click.
