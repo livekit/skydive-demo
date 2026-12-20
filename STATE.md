@@ -1,8 +1,12 @@
-# #47 LiveKit Skydive demo: done
-Now: done. Desktop mode ran live tonight in 5 rounds (03:41-05:58 UTC); REPORT.md updated with the desktop results. GPU stopped 05:58, display keep-awake off.
-Next for you: nothing required. Optional: an independent verifier for desktop mode (REPORT.md 等你 #1).
+# #47 LiveKit Skydive demo: running
+Now: phase 3, a one-stop native Mac app (Roy 22:10 PST: 'not shell scripts stitched together, one-stop, full version'). Worker Y builds it in a worktree.
+Next for you: nothing now. Later, once: allow the microphone and the three desktop permissions for Skydive.app.
 
 ## Plan
+Phase 3 (from 12-20 06:10 UTC): Skydive.app, one window, one click.
+- [ ] Native app (Swift/AppKit + WKWebView, built with swiftc from Command Line Tools, ad-hoc signed): launch starts livekit-server, agent, web page, computer (browser or desktop), GPU warm-up; quit stops all it started, GPU included (worker Y)
+- [ ] Tester subagent: real user path (open app, all up, a voice task end to end with a fake mic against the app's backend, quit leaves nothing running, GPU stopped)
+- [ ] Desktop mode inside the app: Roy grants the 3 permissions to Skydive.app once, then a live check
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
 - [x] Workspace, BRIEF, local LiveKit server, venv (lead)
 - [x] Protocol between agent and computer client (lead)
@@ -15,6 +19,8 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+36. Phase 3 app is native Swift (AppKit + WKWebView), not Electron: node is not installed and downloading it needs Roy's OK; Swift 6.3 and the macOS SDK are already here, and a real .app gets its own permission identity. Switching to Electron costs a node install and a rewrite of the shell (the Python side stays).
+37. The app starts the GPU on launch and stops it on quit (fast_up's own timer is the backstop), so the 200 ms scene works with no extra step; cost ~$4/h only while the app is open.
 35. No seventh fix round. Verifier 6's breaks are edge wordings and shapes inside classes already known (word lists, Gemini's own talk and stop tool); none ran a risky step without a yes, and only the by-design 1.2 s pause let a click land during a stop. Another round would need a new GPU after 02:57 and leave no time for a fresh check before the 04:25 deadline, and late changes risk the stable core (T7 5/5, harness 63/66). They go into the report as open items for DevDay.
 34. Worker Q's 9 choices accepted; notable: a hold at every speech onset while work runs, also right after a repeating request (the request's next sentence lets go at its first real words); after lead-in words only ("No.", "Okay.") the hold waits 1.0 s of quiet; a yes may end in thanks or name the held step's words; "That one" answers are asked again, not guessed; the "Okay." rule is prompt-only (not cutting Gemini off, which could cut the result report). Verifier 6 starts 25 min early since all three workers finished.
 33. Worker R's 8 choices accepted; notable: only a rotating empty box is a spinner; any key name that types something is judged as a character; links to pages ignore noun-like command words ("Merge sort"); "join" asks only with meeting/call/room words. t7dot's latency tail (6 of 33 clicks at 450-570 ms, from fast.py's change gating on a page that animates every frame) is left as a residual: the demo's 200 ms scene uses a static button, and touching the executor's gating now risks T7, which passes every run.
