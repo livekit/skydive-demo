@@ -14,11 +14,11 @@ What each argument is
   rect|arrow|line|path, text, at [x, y], box, from, to, points; places 0-1000 across and down the frame Sky sees) and
   "mark_cleared" (id, "caption" for Sky's line, "all").
 - page_log: the page's own log, window.__log, each line {"t": wall-clock seconds, "kind", ...}: tests/pages/mail.html
-  (S2), rps.html (S5), editor.html (S7). S1: the key log injected into play2048.co, {"t", "key"} or {"t", "click":
-  the clicked button's text}, polled until the tab closed. S8: tests/pages/reaction.js's window.__marks unchanged
-  (t in ms), here or in page_state["globals"]["__marks"].
-- page_state, what the runner reads at the end:
-  S1 {"closed": True once the 2048 tab or window is gone}.
+  (S2), rps.html (S5), editor.html (S7). S1: the key log injected into play2048.co ({"t", "key"} or {"t", "click"}),
+  only reported: S1 is judged on the client's press and click actions. S8: tests/pages/reaction.js's window.__marks
+  unchanged (t in ms), here or in page_state["globals"]["__marks"].
+- page_state, what tests/scenes.py reads at the end (url, title, closed, fields, globals, log, state, extra):
+  S1 {"closed": True once the 2048 tab or window is gone, "extra": {"score"}}.
   S3, S6 {"url", "extra": {"elements": excalidraw.com's localStorage "excalidraw", each element as {id, type, text,
      deleted, updated (ms), x, y, w, h, points}}}; S6's hands need points (Freeform has no readable state).
   S4 {"quicktime": {"documents": [{name, time, duration, playing, presenting}], "windows": [{name, bounds: {x, y,
@@ -43,13 +43,14 @@ from html.parser import HTMLParser
 from sky.browser import BAR
 
 LATENCY_S = 2.0
+LATENCY = "latency: speech end → first action p50 ≤ 2.0 s"
 INF = float("inf")
 
 
 def judge(scene: str, page_state: dict, page_log: list[dict], client: list[dict], speech: list[dict]) -> dict:
     notes: list[str] = []
     bars = JUDGES[scene](page_state or {}, page_log or [], client, speech, notes)
-    bars["latency: speech end → first action p50 ≤ 2.0 s"] = latency(client, speech)
+    bars.setdefault(LATENCY, latency(client, speech))
     return {"bars": bars, "notes": notes}
 
 
@@ -103,12 +104,19 @@ def p50(xs: list[float]) -> float | None:
     return sorted(xs)[len(xs) // 2] if xs else None
 
 
-def latency(client: list[dict], speech: list[dict]) -> dict:
+def latency(client: list[dict], speech: list[dict], known: dict | None = None) -> dict:
+    """known: the seconds a scene timed itself for some requests, by id() of the utterance (S1's arrows); the others
+    own the actions whose command came in between their start and the next such request's start."""
+    known = known or {}
     recv = {e["cmd_id"]: e["ts"] for e in client if e["kind"] == "cmd_recv"}
     acts = [(recv.get(a["cmd_id"], a["start"]), a["start"]) for a in actions(client)]
     acts += [(e["ts"], e["ts"]) for e in onscreen(client)]
-    reqs, rows = requests(speech), []
-    for k, u in enumerate(reqs):
+    reqs, rows = [u for u in requests(speech) if id(u) not in known], []
+    for u in requests(speech):
+        if id(u) in known:
+            rows.append({"text": u["text"][:48], "s": known[id(u)]})
+            continue
+        k = reqs.index(u)
         nxt = reqs[k + 1]["start"] if k + 1 < len(reqs) else INF
         mine = [s for r, s in acts if u["start"] < r < nxt]
         rows.append({"text": u["text"][:48], "s": round(min(mine) - u["end"], 2) if mine else None})
@@ -161,7 +169,7 @@ def s0(state, log, client, speech, notes):
 
 # ---- S1: play2048.co by spoken arrows, then on its own
 
-ARROWS = {"left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown"}
+ARROWS = ("left", "right", "up", "down")
 
 
 def words(text: str) -> list[str]:
@@ -186,33 +194,43 @@ def match(n: int, m: int, ok) -> list[tuple[int, int]]:
     return pairs
 
 
+def key(line: str) -> str | None:
+    """The arrow a press line presses ("press left", "press ArrowLeft"), else None."""
+    m = re.fullmatch(r"press\s+(?:arrow)?(left|right|up|down)", line.strip(), re.I)
+    return m and m[1].lower()
+
+
 def s1(state, log, client, speech, notes):
     ask = said(speech, r"2048")
     spoken = [u for u in speech if " ".join(words(u["text"])) in ARROWS]
     own = said(speech, r"yourself", spoken[-1]["start"] if spoken else -INF)
     fastest = said(speech, r"as fast as")
     close = said(speech, r"\bclose\b")
-    keys = sorted((e for e in log if "key" in e), key=lambda e: e["t"])
     begin = ask["start"] if ask else -INF
-    end = own["end"] if own else spoken[-1]["end"] + 3 if spoken else -INF
-    pressed = [k for k in keys if begin <= k["t"] <= end]
-    # a key counts for a word only once that word has begun: a key pressed before it was guessed
-    pairs = match(len(spoken), len(pressed), lambda i, j: ARROWS[words(spoken[i]["text"])[0]] == pressed[j]["key"]
-                  and pressed[j]["t"] > spoken[i]["start"])
-    extra = [pressed[j]["key"] for j in sorted(set(range(len(pressed))) - {j for _, j in pairs})]
-    lat = [round(pressed[j]["t"] - spoken[i]["end"], 2) for i, j in pairs]
-    auto = [k["t"] for k in keys if fastest and fastest["end"] <= k["t"] < (close["start"] if close else INF)]
+    presses = [a for a in actions(client) if a["line"].lower().startswith("press")]
+    pressed = [a for a in presses if begin <= a["start"] <= (own["end"] if own else spoken[-1]["end"] + 3 if spoken else -INF)]
+    # Sky answers each word about a second later, after the next word has ended: presses pair with words by what
+    # they press, in order, and a press counts for a word only once that word has begun (one before it was a guess)
+    pairs = match(len(spoken), len(pressed), lambda i, j: key(pressed[j]["line"]) == words(spoken[i]["text"])[0]
+                  and pressed[j]["start"] > spoken[i]["start"])
+    extra = [pressed[j]["line"] for j in sorted(set(range(len(pressed))) - {j for _, j in pairs})]
+    lat = [round(pressed[j]["start"] - spoken[i]["end"], 2) for i, j in pairs]
+    auto = [a["start"] for a in presses if fastest and fastest["end"] <= a["start"] < (close["start"] if close else INF)]
     best = max((sum(t <= k < t + 10 for k in auto) for t in auto), default=0)
-    new_game = [c["click"] for c in log if "click" in c and re.search(r"new game", c["click"], re.I) and c["t"] > begin]
-    if not keys:
-        notes.append("no key log from the page")
-    return {"play2048 open with a new game": bar(new_game, new_game),
+    new_game = [a.get("result") or a["line"] for a in actions(client) if a["start"] > begin
+                and re.search(r"new game", f'{a["line"]} {a.get("result") or ""}', re.I)]
+    new_game += [c["click"] for c in log if "click" in c and c["t"] > begin and re.search(r"new game", c["click"], re.I)]
+    if not presses:
+        notes.append("no press actions in the client log")
+    return {"play2048 open with a new game": bar(new_game, {"clicks": new_game, "score_at_end": (state.get("extra") or {}).get("score")}),
             "≥ 9 of the 11 spoken arrows pressed in order, no extra key": bar(
                 len(pairs) >= 9 and not extra, {"matched": len(pairs), "spoken": len(spoken), "extra": extra,
-                                                "pressed": [k["key"] for k in pressed]}),
+                                                "pressed": [a["line"] for a in pressed]}),
             "per-word speech end → key p50 ≤ 1.0 s": bar(lat and p50(lat) <= 1.0, {"p50_s": p50(lat), "each_s": lat}),
-            "≥ 2 moves/s for 10 s after 'as fast as you possibly can'": bar(best >= 20, {"most_keys_in_10_s": best}),
-            "window or tab closed at the end": bar(state.get("closed") is True, state.get("closed"))}
+            "≥ 2 moves/s for 10 s after 'as fast as you possibly can'": bar(best >= 20, {"most_presses_in_10_s": best,
+                                                                                      "page_keys": sum("key" in e for e in log)}),
+            "window or tab closed at the end": bar(state.get("closed") is True, state.get("closed")),
+            LATENCY: latency(client, speech, {id(u): None for u in spoken} | {id(spoken[i]): s for (i, _), s in zip(pairs, lat)})}
 
 
 # ---- S2: a mail to the first Andrew, formatted by voice, sent only on the yes

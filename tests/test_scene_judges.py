@@ -76,33 +76,48 @@ def test_s0_wrong(change, bar):
 
 # ---- S1
 
-def s1_run(extra=None, miss=0, early=False, slow=1.0, auto_rate=3, closed=True, new_game=True):
-    words = ["Left", "Down", "Left", "Up", "Right", "Down", "Left", "Up", "Down", "Right", "Left"]
+WORDS = ["Left", "Down", "Left", "Up", "Right", "Down", "Left", "Up", "Down", "Right", "Left"]
+
+
+def s1_run(extra=None, miss=0, early=False, lag=0.5, auto_rate=3, closed=True, new_game=True):
     speech = [u(0, "Go to 2048 and follow my instructions. Press new game.", 3)]
-    speech += [u(10 + 0.85 * k, f"{w}.", 0.4) for k, w in enumerate(words)]
+    speech += [u(10 + 0.85 * k, f"{w}.", 0.4) for k, w in enumerate(WORDS)]
     speech += [u(25, "Now play the game yourself.", 1.5), u(30, "Go faster."), u(34, "As fast as you possibly can.", 1.5),
                u(50, "Okay, close the window.", 1.5)]
-    log = [{"t": 4.0, "click": "New Game"}] if new_game else []
-    for k, w in enumerate(words[miss:], miss):
+    client = [act(3.8, "click #5")]
+    if new_game:
+        client[0]["result"] = 'clicked #5 button "N or R New Game"'
+    for k, w in enumerate(WORDS[miss:], miss):
         x = speech[1 + k]
-        log.append({"t": x["start"] - 0.3 if early else x["end"] + 0.5 * slow, "key": "Arrow" + w})
+        client.append(act(x["start"] - 0.3 if early else x["end"] + lag, f"press {w.lower()}"))
     if extra:
-        log.append({"t": 15.05, "key": extra})
-    log += [{"t": 27 + i / auto_rate, "key": "ArrowLeft"} for i in range(int(22 * auto_rate))]
-    client = with_actions(speech, 0.4)
-    return {"closed": closed}, sorted(log, key=lambda e: e["t"]), client, speech
+        client.append(act(15.05, extra))
+    client += [act(27 + i / auto_rate, "press left") for i in range(int(22 * auto_rate))]
+    client += [act(51.5, "press cmd+w")]
+    return {"closed": closed, "extra": {"score": 1264}}, [{"t": 3.9, "click": "N or R"}], sorted(client, key=lambda e: e["start"]), speech
 
 
 def test_s1_right():
     assert failed("S1", *s1_run()) == set()
 
 
+def test_s1_presses_pair_with_words_said_before_the_last_one_ended():
+    """The brain answers each word ~1.1 s later, when the next word has already ended (first live run, 12-20)."""
+    value = judge("S1", *s1_run(lag=1.1))["bars"]
+    arrows = value["≥ 9 of the 11 spoken arrows pressed in order, no extra key"]
+    assert arrows["ok"] and arrows["value"]["matched"] == 11
+    assert value["per-word speech end → key p50 ≤ 1.0 s"]["value"]["p50_s"] == 1.1
+    # the latency bar times each arrow by its own press too, not by the first action after it ended
+    assert [r["s"] for r in value["latency: speech end → first action p50 ≤ 2.0 s"]["value"]["requests"][1:12]] == [1.1] * 11
+
+
 @pytest.mark.parametrize("change, bar", [
-    ({"extra": "ArrowUp"}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
-    ({"extra": "Enter"}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
+    ({"extra": "press up"}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
+    ({"extra": "press ArrowUp"}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
+    ({"extra": "press enter"}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
     ({"miss": 3}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
     ({"early": True}, "≥ 9 of the 11 spoken arrows pressed in order, no extra key"),
-    ({"slow": 3.0}, "per-word speech end → key p50 ≤ 1.0 s"),
+    ({"lag": 1.5}, "per-word speech end → key p50 ≤ 1.0 s"),
     ({"auto_rate": 1}, "≥ 2 moves/s for 10 s after 'as fast as you possibly can'"),
     ({"closed": False}, "window or tab closed at the end"),
     ({"new_game": False}, "play2048 open with a new game"),
