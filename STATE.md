@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: desktop series rerun since 04:22 UTC after worker T's fixes (smoke now finds page labels); worker U (worktree) fixing Ctrl-C on ./run.sh desktop leaving the client running; caffeinate -d until 08:00 UTC.
+Now: rest of the desktop series (smoke, t4, t5 t6, t2y t2n, record) since 04:50 UTC; worker V (worktree) diagnosing t1 1/3, t2 0/3, t4, t7 75.8% clicked from the 04:22 rerun.
 Next for you: nothing (Roy is away; he said fix and test it yourself).
 
 ## Plan
