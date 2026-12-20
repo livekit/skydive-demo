@@ -372,6 +372,44 @@ def test_a_button_that_jumps_when_hit_is_clicked_where_it_went_but_the_ring_is_n
         assert len(sent) == 1, sent
 
 
+def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch):
+    # S8b: the click's own frame came before it settled, the browser sent it once more and then nothing for
+    # a second (the screen kept still), and the button that jumped waited for that second.
+    sent: list[tuple[float, list[str]]] = []
+    t0 = time.time()
+
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+        await asyncio.sleep(0.02)
+        line = "click 100 100" if jpeg == b"A" else "click 800 800"
+        return fast.Step(line, line, time.time(), None, time.time())
+
+    def thumb(frame):
+        th = np.zeros((50, 80))
+        th[5, 8] = 200.0 if frame == "A" else 30.0
+        th[40, 64] = 0.0 if frame == "A" else 200.0
+        return th
+    monkeypatch.setattr(fast, "step", step)
+    monkeypatch.setattr(fast, "to_jpeg", lambda frame: frame.encode())
+    monkeypatch.setattr(fast, "thumb", thumb)
+
+    async def main():
+        ex = fast.FastExecutor("http://x", None)
+
+        async def send(lines, frame_ts):
+            sent.append((time.time() - t0, lines))
+            asyncio.get_running_loop().call_later(0.08, lambda: ex.offer("B", time.time()))
+            return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0},
+                    "at": [100, 100]}
+        ex.send, ex.http = send, object()
+        ex.offer("A", time.time())
+        task = asyncio.create_task(ex.run("Click the blue button every time it appears", repeat=True))
+        await asyncio.sleep(0.5)
+        ex.stop()
+        await task
+    asyncio.run(main())
+    assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.3, sent
+
+
 def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
     # T7: the target came while the model looked at an older frame, and waited ~110 ms for that answer.
     sent: list[tuple[float, list[str]]] = []

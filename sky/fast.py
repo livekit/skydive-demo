@@ -375,12 +375,18 @@ class FastExecutor:
     async def _next_frame(self, after: float, seen: dict | None, recheck: float) -> tuple[object, float, np.ndarray, bool]:
         """The newest frame captured after `after`; while the model waits (seen: the frame it
         answered "wait" to), only one that changed where the screen keeps still, or after
-        `recheck` one with a small change there, or any one if seen was itself a fresh change.
+        `recheck` one with a small change there, or any one if seen was itself a fresh change. If seen
+        is a frame the model skipped (the first after its click), with no newer one by `recheck` it is still the
+        screen and gets the look: S8b's button, hit and up elsewhere at once, waited for the 1 s heartbeat.
         Returns (frame, capture time, thumb, changed)."""
         while True:
             while not (self._frame and self._frame[1] > after):
                 self._new.clear()
-                await self._new.wait()
+                try:
+                    await asyncio.wait_for(self._new.wait(), recheck - time.time() if seen and seen.get("skipped") else None)
+                except TimeoutError:
+                    frame, ts = self._frame
+                    return frame, ts, thumb(frame), False
             frame, ts = self._frame
             th = thumb(frame)
             self._track(th, ts)
@@ -435,9 +441,10 @@ class FastExecutor:
                 if own:
                     # What is new here is the click's own doing: asked about it, the model clicked its
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
-                    # the next change is measured from; a missed target gets a look at the next frame.
+                    # the next change is measured from; a missed target gets a look at the next frame, or at
+                    # this one if none comes by recheck (_next_frame).
                     decided_on, seen, after = None, {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": True,
-                                                     "own": own}, ts
+                                                     "own": own, "skipped": True}, ts
                     recheck = ts + 0.1
                     continue
             decided_on = None
