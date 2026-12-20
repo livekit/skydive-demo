@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: verifier 6 (out/verify6/TASK.md) breaking the round-6 fixes since 00:35 UTC, report by 02:20; desktop series waits for an unlocked Mac until 03:00. Final REPORT by ~03:00 UTC (deadline 04:25), GPU down, tracker.
+Now: writing the final REPORT.md; desktop series waits for an unlocked Mac until 03:00 UTC, then GPU down, keep-awake off, tracker, done.
 Next for you: nothing. Desktop tests only move the mouse after you've been away 5 minutes; moving the mouse stops them.
 
 ## Plan
@@ -15,6 +15,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - [ ] Recording, REPORT.md, tracker (lead)
 
 ## Decisions
+35. No seventh fix round. Verifier 6's breaks are edge wordings and shapes inside classes already known (word lists, Gemini's own talk and stop tool); none ran a risky step without a yes, and only the by-design 1.2 s pause let a click land during a stop. Another round would need a new GPU after 02:57 and leave no time for a fresh check before the 04:25 deadline, and late changes risk the stable core (T7 5/5, harness 63/66). They go into the report as open items for DevDay.
 34. Worker Q's 9 choices accepted; notable: a hold at every speech onset while work runs, also right after a repeating request (the request's next sentence lets go at its first real words); after lead-in words only ("No.", "Okay.") the hold waits 1.0 s of quiet; a yes may end in thanks or name the held step's words; "That one" answers are asked again, not guessed; the "Okay." rule is prompt-only (not cutting Gemini off, which could cut the result report). Verifier 6 starts 25 min early since all three workers finished.
 33. Worker R's 8 choices accepted; notable: only a rotating empty box is a spinner; any key name that types something is judged as a character; links to pages ignore noun-like command words ("Merge sort"); "join" asks only with meeting/call/room words. t7dot's latency tail (6 of 33 clicks at 450-570 ms, from fast.py's change gating on a page that animates every frame) is left as a residual: the demo's 200 ms scene uses a static button, and touching the executor's gating now risks T7, which passes every run.
 32. Worker S's 8 choices accepted; notable: the ask-again bar applies only to yes tasks (asking again after "No, not yet." would nag); the T1-T6 question bar also counts Sky's own "?" sentences; new bars proven on 241 saved runs offline instead of live lock time.
