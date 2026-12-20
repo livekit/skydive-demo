@@ -666,3 +666,18 @@ def test_nothing_goes_to_a_locked_screen(quiet, monkeypatch, line):
     lookups(monkeypatch, focus=[FIELD])
     with pytest.raises(RuntimeError, match="locked"):
         asyncio.run(quiet.execute(parse_line(line)))
+
+
+# ---- the harness's dedicated window ----
+
+def test_window_settle_waits_out_a_moment_it_is_wrong(monkeypatch):
+    from tests import run_desktop as rd
+    no_wait = asyncio.sleep
+    monkeypatch.setattr(rd.asyncio, "sleep", lambda s: no_wait(0))
+    win = rd.Window()
+    seen = iter(["frontmost app is pid None"] * 10 + [None])
+    win.problem = lambda: next(seen)
+    asyncio.run(win.settle())
+    win.problem = lambda: "frontmost app is pid None"
+    with pytest.raises(RuntimeError, match="dedicated window not ready: frontmost app is pid None"):
+        asyncio.run(win.settle())

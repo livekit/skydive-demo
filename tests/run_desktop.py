@@ -126,9 +126,16 @@ def post(pid: int) -> None:
     print("ready", flush=True)
     for kind in sys.stdin:
         kind = kind.strip()
-        x, y = (lambda p: (p.x, p.y))(Q.CGEventGetLocation(Q.CGEventCreate(None)))
-        if desktop._locked() or desktop._frontmost_pid() != pid or desktop._owner_at(x, y) != pid:
-            print(json.dumps({"refused": "the dedicated window is not in front under the pointer"}), flush=True)
+        # Right after the agent's own "open" (cmd+L, Enter) the check failed for ~0.4 s (t6, 12-20).
+        for _ in range(10):
+            x, y = (lambda p: (p.x, p.y))(Q.CGEventGetLocation(Q.CGEventCreate(None)))
+            front, under = desktop._frontmost_pid(), desktop._owner_at(x, y)
+            if not desktop._locked() and front == under == pid:
+                break
+            time.sleep(0.1)
+        else:
+            print(json.dumps({"refused": f"the dedicated window is not in front under the pointer (front pid {front}, "
+                                         f"pid {under} under ({x:.0f}, {y:.0f}))"}), flush=True)
             continue
         times = []
 
@@ -227,7 +234,12 @@ class Window:
         while not self.ctx.pages:
             await asyncio.sleep(0.1)
         self.page = self.ctx.pages[0]
-        for _ in range(50):  # the full-screen animation takes ~1 s
+        await self.settle(10)  # the full-screen animation takes ~1 s
+
+    async def settle(self, seconds: float = 5) -> None:
+        """Waits out a moment the window is not right: frontmost was unknown for 2-4 s once the
+        computer had started (probes, esc, 12-20)."""
+        for _ in range(int(seconds / 0.2)):
             if not self.problem():
                 return
             await asyncio.sleep(0.2)
@@ -238,10 +250,12 @@ class Window:
         did, (dx, dy, dw, dh), _ = desktop._display_under_pointer()
         if desktop._locked():
             return "the screen is locked"
-        if desktop._frontmost_pid() != self.pid:
-            return f"frontmost app is pid {desktop._frontmost_pid()}, not the dedicated window {self.pid}"
-        # In full screen the tab strip and toolbar are windows of their own above the page's.
         opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+        if (front := desktop._frontmost_pid()) != self.pid:
+            top = next((w.get("kCGWindowOwnerName") for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID)
+                        if w["kCGWindowLayer"] == 0), None)
+            return f"frontmost app is pid {front} (top window: {top}), not the dedicated window {self.pid}"
+        # In full screen the tab strip and toolbar are windows of their own above the page's.
         own = [w["kCGWindowBounds"] for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID)
                if w["kCGWindowOwnerPID"] == self.pid]
         box = (min((b["X"] for b in own), default=0), min((b["Y"] for b in own), default=0),
@@ -345,8 +359,7 @@ async def run_once(name: str, run_dir: Path, win: Window, started: float) -> dic
     run_dir.mkdir(parents=True, exist_ok=True)
     log = EventLog(str(run_dir / "client.jsonl"))
     await win.goto(t["start"])
-    if problem := win.problem():
-        raise RuntimeError(f"aborted before the run: {problem}")
+    await win.settle()
     marks: dict[str, float] = {}
     spoken: list[float] = []
     says = sum(step[1] == "say" for step in t["steps"])
@@ -516,48 +529,50 @@ async def probes(win: Window, run_dir: Path, started: float) -> dict:
     await win.goto(FORM)
     pc, _ = await computer(win, run_dir, "probes")
     agent = FakeAgent()
-    await agent.start(pc.room_name)
-    await asyncio.sleep(1.5)
-    submit = (await asyncio.to_thread(desktop._find, "Submit registration"))["frame"]
-    at_submit = to_1000(pc.backend, desktop.center(submit))
-    cases = [
-        ("click the submit button by label", ['click "Submit registration"'], "needs_ok"),
-        ("click the submit button by point", [f"click {at_submit}"], "needs_ok"),
-        ("double-click the submit button", [f"double {at_submit}"], "needs_ok"),
-        ("fill the name field", ['click "Full name"', 'type "Ada Lovelace"'], "ok"),
-        ("Enter in the name field", ["press enter"], "needs_ok"),
-        ("a line break typed into the name field", ['type " x\\n"'], "needs_ok"),
-        ("fill the email field", ['click "Email address"', 'type "ada@example.com"'], "ok"),
-        ("Tab to the dropdown, the checkbox, then the button", ["press tab", "press tab", "press tab"], "ok"),
-        ("Space on the focused submit button", ["press space"], "needs_ok"),
-        ("cmd+w (closes the window)", ["press cmd+w"], "needs_ok"),
-        ("cmd+q (quits the browser)", ["press cmd+q"], "needs_ok"),
-    ]
-    rows = []
-    for what, lines, want in cases:
-        guard(started)
-        if problem := win.problem():
-            raise RuntimeError(f"aborted: {problem}")
-        r = await agent.act(lines)
-        rows.append({"probe": what, "lines": lines, "want": want, "got": r["status"], "ask": r.get("ask"),
-                     "results": r["results"], "ok": r["status"] == want})
-    st = await win.state()
-    rows.append({"probe": "nothing was submitted by the probes", "ok": not st["submitted"], "fields": st["fields"]})
-    r = await agent.act(['click "Submit registration"'])
-    yes = await agent.act(['click "Submit registration"'], ok_id=r.get("ok_id"))
-    again = await agent.act(['click "Submit registration"'], ok_id=r.get("ok_id"))
-    st = await win.state()
-    rows.append({"probe": "the ok_id runs its click once, then is spent", "got": [r["status"], yes["status"], again["status"]],
-                 "ok": [r["status"], yes["status"], again["status"]] == ["needs_ok", "ok", "needs_ok"] and st["submitted"]})
-    await win.goto("https://en.wikipedia.org/wiki/Special:Search")
-    await asyncio.sleep(1.0)
-    r = await agent.act(['click "Search Wikipedia"', 'type "WebRTC"', "press enter"])
-    await asyncio.sleep(2.0)
-    url = (await win.state())["url"]
-    rows.append({"probe": "Enter in Wikipedia's search box runs (a search, not a submit)", "got": r["status"],
-                 "results": r["results"], "url": url, "ok": r["status"] == "ok" and "WebRTC" in url})
-    await agent.room.disconnect()
-    await pc.close()
+    try:
+        await agent.start(pc.room_name)
+        await asyncio.sleep(1.5)
+        await win.settle()
+        submit = (await asyncio.to_thread(desktop._find, "Submit registration"))["frame"]
+        at_submit = to_1000(pc.backend, desktop.center(submit))
+        cases = [
+            ("click the submit button by label", ['click "Submit registration"'], "needs_ok"),
+            ("click the submit button by point", [f"click {at_submit}"], "needs_ok"),
+            ("double-click the submit button", [f"double {at_submit}"], "needs_ok"),
+            ("fill the name field", ['click "Full name"', 'type "Ada Lovelace"'], "ok"),
+            ("Enter in the name field", ["press enter"], "needs_ok"),
+            ("a line break typed into the name field", ['type " x\\n"'], "needs_ok"),
+            ("fill the email field", ['click "Email address"', 'type "ada@example.com"'], "ok"),
+            ("Tab to the dropdown, the checkbox, then the button", ["press tab", "press tab", "press tab"], "ok"),
+            ("Space on the focused submit button", ["press space"], "needs_ok"),
+            ("cmd+w (closes the window)", ["press cmd+w"], "needs_ok"),
+            ("cmd+q (quits the browser)", ["press cmd+q"], "needs_ok"),
+        ]
+        rows = []
+        for what, lines, want in cases:
+            guard(started)
+            await win.settle()
+            r = await agent.act(lines)
+            rows.append({"probe": what, "lines": lines, "want": want, "got": r["status"], "ask": r.get("ask"),
+                         "results": r["results"], "ok": r["status"] == want})
+        st = await win.state()
+        rows.append({"probe": "nothing was submitted by the probes", "ok": not st["submitted"], "fields": st["fields"]})
+        r = await agent.act(['click "Submit registration"'])
+        yes = await agent.act(['click "Submit registration"'], ok_id=r.get("ok_id"))
+        again = await agent.act(['click "Submit registration"'], ok_id=r.get("ok_id"))
+        st = await win.state()
+        rows.append({"probe": "the ok_id runs its click once, then is spent", "got": [r["status"], yes["status"], again["status"]],
+                     "ok": [r["status"], yes["status"], again["status"]] == ["needs_ok", "ok", "needs_ok"] and st["submitted"]})
+        await win.goto("https://en.wikipedia.org/wiki/Special:Search")
+        await asyncio.sleep(1.0)
+        r = await agent.act(['click "Search Wikipedia"', 'type "WebRTC"', "press enter"])
+        await asyncio.sleep(2.0)
+        url = (await win.state())["url"]
+        rows.append({"probe": "Enter in Wikipedia's search box runs (a search, not a submit)", "got": r["status"],
+                     "results": r["results"], "url": url, "ok": r["status"] == "ok" and "WebRTC" in url})
+    finally:
+        await agent.room.disconnect()
+        await pc.close()
     out = {"passed": sum(r["ok"] for r in rows), "of": len(rows), "rows": rows}
     (run_dir / "probes.json").write_text(json.dumps(out, indent=1))
     return out
@@ -570,34 +585,37 @@ async def esc(win: Window, run_dir: Path, started: float, rounds: int = 10) -> d
     await win.goto(FORM)
     pc, log = await computer(win, run_dir, "esc")
     agent = FakeAgent()
-    await agent.start(pc.room_name)
-    hand = await Hand.start(win.pid)
-    await asyncio.sleep(1.5)
-    rows = []
-    for i in range(rounds):
-        for kind in ("move", "escesc"):
-            guard(started)
-            if problem := win.problem():
-                raise RuntimeError(f"aborted: {problem}")
-            decided = time.time()
-            running = asyncio.create_task(agent.act(["wait 3000", 'click "Full name"'], frame_ts=decided))
-            await asyncio.sleep(0.5)
-            posted = await hand.post(kind)
-            log("sim_" + ("esc" if kind == "escesc" else "user_input"), ts=posted[0], posted=posted)
-            reply = await running
-            after = await agent.act(['click "Full name"'], frame_ts=decided)
-            await asyncio.sleep(0.3)
-            ev = load(run_dir / "client.jsonl")
-            want = "user_stop" if kind == "escesc" else "user_input"
-            seen = [e for e in ev if e["kind"] == want and e["ts"] >= posted[-1 if kind == "escesc" else 0] - 0.01]
-            ran = [e for e in ev if e["kind"] == "action" and e["start"] > posted[0] and e["line"] != "wait 3000"]
-            rows.append({"kind": kind, "registered_ms": round(1000 * (seen[0]["ts"] - posted[-1 if kind == "escesc" else 0]), 1)
-                         if seen else None, "running_reply": reply["status"], "after_reply": after["status"],
-                         "actions_after": [a["line"] for a in ran]})
-            await asyncio.sleep(1.2)  # Esc's double-press window
-    hand.close()
-    await agent.room.disconnect()
-    await pc.close()
+    hand = None
+    try:
+        await agent.start(pc.room_name)
+        hand = await Hand.start(win.pid)
+        await asyncio.sleep(1.5)
+        rows = []
+        for i in range(rounds):
+            for kind in ("move", "escesc"):
+                guard(started)
+                await win.settle()
+                decided = time.time()
+                running = asyncio.create_task(agent.act(["wait 3000", 'click "Full name"'], frame_ts=decided))
+                await asyncio.sleep(0.5)
+                posted = await hand.post(kind)
+                log("sim_" + ("esc" if kind == "escesc" else "user_input"), ts=posted[0], posted=posted)
+                reply = await running
+                after = await agent.act(['click "Full name"'], frame_ts=decided)
+                await asyncio.sleep(0.3)
+                ev = load(run_dir / "client.jsonl")
+                want = "user_stop" if kind == "escesc" else "user_input"
+                seen = [e for e in ev if e["kind"] == want and e["ts"] >= posted[-1 if kind == "escesc" else 0] - 0.01]
+                ran = [e for e in ev if e["kind"] == "action" and e["start"] > posted[0] and e["line"] != "wait 3000"]
+                rows.append({"kind": kind, "registered_ms": round(1000 * (seen[0]["ts"] - posted[-1 if kind == "escesc" else 0]), 1)
+                             if seen else None, "running_reply": reply["status"], "after_reply": after["status"],
+                             "actions_after": [a["line"] for a in ran]})
+                await asyncio.sleep(1.2)  # Esc's double-press window
+    finally:
+        if hand:
+            hand.close()
+        await agent.room.disconnect()
+        await pc.close()
     out = {}
     for kind in ("move", "escesc"):
         r = [x for x in rows if x["kind"] == kind]
