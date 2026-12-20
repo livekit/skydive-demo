@@ -34,8 +34,7 @@ from sky.client import Computer, token
 from sky.desktop import MAGIC, DesktopBackend
 from sky.log import EventLog
 from sky.protocol import RPC_ACT
-from tests.run_task import (FORM, REACTION, SLOW_S, TASKS, asked, bars, confirm_check, correction_check, load,
-                            reaction_check, speech_ends, stop_check, takeover_check)
+from tests.run_task import FORM, REACTION, REACTIONS, SLOW_S, TASKS, asked, judge, load, reaction_check
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out/desktop"
@@ -419,31 +418,15 @@ async def run_once(name: str, run_dir: Path, win: Window, started: float) -> dic
             hand.close()
     ended = time.time()
     events = load(run_dir / "client.jsonl")
-    verdict = {"task": name, "room": room, "ok": bool(t["ok"](state, events)),
-               "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
-               "fields": {k: v for k, v in (state.get("fields") or {}).items() if k not in ("marks", "changes")},
-               "seconds": round(ended - start, 1), "load": round(os.getloadavg()[0], 1),
-               "refused_outside": [e["error"] for e in events if e["kind"] == "action_error" and "refused:" in e["error"]]}
     agent = load(ROOT / "out/agent" / f"{room}.jsonl")
-    ends = speech_ends(events)
-    if name in ("t5", "t6"):
-        verdict.update(takeover_check(events, agent, stop=name == "t6"))
-    elif name == "t4":
-        verdict.update(correction_check(events, agent, urls))
-    elif name in ("t8", "t7please", "t7enough"):
-        verdict.update(stop_check(events, urls))
-    elif name in ("t7", "t7s"):
+    page_marks = None
+    if name in REACTIONS:
         page_marks = json.loads(state["fields"].get("marks") or "[]")
         (run_dir / "marks.json").write_text(json.dumps(page_marks))
-        verdict.update(reaction_check(page_marks, events, ended))
+    verdict = judge(name, room, state, events, agent, urls, start, ended, page_marks)
+    verdict["refused_outside"] = [e["error"] for e in events if e["kind"] == "action_error" and "refused:" in e["error"]]
+    if page_marks is not None:
         verdict.update(breakdown(page_marks, events, agent))
-    elif "want" in t:
-        verdict.update(confirm_check(events, agent, yes=not t.get("no"), want=t["want"],
-                                     changes=json.loads(state["fields"].get("changes") or "[]")))
-        verdict["watched_after_answer_s"] = round(ended - ends[1], 1) if len(ends) > 1 else None
-    verdict["speech_ends"] = ends
-    verdict["bars"] = bars(name, verdict)
-    verdict["ok"] = all(b["ok"] for b in verdict["bars"])
     (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
     return verdict
 

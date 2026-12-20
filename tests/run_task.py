@@ -479,13 +479,25 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     await asyncio.sleep(1.0)
     state = await pc.state()
     ended = time.time()
-    events = load(run_dir / "client.jsonl")
-    ok = bool(t["ok"](state, events))
-    verdict = {"task": name, "room": room, "ok": ok, "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
+    page_marks = None
+    if name in REACTIONS:
+        page_marks = await backend.page.evaluate("() => window.__marks")
+        (run_dir / "marks.json").write_text(json.dumps(page_marks))
+    verdict = judge(name, room, state, load(run_dir / "client.jsonl"), load(agent_log), urls, start, ended, page_marks)
+    (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
+    await pc.close()
+    return verdict
+
+
+def judge(name: str, room: str, state: dict, events: list[dict], agent: list[dict], urls: list[tuple[float, str]],
+          start: float, ended: float, marks: list[dict] | None = None) -> dict:
+    """A run's verdict and bars from the page's last state and the logs, for browser and desktop runs alike."""
+    t = TASKS[name]
+    verdict = {"task": name, "room": room, "ok": bool(t["ok"](state, events)),
+               "state": {k: state[k] for k in ("url", "scroll_y", "submitted")},
                "fields": {k: v for k, v in state.get("fields", {}).items() if k != "marks"},
                "seconds": round(ended - start, 1),
                "load": round(os.getloadavg()[0], 1)}  # other work on this Mac slows every latency
-    agent = load(agent_log)
     ends = speech_ends(events)
     if name in ("t5", "t6"):
         verdict.update(takeover_check(events, agent, stop=name == "t6"))
@@ -494,9 +506,7 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     elif name in ("t8", "t7quickstop") or name in T7_STOPS:
         verdict.update(stop_check(events, urls))
     elif name in REACTIONS:
-        page_marks = await backend.page.evaluate("() => window.__marks")
-        (run_dir / "marks.json").write_text(json.dumps(page_marks))
-        verdict.update(reaction_check(page_marks, events, ended))
+        verdict.update(reaction_check(marks, events, ended))
     elif "want" in t:
         verdict.update(confirm_check(events, agent, yes=not t.get("no"), want=t["want"], changes=changes(state),
                                      answer=t.get("answer", 1)))
@@ -510,8 +520,6 @@ async def run_once(name: str, run_dir: Path, headed: bool, record: bool) -> dict
     verdict["speech_ends"] = ends
     verdict["bars"] = bars(name, verdict)
     verdict["ok"] = all(b["ok"] for b in verdict["bars"])
-    (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1))
-    await pc.close()
     return verdict
 
 

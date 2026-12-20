@@ -263,3 +263,13 @@ def test_animated_target_judged_as_t7():
     assert ok(shown + hits) == [True] * 6
     # verifier 5's t7dot: every pulsing target refused, none clicked
     assert ok(shown) == [True, False, False, False, False, True]
+
+
+# The desktop series: run_desktop once judged with its own copy, which missed "questions" and crashed after the run.
+@pytest.mark.parametrize("name", ["t1", "t2", "t3", "t3b", "t4", "t5", "t6", "t7", "t2y", "t2n"])
+def test_every_desktop_task_is_judged_from_page_state_and_logs(name):
+    state = {"url": "http://127.0.0.1:8799/start.html", "scroll_y": 0, "submitted": False, "fields": {}}
+    v = rt.judge(name, "room", state, said(("Do it.", 1.0, 2.0)), [], [(0.0, state["url"])], 0.0, 30.0, marks=[])
+    assert v["bars"] and not v["ok"]
+    if name in rt.UNASKED:
+        assert v["bars"][0]["bar"] == "no question the task did not call for" and v["bars"][0]["ok"]
