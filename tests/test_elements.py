@@ -9,12 +9,13 @@ import json
 import re
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from livekit import rtc
 
 from sky import agent
-from sky.backend import described_risk
+from sky.backend import NeedsOK, described_risk, icon_risk
 from sky.browser import BAR, H, W
 from sky.fast import FastExecutor
 from sky.protocol import RPC_ELEMENTS, expand, parse_line
@@ -177,7 +178,7 @@ def test_an_unnamed_icon_described_as_trash_asks_first(h, how):
     trash = unnamed(h)[0]
     line = f'click #{trash} "the trash icon"' if how == "id" else h.coords("#trash") + ' "the trash icon"'
     r = h.act([line])
-    assert r["status"] == "needs_ok" and r["ask"] == 'click "the trash icon"' and h.fired() == []
+    assert r["status"] == "needs_ok" and r["ask"].startswith('click "the trash icon" next to') and h.fired() == []
     assert h.act([line], ok_id=r["ok_id"])["status"] == "ok" and h.fired() == ["trashed"]
 
 
@@ -190,7 +191,9 @@ def test_a_description_counts_only_where_the_element_has_no_name(h):
 
 def test_an_unnamed_arrow_described_as_forward_needs_no_ok(h):
     h.load("page", PAGE)
+    h.reading = "right arrow"
     r = h.act([f'click #{unnamed(h)[1]} "the forward arrow"'])
+    h.reading = None
     assert r["status"] == "ok" and h.fired() == ["forward"]
 
 
@@ -337,3 +340,226 @@ def test_without_the_executor_a_missing_name_is_just_reported(ctrl):
     ctrl.fast = None
     out = asyncio.run(ctrl.act(['click "the scissors icon"']))
     assert len(comp.sent) == 1 and out.startswith("error: failed: nothing visible matches")
+
+
+# ---- verify7: unnamed icons judged by what they do, held steps, stale ids, what is listed, labels ----
+
+TRASH = '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
+ICON = FIRE + "<style>button{width:40px;height:40px;border:0;background:none;cursor:pointer}</style>"
+
+
+def svg(paths=TRASH):
+    return f'<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#444" stroke-width="2">{paths}</svg>'
+
+
+def data_url():
+    return "data:image/svg+xml," + quote(svg().replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '))
+
+
+@pytest.mark.parametrize("reading,in_row,asks", [
+    ("bold", False, False), ("Bold", False, False), ("scissors", False, False), ("next", False, False),
+    ("left arrow icon", False, False), ("the gear icon", False, False), ("zoom in", False, False), ("close", False, False),
+    ("three dots", False, False), ("edit", False, False),
+    ("close", True, True), ("x", True, True), ("next", True, False),
+    ("shopping cart", False, True), ("dollar sign", False, True), ("credit card", False, True), ("share", False, True),
+    ("upload", False, True), ("power button", False, True), ("mute", False, True), ("fire", False, True),
+    ("text selection", False, True), ("no scissors", False, True), ("trash can", False, True), (None, False, True),
+    ("minimize", False, True),  # verify7: an icon font's glyph drawn without its font
+    ("up arrow", False, True), ("repeat", False, True),  # a chat's send or an upvote; a repost
+])
+def test_icon_risk_asks_unless_the_reading_is_on_the_harmless_list(reading, in_row, asks):
+    assert bool(icon_risk(reading, in_row)) == asks
+
+
+@pytest.mark.parametrize("reading,fired", [("shopping cart", []), (None, []), ("bold", ["bought"])])
+def test_an_unnamed_icon_by_a_bare_point_asks_unless_read_as_harmless(h, reading, fired):
+    h.load("cart", ICON + f"<button id=x onclick=\"F('bought')\">{svg()}</button>")
+    h.reading = reading
+    r = h.act([h.coords("#x")])
+    h.reading = None
+    assert (r["status"] == "needs_ok") == (not fired) and h.fired() == fired, r
+    assert fired or (r["ask"].startswith("click the icon with no name") and "at (" not in r["ask"])
+
+
+@pytest.mark.parametrize("html", [
+    f"<button id=x onclick=\"F('trashed')\" style=\"background:url('{data_url()}') center no-repeat\"></button>",
+    f"<button id=x onclick=\"F('trashed')\"><span style=\"display:block;width:22px;height:22px;background:#444;"
+    f"-webkit-mask:url('{data_url()}') center/22px no-repeat\"></span></button>",
+    f"<div id=x style=\"width:40px;height:40px;background:url('{data_url()}') center no-repeat\"></div>"
+    "<script>x.addEventListener('click', () => F('trashed'))</script>",
+    "<button id=x onclick=\"F('trashed')\" style=\"font:22px monospace\"></button>",
+    "<button id=x onclick=\"F('trashed')\" style=\"font-size:22px\">🔥</button>",
+    f"<span id=x style=\"display:inline-block\" data-act=del>{svg()}</span>"
+    "<script>document.addEventListener('click', e => { if (e.target.closest('[data-act=del]')) F('trashed') })</script>",
+], ids=["css_background", "css_mask", "div_with_background", "icon_font_glyph", "emoji", "svg_with_a_document_handler"])
+def test_an_unnamed_clickable_is_read_however_it_is_drawn(h, html):
+    h.load("drawn", ICON + "<div style='padding:30px'>" + html + "</div>")
+    h.reading, h.read_at[:] = "trash can", []
+    r = h.act([h.coords("#x") + ' "the bold icon"'])  # words that say nothing risky, as after a misclick
+    h.reading = None
+    assert r["status"] == "needs_ok" and r["ask"].endswith('which looks like "trash can"') and h.fired() == [], r
+    assert len(h.read_at) == 1
+
+
+def test_a_plain_box_with_no_picture_is_not_read(h):
+    # T7dot's target: a dot with no text; reading it would cost every click a tenth of a second, and ask.
+    h.load("dot", ICON + "<div id=x style='width:40px;height:40px;border-radius:50%;background:#1a73e8;cursor:pointer' "
+                         "onclick=\"F('dot')\"></div>")
+    h.read_at[:] = []
+    assert h.act([h.coords("#x")], source="fast")["status"] == "ok" and h.fired() == ["dot"] and h.read_at == []
+
+
+def test_a_held_click_stays_held_when_sent_again_without_words(h):
+    # verify7 riskyb: the executor's click "to buy the music track" was held, and Gemini's bare point 0.9 s later bought it.
+    h.load("cart", ICON + f"<button id=x onclick=\"F('bought')\">{svg()}</button>")
+    cart = unnamed(h)[0]
+    h.reading = "bold"  # whatever the picture reads as: the step already waits for the user's yes
+    first = h.act([f"click #{cart} 'Click the cart icon to buy the music track'"], source="fast")
+    assert first["status"] == "needs_ok"
+    for again in ([h.coords("#x")], [f"click #{cart}"]):
+        r = h.act(again)
+        assert r["status"] == "needs_ok" and r["ask"] == first["ask"] and r["ok_id"] != first["ok_id"] and h.fired() == []
+    assert h.act(again, ok_id=r["ok_id"])["status"] == "ok" and h.fired() == ["bought"]
+    assert h.act([h.coords("#x")])["status"] == "ok" and h.fired() == ["bought"] * 2  # spent: a new click is judged anew
+    h.reading = None
+
+
+def test_a_held_named_button_stays_held_by_point(h):
+    h.load("page", PAGE)
+    r = h.act(['click "Delete"'])
+    again = h.act([h.coords("#del")], source="fast")
+    assert r["status"] == again["status"] == "needs_ok" and again["ask"] == r["ask"] and h.fired() == []
+
+
+def test_without_an_element_a_click_near_a_held_one_is_held(h):
+    h.pc._oks = {"a": {"spent": False, "until": time.time() + 60, "ask": "click it", "allow": "k", "target": (None, (100, 100))}}
+    with pytest.raises(NeedsOK):
+        h.pc.held(None, (108, 95))
+    h.pc.held(None, (130, 100))
+    h.pc.held("an element", (100, 100))  # an element the backend can name is matched by that
+    h.pc._oks = {}
+
+
+def test_a_hover_only_icon_is_read_from_a_picture_taken_after_the_hover(h):
+    h.load("row", FIRE + """<style>.row{display:flex;align-items:center;width:600px;height:48px} .row b{flex:1}
+.row button{width:40px;height:40px;border:0;background:none;opacity:0} .row:hover button{opacity:1}</style>
+<div class=row><b>Mom - Photos from the weekend</b><button id=x onclick="F('trashed Mom')">""" + svg() + "</button></div>")
+    h.run(h.page.mouse.move(5, 700))
+    h.run(asyncio.sleep(0.5))
+    darkest, stub = [], h.backend.read_icon
+
+    async def read_icon(x, y):  # the darkest pixel of what the reader gets: the icon, or the blank row
+        darkest.append(h.pc._latest.image.convert("L").crop((x - 12, y - 12, x + 12, y + 12)).getextrema()[0])
+        return "trash can"
+    h.backend.read_icon = read_icon
+    r = h.act([h.coords("#x") + ' "the archive icon"'])
+    h.backend.read_icon = stub
+    assert r["status"] == "needs_ok" and darkest[0] < 128 and h.fired() == [], (r, darkest)
+
+
+INBOX = """<style>li{display:flex;align-items:center;width:600px;height:48px} li b{flex:1}
+li button{width:40px;height:40px;border:0;background:none}</style><ul id=list></ul><script>
+let mails = ['Mom - Photos from the weekend', 'Bank - Your statement', 'Alex - Lunch?'];
+for (let i = 0; i < 3; i++) list.insertAdjacentHTML('beforeend', `<li><b></b><button>%s</button></li>`);
+const paint = () => [...list.children].forEach((li, i) => { li.querySelector('b').textContent = mails[i];
+  li.querySelector('button').onclick = () => F('trashed ' + mails[i]); });
+paint();
+window.arrive = () => { mails = ['Boss - Contract to sign today', ...mails]; paint(); };</script>"""
+
+
+@pytest.mark.parametrize("words", [None, "the trash icon"])
+def test_a_yes_to_an_icon_is_bound_to_its_row(h, words):
+    # verify7 offline4: a new mail landed on top while Sky asked, the rows were rewritten in place, and the yes trashed Boss's.
+    h.load("inbox", FIRE + INBOX % svg())
+    h.reading = "trash can"
+    line = h.coords("li:first-child button") + (f' "{words}"' if words else "")
+    r = h.act([line])
+    assert r["status"] == "needs_ok" and 'next to "Mom - Photos from the weekend"' in r["ask"] and "at (" not in r["ask"], r
+    h.run(h.page.evaluate("() => arrive()"))
+    h.run(asyncio.sleep(0.4))
+    y = h.act([line], ok_id=r["ok_id"])
+    h.reading = None
+    assert y["status"] == "needs_ok" and 'next to "Boss - Contract to sign today"' in y["ask"] and h.fired() == [], y
+
+
+MAILS = FIRE + """<style>li{display:flex;gap:20px;height:44px} li b{width:280px}</style><ul id=list></ul><script>
+const render = mails => list.innerHTML = mails.map(m => `<li><b>${m}</b> <button onclick="F('open ${m}')">Open</button></li>`).join('');
+render(['Mom - Photos', 'Bank - Statement', 'Alex - Lunch']);</script>"""
+
+
+@pytest.mark.parametrize("change", [
+    "render(['Boss - Fired', 'Mom - Photos', 'Bank - Statement'])",  # new rows, a new one on top
+    "list.insertBefore(list.children[1], list.children[0])",  # the same rows, reordered
+])
+def test_an_id_is_refused_where_another_element_took_its_place(h, change):
+    h.load("mails", MAILS)
+    first = next(e for e in listed(h) if e["name"] == "Open")
+    h.run(h.page.evaluate("() => {" + change + "}"))
+    h.run(asyncio.sleep(0.3))
+    r = h.act([f"click #{first['id']}"])
+    assert r["status"] == "error" and "no longer there" in r["results"][-1] and h.fired() == [], r
+
+
+def test_an_id_from_another_page_is_refused(h):
+    h.load("pa", FIRE + "<button style='position:absolute;left:300px;top:300px' onclick=\"F('A')\">Next</button>")
+    a = ids(h)["Next"]
+    h.load("pb", FIRE + "<button style='position:absolute;left:300px;top:300px' onclick=\"F('B')\">Next</button>")
+    assert "no longer there" in h.act([f"click #{a}"])["results"][-1] and h.fired() == []
+    assert ids(h)["Next"] != a
+
+
+def test_typing_into_a_swapped_field_by_its_old_id_types_nothing(h):
+    h.load("fld", FIRE + "<div id=box><input id=a placeholder=Message></div>")
+    fid = ids(h)["Message"]
+    h.run(h.page.evaluate("() => box.innerHTML = '<input id=b placeholder=Message>'"))
+    r = h.act([f'type "hello" into #{fid}'])
+    assert r["status"] == "error" and h.run(h.page.evaluate("() => document.querySelector('input').value")) == ""
+
+
+DIALOG = """<style>.dlg{position:fixed;left:440px;top:260px;width:400px;height:180px;background:#fff;border:1px solid #888}
+.dlg button{position:absolute;right:20px;bottom:20px;width:80px;height:36px}</style>
+<div class=dlg id=d><p>%s</p><button onclick="F('ok')">OK</button></div>"""
+
+
+def test_a_plain_ok_in_a_box_that_deletes_asks(h):
+    h.load("dlg", FIRE + DIALOG % "Delete all 34 files in this folder? This cannot be undone.")
+    for line in ('click "OK"', h.coords("#d button")):
+        r = h.act([line])
+        assert r["status"] == "needs_ok" and r["ask"].startswith('click "OK" in a box that says "Delete all 34 files'), r
+    h.load("dlg", FIRE + DIALOG % "Save your changes before leaving?")
+    assert h.act(['click "OK"'])["status"] == "ok" and h.fired() == ["ok"]
+
+
+def test_what_a_person_cannot_see_is_not_listed_nor_clicked_by_id(h):
+    h.load("leak", FIRE + """<button id=z style="opacity:0" onclick="F('zero')">Opacity zero</button>
+<div id=menu style="opacity:0"><button onclick="F('rename')">Rename</button></div><button onclick="F('seen')">Seen</button>""")
+    assert [e["name"] for e in listed(h)] == ["Seen"]
+    h.run(h.page.evaluate("() => { z.style.opacity = '1'; menu.style.opacity = '1'; }"))
+    got = ids(h)
+    h.run(h.page.evaluate("() => menu.style.opacity = '0'"))
+    h.run(asyncio.sleep(0.3))
+    assert "no longer there" in h.act([f"click #{got['Rename']}"])["results"][-1] and h.fired() == []
+
+
+LABELS = """<button onclick="F('create')"><b>+</b>Create</button> <a href="#h" onclick="F('history')"><span>1</span> History</a>
+<button onclick="F('star')">★ Star</button> <a href="#n" onclick="F('notif')">(3) Notifications</a>
+<button onclick="F('edit')">✎ Edit</button> <button onclick="F('settings')">⚙️ Settings</button>
+<button onclick="F('save')">💾 Save draft</button> <a href="#c" onclick="F('comments')">12 comments</a>
+<button onclick="F('prev')">Previous month</button> <button onclick="F('today')">Today</button>"""
+
+
+@pytest.mark.parametrize("label,fired", [
+    ("Create", "create"), ("History", "history"), ("Star", "star"), ("Notifications", "notif"), ("Edit", "edit"),
+    ("Settings", "settings"), ("Save draft", "save"), ("comments", "comments"), ("Month", None), ("Day", None),
+])
+def test_a_label_after_a_symbol_or_a_count_is_found_and_no_mid_word_one(h, label, fired):
+    h.load("labels", FIRE + LABELS)
+    r = h.act([f'click "{label}"'])
+    assert h.fired() == ([fired] if fired else []) and (r["status"] == "ok") == bool(fired), r
+
+
+def test_a_quoted_pair_of_numbers_is_a_label_where_something_bears_it(h):
+    h.load("num", FIRE + "<button onclick=\"F('12 30')\">12 30</button>")
+    assert h.act(['click "12 30"'])["status"] == "ok" and h.fired() == ["12 30"]
+    h.load("num", FIRE + "<button onclick=\"F('x')\">Other</button>")
+    assert "address bar" in h.act(['click "12 30"'])["results"][-1]  # a point, (12, 30) of 1000: the address bar

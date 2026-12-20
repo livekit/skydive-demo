@@ -81,7 +81,7 @@ def main(root: str) -> int:
                            f"{v['reactions']}/{n} ({v['clicked']:.1%}) | {v['misclicks']} |")
         if c := v.get("click_lines"):
             wrong = v["wrong_clicks"] if "wrong_clicks" in v else v["other_icons"]
-            click_rows.append(f"| {run.name} | {'yes' if v['goal'] else 'no'} | {len(wrong)} | {c['point']} | {c['label']} | {c['other']} | "
+            click_rows.append(f"| {run.name} | {'yes' if v['goal'] else 'no'} | {len(wrong)} | {c['point']} | {c.get('id', 0)} | {c['label']} | {c['other']} | "
                               f"{c['not_found']} | {c['refused']} | {', '.join(f'{k} {n}' for k, n in sorted(c['by'].items()))} |")
 
     rows = []  # (task, bar, rule, value, pass)
@@ -132,8 +132,8 @@ def main(root: str) -> int:
     if click_rows:
         lines += ["", "Clicks per run. Wrong: tcal's wrong clicks, ticon's clicks on another icon (the page's own log). "
                   "Who: model is Gemini's act, fast the executor.", "",
-                  "| Run | Goal | Wrong | By point | By label | Other | Label not found | Refused | Who |",
-                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"] + click_rows
+                  "| Run | Goal | Wrong | By point | By id | By label | Other | Label not found | Refused | Who |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"] + click_rows
     failed = [r for r in rows if not r[4]]
     lines += ["", f"{len(rows) - len(failed)} of {len(rows)} bars pass" + (f"; failing: {', '.join(f'{t} {b}' for t, b, *_ in failed)}"
                                                                          if failed else "")]

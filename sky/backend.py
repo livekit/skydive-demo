@@ -76,9 +76,47 @@ def described_risk(desc: str | None) -> str | None:
     return f'click "{desc}"' if desc and re.search(DESCRIBED_RISKY, fold(desc), re.IGNORECASE) else None
 
 
+# What the executor's model may read an icon with no name as where a click on it is harmless: formatting, editing
+# tools an undo takes back, arrows and paging, zoom, media playback, search, a menu, settings or help, a picture, and
+# closing or collapsing a panel. Anything else it reads asks the user first, and so does an icon it could not read:
+# the model names the picture, not the act ("shopping cart", "dollar sign", "share", "power button", and "mute" for
+# a bell that unsubscribed, verify7), and a picture says nothing of what a page made it do. Not on the list: an up
+# arrow (a chat's send, an upvote) and a repeat or loop (a repost).
+HARMLESS_ICON = (
+    r"((the|an?) )?("
+    r"bold|italics?|underline|strike ?through|font( size| colou?r)?|text( size| colou?r| style)?|highlight(er)?|colou?r( picker)?"
+    r"|(align|alignment|justify)( left| right| center| centre)?|(left|right|center|centre) align(ment)?|bullet(ed)? list|bullets"
+    r"|numbered list|list|indent|outdent|quote|code|heading|paragraph|superscript|subscript|link|chain|hyperlink"
+    r"|cut|scissors|copy|paste|clipboard|crop|rotate|flip|undo|redo|edit|pencil"
+    r"|(left|right|back|next|previous|prev)( arrow| chevron| caret)?|forward (arrow|chevron)|chevron|caret"
+    r"|(drop ?down|expand|collapse)( arrow)?|(next|previous|prev|last) (month|week|day|year|page|slide|image|photo|track|song)"
+    r"|first|last|home|zoom( in| out)?|magnif\w*( glass)?|search|find|(exit )?full ?screen"
+    r"|play|pause|play/pause|rewind|fast forward|skip|shuffle|volume( up| down)?|captions|subtitles"
+    r"|close|x|cross|(hamburger )?menu|more( options)?|((three|3) )?((vertical|horizontal) )?dots|ellipsis|kebab( menu)?|options"
+    r"|settings|gear|cog|preferences|filters?|sort|help|info(rmation)?|question mark|grid( view)?|list view|layout|sidebar"
+    r"|image|picture|photo|thumbnail|video|avatar|profile|logo|calendar|clock|emoji|smiley|eye|show|hide|visibility|preview"
+    r")( icon| button| symbol| sign| tool)?")
+# A close or an x in a row of a list or table may take the row away: it asks.
+CLOSES = r"((the|an?) )?(close|x|cross)( icon| button| symbol| sign)?"
+
+
+def named(name: str) -> bool:
+    """A name a person reads as words: not an emoji, a symbol or an icon font's glyph alone ("🔥", "✕")."""
+    return re.search(r"[^\W_]", name) is not None
+
+
+def icon_risk(reading: str | None, in_row: bool = False) -> str | None:
+    """What a click on an icon with no name would set off, by what the executor's model reads it as: nothing only for
+    a reading on the harmless list."""
+    if reading and re.fullmatch(HARMLESS_ICON, r := fold(reading).strip().lower()) and not (in_row and re.fullmatch(CLOSES, r)):
+        return None
+    return f'which looks like "{reading}"' if reading else "which this computer could not read"
+
+
 class NeedsOK(Exception):
     """The action would submit, send, buy or delete something; it needs the user's yes first.
-    The message says exactly what would happen, and is what the user's yes approves."""
+    The message says exactly what would happen, and is what the user's yes approves. A click's also carries
+    target: (the element, by identity, or None; the point in frame pixels)."""
 
 
 class DoublePress:
@@ -105,7 +143,8 @@ class Backend(Protocol):
 
     async def elements(self) -> list[dict]:
         """The visible elements to click or type into, each {"role", "name", "box": (x, y, w, h) in frame
-        pixels}, in page order. A click whose cmd.expect is set must hit that role and name, or fail."""
+        pixels, "node": which element it is}, in page order. A click whose cmd.expect is set must hit that
+        element, with that role and name, or fail."""
 
     async def state(self) -> dict:
         """Facts for tests: url, title, scroll_y, form values, ..."""

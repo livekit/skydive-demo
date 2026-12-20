@@ -768,16 +768,17 @@ def toolbar_check(state: dict, tool: str) -> dict:
 
 def click_lines(client: list[dict]) -> dict:
     """How the run's clicks were asked for, by whom (model: Gemini's act, fast: the executor): by a
-    point, by a label ("1", the small month's day, is a label too), or other (a line the protocol cannot
-    read). not_found: a label nothing visible matches. refused: the computer did not click (the screen at
-    the point changed, nothing there to click, a new page came in)."""
+    point, by an element's id from a list (click #12), by a label ("1", the small month's day, is a label
+    too), or other (a line the protocol cannot read). not_found: a label nothing visible matches. refused:
+    the computer did not click (the screen at the point changed, nothing there to click, a new page came in)."""
     src = {e["cmd_id"]: e.get("source") for e in client if e["kind"] == "cmd_recv"}
-    out = {"point": 0, "label": 0, "other": 0, "not_found": 0, "refused": 0, "by": {}}
+    out = {"point": 0, "id": 0, "label": 0, "other": 0, "not_found": 0, "refused": 0, "by": {}}
     for e in client:
         if e["kind"] not in ("action", "action_error") or not re.match(r"(click|double)\b", e["line"]):
             continue
         try:
-            how = "point" if parse_line(e["line"]).x is not None else "label"
+            cmd = parse_line(e["line"])
+            how = "id" if cmd.ref is not None else "point" if cmd.x is not None else "label"
         except ValueError:
             how = "other"
         out[how] += 1

@@ -29,7 +29,7 @@ from livekit import api, rtc
 from .backend import Frame, NeedsOK
 from .fast import read, server_url
 from .log import EventLog
-from .protocol import INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, expand, parse_line
+from .protocol import INSTANT_LINES, RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_STATE, RPC_STOP, TOPIC_EVENTS, Command, expand, parse_line
 
 SAMPLE_RATE = 48000
 STALE_MARGIN = 0.05
@@ -50,6 +50,8 @@ ASKED_PAINT_S = 0.3
 MAX_LISTED = 60
 # A listed element keeps its id while its middle stays within this many frame pixels.
 SAME_PLACE_PX = 4
+# Where accessibility cannot say which element a click lands on, one this close to a held click is that click.
+HELD_PX = 12
 # An icon with no name is read from this many frame pixels around the click, each way, shown to the model twice as big.
 ICON_PX = 48
 
@@ -105,10 +107,10 @@ class Computer:
         self._oks: dict[str, dict] = {}
         self._latest: Frame | None = None
         self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
-        self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box)
-        self._ids: dict[tuple[str, str], list[int]] = {}  # (role, name) -> the ids it was listed under
+        self._listed: dict[int, dict] = {}  # id -> the element as last listed (role, name, box, node)
+        self._ids: dict[tuple, list[int]] = {}  # (role, name, node) -> the ids it was listed under
         self._http: aiohttp.ClientSession | None = None
-        backend.read_icon = self.read_icon
+        backend.read_icon, backend.held = self.read_icon, self.held
 
     async def start(self, url: str, with_mic: bool) -> None:
         await self.room.connect(url, token("computer", self.room_name, {"backend": self.backend.kind}))
@@ -294,6 +296,8 @@ class Computer:
                         raise AskAgain("held while the user speaks; ask them again once they are done" if held
                                        else "the user used the mouse or keyboard after being asked; ask them again")
                     cmd = parse_line(line)
+                    if cmd.quoted and any(e["name"] == cmd.quoted for e in await self.backend.elements()):
+                        cmd = Command(cmd.verb, target=cmd.quoted)
                     cmd.source, cmd.frame_ts = req.get("source"), frame_ts
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
@@ -301,7 +305,7 @@ class Computer:
                     if cmd.ref is not None:  # its middle, as a click by point, which must still hit it
                         if (el := self._listed.get(cmd.ref)) is None:
                             raise ValueError(f"nothing clicked: no list had #{cmd.ref}; use an id from the newest list")
-                        (cmd.x, cmd.y), cmd.expect = middle(el["box"]), {"role": el["role"], "name": el["name"]}
+                        (cmd.x, cmd.y), cmd.expect = middle(el["box"]), {k: el.get(k) for k in ("role", "name", "node")}
                         # The list shows the screen as it was when it was made, newer than the frame the model had
                         # (an act's result lists the screen its clicks made): nothing there may change after that.
                         cmd.frame_ts = max(frame_ts, el["at"])
@@ -320,8 +324,9 @@ class Computer:
                         if moved:
                             raise ValueError(f"nothing clicked: the screen at ({cmd.x:.0f}, {cmd.y:.0f}) changed after the "
                                              "frame this was decided on (or that frame is too old to tell); look again")
-                    if approved:
-                        ok["spent"] = True
+                    if approved:  # and so is the same step held again from another command
+                        for o in self._oks.values():
+                            o["spent"] |= o is ok or (ok["target"] is not None and o["target"] == ok["target"])
                     self.running = asyncio.create_task(self.backend.execute(cmd, allow))
                     await asyncio.wait([self.running])
                     if self.running.cancelled():  # a stop arrived mid-line, e.g. during a page load
@@ -348,7 +353,8 @@ class Computer:
                     self._oks = {k: v for k, v in self._oks.items() if v["at"] > now - OK_KEEP_S}
                     self._oks[ok_id] = new = {"lines": lines, "i": i, "ask": ask, "allow": getattr(e, "allow", ask),
                                               "at": now, "until": now + OK_TTL_S, "spent": False,
-                                              "xy": (cmd.x, cmd.y) if cmd.x is not None else None}
+                                              "xy": (cmd.x, cmd.y) if cmd.x is not None else None,
+                                              "target": getattr(e, "target", None)}
                     if new["xy"]:
                         self._keep_spot(new)
                     reply = {"ok_id": ok_id, "ask": ask}
@@ -397,13 +403,28 @@ class Computer:
         self.log("stop_rpc" if on else "hold_off", reason="hold")
         return "held" if on else "released"
 
+    def held(self, node, xy: tuple[float, float]) -> None:
+        """Raises NeedsOK when a click lands on what a step held for the user's yes would click: that step, however
+        it is sent again, by id, point or label, from either model (verify7: the executor's click on a cart icon was
+        held, and Gemini's bare point at it 0.9 s later bought the track before Sky had asked). node is the element
+        the click lands on, or None where the backend cannot tell; xy its point in frame pixels."""
+        now = time.time()
+        for ok in self._oks.values():
+            if ok["spent"] or now >= ok["until"] or not ok["target"]:
+                continue
+            node0, xy0 = ok["target"]
+            if node == node0 if node is not None else max(abs(a - b) for a, b in zip(xy, xy0)) <= HELD_PX:
+                e = NeedsOK(ok["ask"])
+                e.allow, e.target = ok["allow"], ok["target"]
+                raise e
+
     async def elements(self) -> list[dict]:
-        """The backend's list, cut to MAX_LISTED, each with an id: one listed before with the same role and
-        name, its middle within SAME_PLACE_PX, keeps its id, so an id from an older list still names it."""
+        """The backend's list, cut to MAX_LISTED, each with an id: the same element (node) listed before with the
+        same role and name, its middle within SAME_PLACE_PX, keeps its id, so an id from an older list still names it."""
         out, used, at = [], set(), time.time()
         for e in (await self.backend.elements())[:MAX_LISTED]:
             e["at"] = at
-            here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"]), [])
+            here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"], e.get("node")), [])
             e["id"] = next((i for i in same if i not in used and max(
                 abs(a - b) for a, b in zip(middle(self._listed[i]["box"]), here)) <= SAME_PLACE_PX), None) or len(self._listed) + 1
             if e["id"] not in same:
@@ -467,13 +488,13 @@ class Computer:
         self._utterances.put(pcm)
         return len(pcm) / SAMPLE_RATE
 
-    async def read_icon(self, x: float, y: float) -> str | None:
-        """What the executor's vision model (sky/fast.py) reads the icon at frame point (x, y) as, or None without
-        one: an icon-only trash can or paper plane then asks first, as a named one does (12-20 baseline: deleted
-        with no question in 2 of 3 runs)."""
+    async def read_icon(self, x: float, y: float, screen=None) -> str | None:
+        """What the executor's vision model (sky/fast.py) reads the icon at frame point (x, y) of screen (the newest
+        frame by default) as, or None without one: an icon-only trash can or cart then asks first, as a named one
+        does (12-20 baseline: deleted with no question in 2 of 3 runs)."""
         if not (url := server_url()) or self._latest is None:
             return None
-        crop = self._latest.image.crop((x - ICON_PX, y - ICON_PX, x + ICON_PX, y + ICON_PX)).resize((4 * ICON_PX, 4 * ICON_PX))
+        crop = (screen or self._latest.image).crop((x - ICON_PX, y - ICON_PX, x + ICON_PX, y + ICON_PX)).resize((4 * ICON_PX, 4 * ICON_PX))
         jpeg = io.BytesIO()
         crop.save(jpeg, "JPEG", quality=90)
         self._http = self._http or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
