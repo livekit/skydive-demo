@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import filecmp
 import functools
 import importlib
@@ -497,7 +498,7 @@ def run_dir(out: Path, scene: Scene, mode: str, i: int) -> Path:
     return d
 
 
-async def play(pw, rows: list[dict], d: Path, port: int, started: float | None, cue=None) -> tuple[dict, float]:
+async def play(pw, rows: list[dict], d: Path, port: int, started: float | None, cue=None, watch=None) -> tuple[dict, float]:
     """The voice page joins with the scene's WAV as its mic, recorded, until the WAV is over."""
     from tests.live_path import VoicePage
     from tests.run_desktop import guard
@@ -516,6 +517,8 @@ async def play(pw, rows: list[dict], d: Path, port: int, started: float | None, 
                 if cue and r.get("js") and not r.get("cued") and time.time() - joined >= r["audible"][1] + 0.5:
                     r["cued"] = time.time()
                     await cue(r["js"])
+            if watch:
+                await watch()
             await asyncio.sleep(0.25 if cue else 0.5)
     finally:
         await page.close()
@@ -577,8 +580,17 @@ async def browser_run(pw, scene: Scene, d: Path, port: int) -> dict:
             await asyncio.sleep(0.1)
         else:
             raise RuntimeError(f"web.server never listened on {port}")
-        snap, joined = await play(pw, rows, d, port, None, cue=lambda js: backend.page.evaluate(js))
+        kept: dict = {"log": []}
+
+        async def watch():  # the page's log as it grows: a page Sky navigates away from takes its log along (S7 "go back")
+            with contextlib.suppress(Exception):
+                if len(log := await backend.page.evaluate("window.__log || []")) > len(kept["log"]):
+                    kept.update(log=log, url=backend.page.url)
+
+        snap, joined = await play(pw, rows, d, port, None, cue=lambda js: backend.page.evaluate(js), watch=watch)
         state = await page_state(pg, scene)
+        if len(state.get("log") or []) < len(kept["log"]):
+            state |= {"log": kept["log"], "log_from": kept["url"]}
     finally:
         web.terminate()
         await pc.close()
