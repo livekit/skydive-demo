@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import ctypes
 import difflib
+import glob
 import logging
 import os
 import re
@@ -23,12 +24,13 @@ import ApplicationServices as AS
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SCK
-from AppKit import NSRunningApplication, NSWorkspace
+from AppKit import NSFileManager, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration
 from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttachmentsArray, CMTimeMake
 from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
-from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, fold, icon_risk, named
+from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput,
+                      described_risk, drag_risk, fold, icon_risk, named)
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -47,6 +49,9 @@ REFINE_S = 0.12
 # nothing focused): typing looks again for up to FOCUS_TRIES x FOCUS_WAIT_S before it gives up.
 FOCUS_TRIES = 6
 FOCUS_WAIT_S = 0.05
+APP_DIRS = ("/Applications", "/System/Applications", "~/Applications")
+FINDER = "/System/Library/CoreServices/Finder.app"
+LAUNCH_WAIT_S = 3.0
 
 # ---- pure logic (no permissions needed, unit tested) ----
 
@@ -185,6 +190,14 @@ def click_risk(chain: list[dict]) -> str | None:
     return None
 
 
+def drop_risk(chain: list[dict]) -> str | None:
+    """What letting go of a drag on chain would set off, in a click's words: the Dock's Trash (whatever its name in
+    the user's language), or what a click there would."""
+    if any(node.get("subrole") == "AXTrashDockItem" for node in chain):
+        return "click the Trash"
+    return click_risk(chain)
+
+
 def is_search_field(chain: list[dict]) -> bool:
     f = chain[0]
     return (f.get("role") == "AXSearchField" or f.get("subrole") == "AXSearchField"
@@ -312,10 +325,17 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
 # What the element list (sky/client.py) shows, and how it calls each role.
 LISTED = {"AXButton": "button", "AXLink": "link", "AXTextField": "field", "AXSearchField": "field", "AXTextArea": "field",
           "AXComboBox": "field", "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXPopUpButton": "dropdown",
-          "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXTab": "tab", "AXMenuItem": "menuitem"}
+          "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXTab": "tab", "AXMenuItem": "menuitem",
+          "AXSlider": "slider", "AXImage": "icon"}
 # The list is read after every act and before each look of a one-off goal: its walk stops here, where a
 # big page's tree is only partly read (as a label lookup's, in 0.15 s).
 LIST_BUDGET_S = 0.25
+
+
+def listed(node: dict) -> bool:
+    """One the list shows: a control, or a picture with a title of its own (Finder's file and folder icons; a page's
+    pictures name themselves in their description)."""
+    return node.get("role") in LISTED and (node.get("role") != "AXImage" or bool(node.get("title")))
 
 
 def describe(node: dict) -> dict:
@@ -330,7 +350,7 @@ def list_elements(nodes, window: tuple) -> list[dict]:
     out = []
     for node in nodes:
         frame = node.get("frame")
-        if node.get("role") not in LISTED or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
+        if not listed(node) or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
             continue
         it = {**describe(node), "box": frame, "node": node.get("el")}
         if not any(_contains(o["box"], center(frame)) and (not it["name"] or o["name"] == it["name"]) for o in out):
@@ -461,6 +481,39 @@ def _owner_at(x: float, y: float) -> int | None:
     return None if err or el is None else _pid(el)
 
 
+def _app_name(pid: int | None) -> str | None:
+    app = None if pid is None else NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    return app and app.localizedName()
+
+
+def _installed() -> dict[str, str]:
+    """The apps in APP_DIRS (and a folder below, as Utilities) and Finder, by file name and by the name Finder shows
+    ("Pages Creator Studio.app" shows as Pages), casefolded -> bundle path."""
+    out = {}
+    for path in [FINDER, *(p for top in APP_DIRS for pattern in ("*.app", "*/*.app")
+                           for p in glob.glob(os.path.join(os.path.expanduser(top), pattern)))]:
+        for name in (os.path.basename(path).removesuffix(".app"), NSFileManager.defaultManager().displayNameAtPath_(path)):
+            out.setdefault(name.removesuffix(".app").casefold(), path)
+    return out
+
+
+def _app_named(name: str) -> tuple[int | None, str, str]:
+    """The app a person calls name: (its pid while it runs, its bundle path, its name as shown). A running one by the
+    name its windows show, as NSWorkspace's list of running apps goes stale without a Cocoa run loop (Chrome for
+    Testing runs from Playwright's cache, in no app folder); else an installed one."""
+    want = " ".join(name.split()).casefold()
+    running = {str(w.get("kCGWindowOwnerName", "")).casefold(): int(w["kCGWindowOwnerPID"])
+               for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionAll, Q.kCGNullWindowID) or []}
+    app = want in running and NSRunningApplication.runningApplicationWithProcessIdentifier_(running[want])
+    if app and app.bundleURL():
+        return running[want], app.bundleURL().path(), app.localizedName()
+    if path := (installed := _installed()).get(want):
+        return None, path, NSFileManager.defaultManager().displayNameAtPath_(path).removesuffix(".app")
+    close = difflib.get_close_matches(want, [*installed, *running], n=5, cutoff=0.6)
+    raise ValueError(f'no app named "{name}"' + (f"; close: {', '.join(close)}" if close else
+                                                 " in /Applications, /System/Applications or ~/Applications"))
+
+
 def _on_voice_page(pid: int) -> bool:
     window = _ax(AS.AXUIElementCreateApplication(pid), "AXFocusedWindow")
     return window is not None and re.match(r"Sky( [-\u2013\u2014] |$)", _ax(window, "AXTitle") or "") is not None
@@ -586,15 +639,18 @@ HIDE_TRIES = 25  # x 0.2 s: the caption's window is up within a second of its pr
 class DesktopBackend:
     """Backend for the real Mac: the display under the pointer at construction time.
 
-    With only_pid (or SKY_DESKTOP_ONLY=<pid>), every click, key and scroll is refused unless that
+    With only_pid (or SKY_DESKTOP_ONLY=<pid>), every click, drag, key and scroll is refused unless that
     app has the keyboard and its window is on top at the point: the agent can then never touch
-    another app, the Dock, the menu bar or a system dialog."""
+    another app, the Dock, the menu bar or a system dialog. SKY_DESKTOP_APPS="Google Chrome for Testing,Finder"
+    (apps by the names they show) does the same for any of those apps, and launch starts no other."""
 
     kind = "desktop"
     hide_pid: int | None = None  # the caption over the desktop (sky/overlay.py), set by the computer: no frame shows it
 
     def __init__(self, only_pid: int | None = None):
         self.only_pid = only_pid or (int(os.environ["SKY_DESKTOP_ONLY"]) if os.environ.get("SKY_DESKTOP_ONLY") else None)
+        apps = {" ".join(a.split()).casefold() for a in os.environ.get("SKY_DESKTOP_APPS", "").split(",") if a.strip()}
+        self.only_apps = apps or None
         self.display_id, self.display, scale = _display_under_pointer()
         self.frame_size = capture_size(self.display[2], self.display[3], scale)
         self._src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
@@ -783,17 +839,40 @@ class DesktopBackend:
             Q.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         self._post(event)
 
+    @property
+    def confined(self) -> bool:
+        return self.only_pid is not None or self.only_apps is not None
+
+    def _allowed(self, pid: int | None, name: str | None = None) -> bool:
+        """Whether this computer may use the app pid (or, not running yet, the app named name)."""
+        if self.only_pid is not None and pid != self.only_pid:
+            return False
+        return self.only_apps is None or ((_app_name(pid) if pid is not None else name) or "").casefold() in self.only_apps
+
+    def _refused(self, pid: int | None, where: str) -> RuntimeError:
+        mine = f"; it may use only {', '.join(sorted(self.only_apps))}" if self.only_apps else ""
+        return RuntimeError(f"refused: another app ({_app_name(pid) or f'pid {pid}'}) {where}, not one this computer may use{mine}")
+
     async def _confine(self, point: tuple[float, float] | None = None) -> None:
         # Typed text would go into the lock screen's password field.
         if _locked():
             raise RuntimeError("refused: the screen is locked")
-        if self.only_pid is None:
+        if not self.confined:
             return
         front, under = await asyncio.to_thread(lambda: (_frontmost_pid(), point and _owner_at(*point)))
-        if front != self.only_pid:
-            raise RuntimeError(f"refused: another app (pid {front}) has the keyboard, not the one this computer may use")
-        if point and under != self.only_pid:
-            raise RuntimeError(f"refused: another app (pid {under}) is under that point")
+        if not self._allowed(front):
+            raise self._refused(front, "has the keyboard")
+        if point and not self._allowed(under):
+            raise self._refused(under, "is under that point")
+
+    def _still_listed(self, cmd: Command, chain: list[dict] | None) -> None:
+        """Raises when cmd names a listed element (#ID) that is no longer what its point hits."""
+        if cmd.expect and not any(
+                {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
+                    screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
+                for node in chain or []):
+            raise ValueError(f'nothing {"dragged" if cmd.verb == "drag" else "clicked"}: #{cmd.ref} ({cmd.expect["role"]} '
+                             f'"{cmd.expect["name"]}") is no longer there; use the newest list')
 
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
@@ -885,6 +964,75 @@ class DesktopBackend:
             self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
             await asyncio.sleep(0.015)
 
+    async def _drag(self, cmd: Command, allow: str | None) -> str:
+        """Press at cmd's point, move to (x2, y2) and let go. Where it starts is judged as a click there is, by what is
+        there and its name (no picture read: a press that moves away presses nothing); where it lets go as a drop."""
+        fw, fh = self.frame_size
+        for px, py in ((cmd.x, cmd.y), (cmd.x2, cmd.y2)):
+            if not (0 <= px < fw and 0 <= py < fh):
+                raise ValueError(f"({px:.0f}, {py:.0f}) is outside the {fw}x{fh} frame")
+        a = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
+        b = frame_to_screen(cmd.x2, cmd.y2, self.display, self.frame_size)
+        await self._confine(a)
+        await self._confine(b)
+        await self._move(*a)
+        here, there = await _ax_lookup(_chain_at, *a), await _ax_lookup(_chain_at, *b)  # None: accessibility failed
+        start, off, _ = here or (None, None, False)
+        end = there and there[0]
+        if off and cmd.source == "fast":
+            raise ValueError(off)
+        self._still_listed(cmd, start)
+        # Pressed and let go inside one control is a click on it, which a click's checks judge (an unnamed icon's look).
+        controls = [next((node.get("el") for node in chain or [] if node.get("role") in CLICKABLE), None) for chain in (start, end)]
+        if controls[0] is not None and controls[0] == controls[1]:
+            raise ValueError("nothing dragged: it starts and ends on the same control, which is a click on it; use click")
+        name = " ".join(next(iter(node_labels(start[0])), "").split())[:60] if start else ""
+        # Nothing there (a page's empty background, a canvas) is no question; accessibility failing is.
+        unknown = "click where accessibility cannot tell what is there"
+        risk = drag_risk(f'"{name}"' if named(name) else "", (start and click_risk(start)) if here else unknown,
+                         (end and drop_risk(end)) if there else unknown)
+        if risk and risk != allow:
+            raise NeedsOK(risk)
+        await self._drag_path(a, b)
+        what = f'#{cmd.ref} {cmd.expect["role"]} "{cmd.expect["name"]}"' if cmd.expect else f"from ({cmd.x:.0f}, {cmd.y:.0f})"
+        return f"dragged {what} to ({cmd.x2:.0f}, {cmd.y2:.0f})"
+
+    async def _drag_path(self, a: tuple[float, float], b: tuple[float, float]) -> None:
+        start = time.time()
+        self._mouse(Q.kCGEventLeftMouseDown, *a)
+        try:
+            await asyncio.sleep(DRAG_HOLD_S)
+            for i in range(1, DRAG_STEPS + 1):
+                self._check_takeover(start)
+                self._mouse(Q.kCGEventLeftMouseDragged, a[0] + (b[0] - a[0]) * i / DRAG_STEPS, a[1] + (b[1] - a[1]) * i / DRAG_STEPS)
+                await asyncio.sleep(DRAG_STEP_S)
+        except BaseException:
+            # Cut off (a stop, a hold, the user's mouse): it lets go where it started, so nothing lands where no one judged it.
+            self._mouse(Q.kCGEventLeftMouseDragged, *a)
+            self._mouse(Q.kCGEventLeftMouseUp, *a)
+            raise
+        self._mouse(Q.kCGEventLeftMouseUp, *b)
+
+    async def _launch(self, name: str) -> str:
+        """Starts the app named name, or brings it to the front, and waits up to LAUNCH_WAIT_S for it to be in front.
+        Whatever app has the keyboard now: launching one this computer may use is how it gets back to one."""
+        if _locked():
+            raise RuntimeError("refused: the screen is locked")
+        pid, path, shown = await asyncio.to_thread(_app_named, name)
+        if self.confined and not self._allowed(pid, shown):
+            raise RuntimeError(f'refused: this computer may not use "{shown}"'
+                               + (f"; it may use only {', '.join(sorted(self.only_apps))}" if self.only_apps else ""))
+        config = NSWorkspaceOpenConfiguration.configuration()
+        config.setActivates_(True)
+        app = await _completion(NSWorkspace.sharedWorkspace().openApplicationAtURL_configuration_completionHandler_,
+                                NSURL.fileURLWithPath_(path), config)
+        el = AS.AXUIElementCreateApplication(app.processIdentifier())
+        deadline = time.monotonic() + LAUNCH_WAIT_S
+        while not (front := await asyncio.to_thread(_ax, el, "AXFrontmost")) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        done = f'brought "{shown}" to the front' if pid is not None else f'launched "{shown}"'
+        return done if front else f"{done}, but after {LAUNCH_WAIT_S:g} s it is not in front"
+
     async def execute(self, cmd: Command, allow: str | None = None) -> str:
         match cmd.verb:
             case "click" | "double":
@@ -923,13 +1071,9 @@ class DesktopBackend:
                     # a click the user must OK ends its goal. Browser mode refuses both the same way.
                     if off and cmd.source == "fast":
                         raise ValueError(off)
-                    if n == 1 and cmd.expect and not any(
-                            {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
-                                screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
-                            for node in chain or []):
-                        raise ValueError(f'nothing clicked: #{cmd.ref} ({cmd.expect["role"]} "{cmd.expect["name"]}") is no '
-                                         "longer there; use the newest list")
-                    landed = next((node for node in chain or [] if node.get("role") in LISTED), None)
+                    if n == 1:
+                        self._still_listed(cmd, chain)
+                    landed = next((node for node in chain or [] if listed(node)), None)
                     target = (landed or (chain or [{}])[0]).get("el"), screen_to_frame(x, y, self.display, self.frame_size)
                     if n == 1 and not allow:
                         self.held(*target)
@@ -974,6 +1118,10 @@ class DesktopBackend:
             case "scroll":
                 await self._scroll(cmd.text, cmd.amount)
                 return f"scrolled {cmd.text} {cmd.amount:g}"
+            case "drag":
+                return await self._drag(cmd, allow)
+            case "launch":
+                return await self._launch(cmd.target)
             case "open":
                 await self._confine()  # a page opened behind the lock screen is still opened
                 pid = await asyncio.to_thread(_frontmost_pid)
@@ -988,8 +1136,8 @@ class DesktopBackend:
                     await self._type(cmd.target)
                     self._press("delete")  # drops what the address bar's autocomplete added after the caret
                     self._press("enter")
-                elif self.only_pid is not None:
-                    raise RuntimeError("refused: the app on screen is no browser, and this computer may use no other app")
+                elif self.confined:
+                    raise RuntimeError("refused: the app on screen is no browser, and this computer may not open another")
                 elif not NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(cmd.target)):
                     raise RuntimeError(f"could not open {cmd.target}")
                 return f"opened {cmd.target}"
@@ -1020,8 +1168,8 @@ class DesktopBackend:
         return out
 
     async def release(self) -> None:
-        """Nothing to do: every down event is followed by its up event in the same synchronous step,
-        so no key or button stays held across an await where a takeover could interrupt."""
+        """Nothing to do: every down event is followed by its up event in the same synchronous step, so no key or
+        button stays held across an await where a takeover could interrupt, but a drag's, which lets go itself."""
 
     async def state(self) -> dict:
         def app_and_title():

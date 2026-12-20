@@ -313,6 +313,9 @@ class Computer:
                     if cmd.x is not None:  # the model speaks 0-1000; backends take frame pixels
                         w, h = self.frame_size
                         cmd.x, cmd.y = cmd.x / 1000 * w, cmd.y / 1000 * h
+                    if cmd.x2 is not None:  # where a drag lets go
+                        w, h = self.frame_size
+                        cmd.x2, cmd.y2 = cmd.x2 / 1000 * w, cmd.y2 / 1000 * h
                     if cmd.ref is not None:  # its middle, as a click by point, which must still hit it
                         if (el := self._listed.get(cmd.ref)) is None:
                             raise ValueError(f"nothing clicked: no list had #{cmd.ref}; use an id from the newest list")
