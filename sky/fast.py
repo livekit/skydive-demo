@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -22,6 +23,12 @@ from pathlib import Path
 
 import aiohttp
 import numpy as np
+
+from .backend import described_risk
+from .protocol import expand, parse_line
+
+# What the computer answers a click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
+UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
 
 def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url") -> str | None:
     """The executor's model server, read as each session starts: scripts/fast_up.sh rewrites the file when
@@ -55,6 +62,18 @@ click X Y            click the point X/1000 across and Y/1000 down the screensho
                         "click X Y            click the point X/1000 across and Y/1000 down the screenshot, "
                         "at the middle of what to click")
 
+# A one-off goal also gets the elements on the screen, each with an id: a click by id lands on the element's
+# middle, where a click by point guesses at it, and a name it guessed can be one nothing bears.
+MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The commands, with examples:\n",
+                       "Under the screenshot is a list of the elements on it, one per line: #id, role, name (none for an icon), "
+                       "and its middle X,Y.\nReply with exactly one command and nothing else. The commands, with examples:\n"
+                       "click #12            click element 12 of the list: the best way to click anything listed\n"
+                       'click #9 "trash can" an element with no name: say what it shows after its id\n'
+                       'type "Ada" into #3   click field 3 of the list, then type\n')
+READ = ("You name what is in the middle of a small piece of a computer screen: the button or icon there, in one to "
+        "three words, for example: trash can, scissors, next month, bold.")
+LOCATE = """You find one thing on a screenshot of a computer screen. Reply with exactly one line: click X Y at its middle, X/1000 across and Y/1000 down the screenshot, then in quotes what it is or does in one to three words, for example: click 512 88 "next month". If it is not on the screen, reply: none"""
+
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
@@ -87,6 +106,7 @@ OWN_CHANGED = 60
 # frame can be 1 s old, and "Hello" from one was clicked just after its 1.2 s life ended (T7).
 OLD_S = 0.6
 SCALE = float(os.environ.get("SKY_FAST_SCALE", "1"))  # the model sees the screen at this size
+_REF = re.compile(r'(click|double)\s+(?:on\s+)?(?:element\s+)?#(\d+)(?:\s+"([^"]+)")?', re.IGNORECASE)
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
@@ -119,6 +139,8 @@ def normalize(raw: str) -> str:
     model adds after the command is dropped; 'type "x" into "Field"' becomes a click and a type."""
     text = raw.strip().strip("`*").strip().replace("\u201c", '"').replace("\u201d", '"')
     line = text.splitlines()[0].strip() if text else ""
+    if m := _REF.match(line):
+        return f"{m.group(1).lower()} #{m.group(2)}" + (f' "{m.group(3)}"' if m.group(3) else "")
     if m := _CLICK.match(line):
         x, y = float(m.group(2)), float(m.group(3))
         if x <= 1 and y <= 1 and "." in m.group(2) + m.group(3):  # answered in 0-1
@@ -130,7 +152,11 @@ def normalize(raw: str) -> str:
             return f'{verb} "{text}"'
         # A field that cannot be read back (cut off, say) must not turn into typing over whatever
         # field has the cursor.
-        return f'click "{f.group(1).strip()}"\ntype "{text}"' if (f := _INTO.match(rest)) else ""
+        if not (f := _INTO.match(rest)):
+            return ""
+        field = f.group(1).strip()
+        target = field if re.fullmatch(r"#\d+", field) else f'"{field}"'
+        return f'click {target}\ntype "{text}"'
     if m := _OPEN.match(line):
         return f"open {m.group(1)}"
     if m := _WORDS.match(line):
@@ -139,7 +165,17 @@ def normalize(raw: str) -> str:
     return verb if verb in ("done", "wait") else ""
 
 
-def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM) -> list[dict]:
+def says_what(line: str, goal: str, marks: str) -> str:
+    """In a goal that deletes, sends or pays, a click by point, or by the id of an element listed with no
+    name, that does not say what it hits says the goal: the computer cannot tell the trash icon from the
+    bold one, and asks the user first (sky/backend.py described_risk)."""
+    m = re.fullmatch(r"(click|double) (?:#(\d+)|\d+ \d+)", line)
+    if not described_risk(goal) or not m or (m[2] and not re.search(rf"^#{m[2]} [^\"\n]*$", marks, re.M)):
+        return line
+    return f"{line} {shlex.quote(goal[:80])}"
+
+
+def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM, marks: str = "") -> list[dict]:
     done = "\n".join(f"- {h}" for h in history[-8:]) or "nothing yet"
     image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
     return [
@@ -147,15 +183,15 @@ def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM) -
         {"role": "user", "content": [
             {"type": "text", "text": f"Goal: {goal}\nDone so far:\n{done}\nScreen:"},
             {"type": "image_url", "image_url": {"url": image}},
-            {"type": "text", "text": "Next command:"},
+            {"type": "text", "text": (f"Elements on the screen:\n{marks}\n" if marks else "") + "Next command:"},
         ]},
     ]
 
 
 async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, history: list[str],
-               model: str = "m", max_tokens: int = 20, system: str = SYSTEM) -> Step:
+               model: str = "m", max_tokens: int = 20, system: str = SYSTEM, marks: str = "") -> Step:
     body = {
-        "model": model, "messages": messages(jpeg, goal, history, system), "max_tokens": max_tokens, "temperature": 0,
+        "model": model, "messages": messages(jpeg, goal, history, system, marks), "max_tokens": max_tokens, "temperature": 0,
         "stop": ["\n"], "stream": True, "stream_options": {"include_usage": True},
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -175,6 +211,17 @@ async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, hi
             usage = d.get("usage") or usage
     return Step(normalize(raw), raw, sent, first, time.time(), usage.get("prompt_tokens", 0),
                 usage.get("completion_tokens", 0))
+
+
+async def read(http: aiohttp.ClientSession, url: str, jpeg: bytes, model: str = "m") -> str:
+    """What the model names the button or icon in the middle of a crop of the screen."""
+    body = {"model": model, "max_tokens": 8, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "system", "content": READ}, {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                {"type": "text", "text": "What is it?"}]}]}
+    async with http.post(f"{url}/v1/chat/completions", json=body) as r:
+        r.raise_for_status()
+        return (await r.json())["choices"][0]["message"]["content"].strip().strip('".')
 
 
 def to_jpeg(frame, quality: int = 80) -> bytes:
@@ -230,8 +277,9 @@ class FastExecutor:
     ends with done, only with a stop or a new goal."""
 
     def __init__(self, url: str, send: Send, log: Callable[..., None] = lambda *a, **k: None,
-                 model: str = "m", max_steps: int = 25) -> None:
+                 model: str = "m", max_steps: int = 25, marks: Callable[[], Awaitable[str]] | None = None) -> None:
         self.url, self.send, self.log, self.model, self.max_steps = url.rstrip("/"), send, log, model, max_steps
+        self.marks = marks  # the computer's element list now, for each look of a one-off goal
         self._frame: tuple[object, float] | None = None
         self._new = asyncio.Event()
         self._task: asyncio.Task | None = None
@@ -373,11 +421,16 @@ class FastExecutor:
                     recheck = ts + 0.1
                     continue
             decided_on = None
-            jpeg = await asyncio.to_thread(to_jpeg, frame)
+            # A repeating goal gets no list: T7's targets come and go faster than it could be read.
+            if self.marks and not repeat:
+                jpeg, marks = await asyncio.gather(asyncio.to_thread(to_jpeg, frame), self.marks())
+            else:
+                jpeg, marks = await asyncio.to_thread(to_jpeg, frame), ""
             # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
             # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
             look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model,
-                                            system=POINTS if repeat and self.points else SYSTEM))
+                                            system=MARKS if marks else POINTS if repeat and self.points else SYSTEM,
+                                            marks=marks))
             if repeat and not dropped:
                 # A target that came while the model looked at an older frame waited for its answer, ~110 ms
                 # (T7: the 300 ms runs). The look at a newer frame that shows a change starts at once; the
@@ -397,7 +450,7 @@ class FastExecutor:
             why = ("newer" if dropped else "new" if seen is None else "change" if changed
                    else "second" if seen["fresh"] else "recheck")
             self.log("fast_step", why=why, frame_ts=ts, got=got, jpeg_ready=s.sent, first=s.first, reply=s.done, line=s.line,
-                     raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens,
+                     raw=s.raw, prompt_tokens=s.prompt_tokens, completion_tokens=s.completion_tokens, listed=len(marks.splitlines()),
                      jpeg_kb=round(len(jpeg) / 1024))
             after = ts
             if repeat and own and ts - own["t0"] < OWN_S and th.shape == own["after"].shape and _hits(
@@ -427,9 +480,12 @@ class FastExecutor:
                 return "done: " + ("; ".join(history) or "nothing was needed")
             if not self._go.is_set():
                 continue  # decided while the user started talking: look again once they are heard
+            s.line = "\n".join(says_what(line, self.goal, marks) for line in s.line.splitlines())
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)
+                if not repeat:  # 12-20 baseline: "B", "Cut", "Delete" asked for three times, never found
+                    out = await self.by_sight(s.line.splitlines(), out, self.send)
             except asyncio.CancelledError:
                 # The command may still run on the computer; the next goal must not decide on a
                 # frame from before it.
@@ -466,6 +522,43 @@ class FastExecutor:
             after = self._settled = (out.get("shown_ts")
                                      or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
         return f"gave up after {max_steps} commands: " + "; ".join(history)
+
+    async def locate(self, what: str) -> tuple[float, float, str, float] | None:
+        """One look at the newest frame for something with no name to click it by ("the scissors icon"): its
+        middle (0-1000), what the model reads it as, and the frame's capture time; None when it is not there."""
+        if self.http is None:
+            await self.warm()
+        frame, ts = self._frame
+        s = await step(self.http, self.url, await asyncio.to_thread(to_jpeg, frame), f"find {what}", [], self.model,
+                       max_tokens=24, system=LOCATE)
+        self.log("fast_locate", what=what, frame_ts=ts, raw=s.raw, line=s.line, ms=round(s.total_ms))
+        if not (m := re.fullmatch(r"click (\d+) (\d+)", s.line)):
+            return None
+        reading = re.search(r'"([^"]+)"', s.raw)
+        return float(m[1]), float(m[2]), reading[1] if reading else "", ts
+
+    async def by_sight(self, lines: list[str], out: dict, send: Send) -> dict:
+        """A click by a name nothing on the screen bears ("the scissors icon", or a made-up "B"): found by sight
+        on the newest frame and clicked there as a click by point, then the lines after it. It carries that name
+        and the model's reading, so a trash can or a paper plane still asks the user first."""
+        if out["status"] != "error" or not UNNAMED.match(out["results"][-1]):
+            return out
+        lines = expand(lines)  # the computer's results count these
+        cmd = parse_line(lines[i := len(out["results"]) - 1])
+        try:
+            found = await self.locate(cmd.target)
+        except Exception as e:  # a GPU stopped mid-session
+            self.log("locate_failed", error=repr(e))
+            found = None
+        if found is None:
+            out["results"][-1] += f"; nothing on the screen looks like {cmd.target!r} either"
+            return out
+        x, y, reading, ts = found
+        desc = f"{cmd.target} ({reading})" if reading and reading.lower() not in cmd.target.lower() else cmd.target
+        again = await send([f"{cmd.verb} {x:.0f} {y:.0f} {shlex.quote(desc)}", *lines[i + 1:]], ts)
+        again["results"] = out["results"][:-1] + [f"nothing is named {cmd.target!r}; found by sight at ({x:.0f}, {y:.0f})",
+                                                  *again["results"]]
+        return again
 
     async def close(self) -> None:
         self.stop()

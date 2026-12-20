@@ -957,3 +957,106 @@ def test_capture_restarts_after_the_system_stops_it(monkeypatch, closing):
 
     asyncio.run(main())
     assert (len(tries), b._capture_stopped) == ((0, True) if closing else (3, False))
+
+
+# ---- the element list and clicks by #id ----
+
+def test_the_list_has_what_can_be_clicked_in_the_window_named_as_it_reads():
+    page = n("AXWindow", WINDOW, title="Calendar", children=[
+        n("AXToolbar", children=[
+            n("AXButton", (10, 40, 30, 30), description="Previous month"),
+            n("AXButton", (50, 40, 30, 30)),  # an icon with no name
+            n("AXButton", (90, 40, 30, 30), title=""),  # an icon font's glyph names nothing
+            n("AXTextField", (130, 40, 300, 30), placeholder="Search", value="what the user typed"),
+        ]),
+        n("AXLink", (50, 100, 80, 20), title="December 2026", children=[
+            n("AXStaticText", (50, 100, 80, 20), value="December 2026"),
+            n("AXButton", (52, 102, 10, 10), title="December 2026"),  # its own name inside it
+        ]),
+        n("AXButton", (300, 300, 100, 40), title="Today", children=[n("AXButton", (310, 305, 20, 20))]),
+        n("AXCheckBox", (50, 300, 20, 20), title="Remember me"),
+        n("AXButton", (0, 0, 0, 0), title="Hidden"),
+        n("AXButton", (50, 2000, 80, 20), title="Footer"),  # below the window
+        n("AXStaticText", (50, 400, 80, 20), value="Just text"),
+    ])
+    got = d.list_elements(d.bfs([page], lambda x: x), WINDOW)
+    assert [(e["role"], e["name"]) for e in got] == [
+        ("link", "December 2026"), ("button", "Today"), ("checkbox", "Remember me"),
+        ("button", "Previous month"), ("button", ""), ("button", ""), ("field", "Search")]
+    assert got[0]["box"] == (50, 100, 80, 20)
+
+
+def test_the_backends_list_is_in_frame_pixels(quiet, monkeypatch):
+    quiet.frame_size, quiet.display = (1280, 800), (0, 0, 2560, 1600)  # a frame at half the display's points
+
+    async def fake(fn, *args):
+        return [{"role": "button", "name": "Next", "box": (200, 100, 40, 20)}]
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+    assert asyncio.run(quiet.elements()) == [{"role": "button", "name": "Next", "box": (100, 50, 20, 10)}]
+
+
+def by_id(expect, x=100, y=100):
+    cmd = parse_line("click #7")
+    cmd.x, cmd.y, cmd.expect = x, y, expect
+    return cmd
+
+
+NEXT = {**BUTTON, "title": "Next", "frame": (90, 90, 20, 20)}
+
+
+@pytest.mark.parametrize("at", [[NEXT], [{"role": "AXImage", "frame": (95, 95, 10, 10)}, NEXT]])
+def test_a_click_by_id_clicks_while_that_element_is_there(quiet, monkeypatch, at):
+    lookups(monkeypatch, at=at)
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    assert asyncio.run(quiet.execute(by_id({"role": "button", "name": "Next"}))) == 'clicked #7 button "Next"'
+    assert clicked == [(100.0, 100.0, 1)]
+
+
+@pytest.mark.parametrize("at,expect", [
+    ([{**NEXT, "title": "Delete"}], {"role": "button", "name": "Next"}),  # another element in its place
+    ([{**NEXT, "frame": (110, 90, 20, 20)}], {"role": "button", "name": "Next"}),  # its namesake, moved
+    ([NEXT], {"role": "link", "name": "Next"}),
+    (None, {"role": "button", "name": "Next"}),  # accessibility cannot tell
+])
+def test_a_click_by_id_where_that_element_no_longer_is_clicks_nothing(quiet, monkeypatch, at, expect):
+    lookups(monkeypatch, at=at)
+    with pytest.raises(ValueError, match="no longer there"):
+        asyncio.run(quiet.execute(by_id(expect)))
+
+
+def test_an_unnamed_icon_described_as_trash_asks_first(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    with pytest.raises(NeedsOK, match='click "the trash icon"') as e:
+        asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"')))
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"'), allow=str(e.value)))
+    asyncio.run(quiet.execute(parse_line('click 100 100 "the forward arrow"')))
+    assert clicked == [(100.0, 100.0, 1)] * 2
+
+
+def test_an_unnamed_icon_the_vision_model_reads_as_trash_asks_first(quiet, monkeypatch):
+    read_at = []
+
+    async def read_icon(x, y):
+        read_at.append((x, y))
+        return "trash can"
+    quiet.read_icon = read_icon
+    lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    with pytest.raises(NeedsOK, match='looks like "trash can"') as e:
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 100 100"), allow=str(e.value)))  # the yes: not read again
+    lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
+    asyncio.run(quiet.execute(parse_line("click 100 100")))  # named: its name decides
+    assert read_at == [(100, 100)] and clicked == [(100.0, 100.0, 1)] * 2
+
+
+def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    asyncio.run(quiet.execute(parse_line("click 100 100 'Delete the clip'")))
+    assert clicked == [(100.0, 100.0, 1)]

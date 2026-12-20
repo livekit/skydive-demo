@@ -64,6 +64,18 @@ def fold(s: str) -> str:
     return unicodedata.normalize("NFKC", s).translate(_LOOK)
 
 
+# What a model says it clicks by point or id ("the trash icon", Holo's reading of it, or the executor's goal),
+# which counts where what the click hits has no name of its own: an icon-only button. Only words for throwing
+# away, sending or paying count, as "the forward arrow" or "the reply button" said of a calendar's arrow or a
+# composer must not ask.
+DESCRIBED_RISKY = (r"\b(delete|trash|bin|garbage|wastebasket|remove|erase|discard|destroy|send|submit|post|publish|pay|buy"
+                   r"|purchase|checkout|order|transfer|unsubscribe|sign ?out|log ?out)\b|🗑")
+
+
+def described_risk(desc: str | None) -> str | None:
+    return f'click "{desc}"' if desc and re.search(DESCRIBED_RISKY, fold(desc), re.IGNORECASE) else None
+
+
 class NeedsOK(Exception):
     """The action would submit, send, buy or delete something; it needs the user's yes first.
     The message says exactly what would happen, and is what the user's yes approves."""
@@ -90,6 +102,10 @@ class Backend(Protocol):
         """Run one command and return a short result for the model. Raise on failure. Raise
         NeedsOK instead of a click or key that would submit, send, buy or delete, unless its
         description equals allow (the user said yes to exactly that)."""
+
+    async def elements(self) -> list[dict]:
+        """The visible elements to click or type into, each {"role", "name", "box": (x, y, w, h) in frame
+        pixels}, in page order. A click whose cmd.expect is set must hit that role and name, or fail."""
 
     async def state(self) -> dict:
         """Facts for tests: url, title, scroll_y, form values, ..."""

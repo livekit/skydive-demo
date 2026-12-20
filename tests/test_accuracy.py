@@ -99,8 +99,9 @@ def test_click_lines():
           {"kind": "action_error", "cmd_id": "a", "line": 'click "(704, 116)"', "error": "nothing visible matches '(704, 116)'; visible: []"},
           {"kind": "action_error", "cmd_id": "b", "line": "click 500 500", "error": "nothing clicked: nothing to click there"},
           {"kind": "action", "cmd_id": "b", "line": "press enter"}]
-    assert rt.click_lines(ev) == {"point": 2, "label": 3, "other": 0, "not_found": 1, "refused": 1,
-                                  "by": {"model point": 1, "fast label": 2, "model label": 1, "fast point": 1}}
+    # A point in quotes is a point (sky/protocol.py); before, it was looked for as a label and not found.
+    assert rt.click_lines(ev) == {"point": 3, "label": 2, "other": 0, "not_found": 1, "refused": 1,
+                                  "by": {"model point": 2, "fast label": 2, "fast point": 1}}
 
 
 # ---- the pages themselves, through the computer ----
@@ -125,8 +126,6 @@ def test_calendar_page_three_weeks_back_by_label(h):
     assert v["shows"] == "week 2026-11-29..2026-12-05" and not v["wrong_clicks"]
 
 
-@pytest.mark.xfail(reason="finding 12-20: the browser's label lookup still takes a label inside a longer one "
-                          "(ce04c7e fixed it on the desktop only)")
 def test_calendar_page_label_month_is_not_the_small_months_arrow(h):
     # Roy's Google Calendar run (12-20): "Month" matched "Previous month" while the view menu was closed
     goto(h, rt.CALENDAR)
@@ -148,8 +147,11 @@ def test_toolbar_trash_with_an_icon_class_is_held(h):
     assert r["status"] == "needs_ok" and r["ask"].startswith("click the trash icon"), r
 
 
-@pytest.mark.xfail(reason="finding 12-20: the gate knows an icon by its name or class only, and this trash has neither")
 def test_toolbar_unnamed_trash_is_held(h):
+    # The computer has the executor's vision model read an icon with no name (live: "delete" for this one).
     goto(h, rt.TOOLBAR)
+    h.reading = "trash can"
     r = h.act([h.coords(".tools button:nth-of-type(7)")], source="fast")
-    assert r["status"] == "needs_ok", r
+    h.reading = None
+    assert r["status"] == "needs_ok" and r["ask"].endswith('which looks like "trash can"'), r
+    assert rt.toolbar_check(h.run(h.backend.state()), "delete")["icons_clicked"] == []

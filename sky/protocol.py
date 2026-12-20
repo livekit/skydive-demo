@@ -31,17 +31,24 @@ Agent -> computer RPC `computer.hold`, payload "on" or "off": while the user tal
   but instant ones until "off", a stop, or HOLD_S; it is logged as stop_rpc (reason "hold") because
   from then on the computer is as stopped as after a stop. Unlike a stop it refuses nothing after "off".
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.
+Agent -> computer RPC `computer.elements`: the clickable elements on the screen now, one per line:
+  `#12 button "Next week" 612,88` (an id, a role, a name, empty for an icon with none, and its middle in
+  0-1000). An id names that element (role, name and place) for as long as it stays there, in every list.
 
 Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"|"speech_end", "ts": float, ...}
   and after each command that ran: {"type": "timing", "cmd_id", "source", "lines", "capture_to_ready_ms",
   "ready_to_start_ms", "execution_ms", "screen_to_action_ms"} (the voice page's latency panel).
 
 Command lines (one action each):
-    click "label" | click X Y          type "text"          press KEY[+KEY]
+    click #ID | click "label" | click X Y          type "text"          press KEY[+KEY]
     scroll up|down [N]                 open URL              back | forward
     wait MS
 X Y are 0-1000 across and down the frame the model sees; the client maps them to frame
-pixels before a backend sees them.
+pixels before a backend sees them. A click by #ID clicks the middle of that listed element, as a
+click by point, and only while what is there is that element. A click by point or id may say what it
+is after it (click X Y "the trash icon"): on something with no name of its own, a risky word there asks
+the user first, as a risky name does.
+`type "text" into #ID` (or into "label") is a click on the field, then the typing.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ RPC_ACT = "computer.act"
 RPC_STOP = "computer.stop"
 RPC_HOLD = "computer.hold"
 RPC_STATE = "computer.state"
+RPC_ELEMENTS = "computer.elements"
 TOPIC_EVENTS = "computer.events"
 
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
@@ -72,6 +80,9 @@ class Command:
     amount: float | None = None
     source: str | None = None  # who decided it: "model", "fast" or "instant"
     frame_ts: float | None = None  # the frame it was decided on (set by the client)
+    ref: int | None = None  # an element id from a list: click #12
+    desc: str | None = None  # what the model says a click by point or id hits
+    expect: dict | None = None  # the listed element's role and name, which must be what the point hits (set by the client)
 
     def __str__(self) -> str:
         if self.x is not None:
@@ -91,8 +102,14 @@ def parse_line(line: str) -> Command:
     if verb not in VERBS:
         raise ValueError(f"unknown verb {verb!r}, use one of {sorted(VERBS)}")
     if verb in ("click", "double"):
-        if len(args) == 2 and all(re.fullmatch(r"-?\d+(\.\d+)?", a) for a in args):
-            return Command(verb, x=float(args[0]), y=float(args[1]))
+        desc = args[2] if len(args) == 3 else None
+        if len(args) in (2, 3) and all(re.fullmatch(r"-?\d+(\.\d+)?", a) for a in args[:2]):
+            return Command(verb, x=float(args[0]), y=float(args[1]), desc=desc)
+        if len(args) in (1, 2) and re.fullmatch(r"#\d+", args[0]):
+            return Command(verb, ref=int(args[0][1:]), desc=args[1] if len(args) == 2 else None)
+        # A point in quotes ("253 142", "(704, 116)") is no label (12-20 baseline: both models wrote them).
+        if len(args) == 1 and (m := re.fullmatch(r"\(?\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*\)?", args[0])):
+            return Command(verb, x=float(m[1]), y=float(m[2]))
         if not args:
             raise ValueError(f"{verb} needs a label or X Y")
         return Command(verb, target=" ".join(args))
@@ -120,3 +137,19 @@ def parse_line(line: str) -> Command:
     if verb == "wait":
         return Command(verb, amount=float(args[0]) if args else 300.0)
     return Command(verb)
+
+
+def expand(lines: list[str]) -> list[str]:
+    """`type "x" into #12` (or into "Name") as the two lines it is: a click on the field, then the typing."""
+    out = []
+    for line in lines:
+        try:
+            parts = shlex.split(line)
+        except ValueError:
+            parts = []
+        if len(parts) == 4 and parts[0].lower() == "type" and parts[2].lower() == "into":
+            target = parts[3] if re.fullmatch(r"#\d+", parts[3]) else shlex.quote(parts[3])
+            out += [f"click {target}", f"type {shlex.quote(parts[1])}"]
+        else:
+            out.append(line)
+    return out
