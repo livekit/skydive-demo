@@ -26,7 +26,7 @@ from livekit.agents.voice import room_io
 from livekit.plugins import deepgram, google, silero
 
 from . import delegate, grammar
-from .fast import FastExecutor
+from .fast import FastExecutor, server_url
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_HOLD, RPC_STOP, TOPIC_EVENTS, parse_line
 
@@ -802,7 +802,7 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     pump = ScreenPump(log)
     ctrl = Controller(ctx, log, pump)
-    if url := os.environ.get("SKY_FAST_URL"):  # the executor's model server (scripts/fast_up.sh)
+    if url := server_url():
         ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log)
     fast = ctrl.fast
 

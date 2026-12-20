@@ -369,3 +369,14 @@ def test_a_repeating_goal_does_not_click_from_an_old_frame(monkeypatch):
         await task
     asyncio.run(main())
     assert len(sent) == 1 and time.time() - sent[0] < 0.2
+
+
+def test_server_url_is_read_per_session_from_fast_up_file(tmp_path, monkeypatch):
+    # The worker started with the old GPU's URL in its environment; the GPU came back under a new one.
+    monkeypatch.setenv("SKY_FAST_URL", "https://old.modal.host")
+    url = tmp_path / "url"
+    url.write_text("https://new.modal.host\n")
+    assert fast.server_url(url) == "https://new.modal.host"
+    url.write_text("")
+    assert fast.server_url(url) is None
+    assert fast.server_url(tmp_path / "none") == "https://old.modal.host"

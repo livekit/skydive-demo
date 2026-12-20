@@ -18,9 +18,20 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import aiohttp
 import numpy as np
+
+def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url") -> str | None:
+    """The executor's model server, read as each session starts: scripts/fast_up.sh rewrites the file when
+    the GPU comes up again, while SKY_FAST_URL keeps the URL the worker started with (12-20: a dead one,
+    so every desktop run, T7 included, had no executor)."""
+    try:
+        return path.read_text().strip() or None
+    except FileNotFoundError:
+        return os.environ.get("SKY_FAST_URL")
+
 
 SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.
 A red ring marks where you clicked last; it is not part of the page.
