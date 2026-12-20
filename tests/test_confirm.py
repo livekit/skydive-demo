@@ -71,6 +71,7 @@ async def asked_then_heard(c, breaths: list[tuple[list[str], bool]], answer_afte
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(agent, "ANSWER_QUIET_S", QUIET)
+    monkeypatch.setattr(agent, "MID_ASK_S", QUIET)
     monkeypatch.setattr(agent, "FINAL_WAIT_S", 0.5)
 
 

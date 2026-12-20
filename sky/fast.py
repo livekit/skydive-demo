@@ -52,7 +52,8 @@ press enter          also: press tab, press escape, press backspace
 scroll down          also: scroll up
 open wikipedia.org   go straight to a website
 wait                 nothing to do on this screen yet; a loading spinner is never a target
-done                 the goal is reached. Never submit or send anything the goal does not ask for."""
+done                 the goal is reached. Never submit or send anything the goal does not ask for.
+Change only what the goal names: never tick, fill or pick anything else. Never submit a form while a text field or dropdown on it is still empty."""
 # On a desktop a label is looked up through accessibility, which lags a page that changes fast (T7: none of
 # the page's labels for its first 6 s, 4 targets missed) and costs ~20 ms more than a point: a repeating
 # goal there clicks by points only.

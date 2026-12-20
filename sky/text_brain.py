@@ -42,7 +42,13 @@ FIELDS = {"field", "textbox", "searchbox", "combobox"}  # clicking one only puts
 # (t2, 12-20: "Fill in this form" became "...and submit registration", and the computer asked about it).
 RISKY = r"submit|send|buy|pay|order|purchase|checkout|book|post|delete|trash|donate|merge|register|sign up|confirm"
 _RISKY = re.compile(rf"\b({RISKY})", re.I)
-_NOT_RISKY = re.compile(rf"\b(don'?t|do not|never|not|no|without)\W+(\w+\W+){{0,3}}?({RISKY})", re.I)
+# A sentence asks for such a step unless it says "don't", "not now", "hold off", "later" or "myself" ("I'll submit it
+# myself later"), but "don't forget to submit it" does (verify8).
+_NEG = re.compile(r"\b(don'?t|do not|never|not|no|without|hold off|wait|later|myself)\b", re.I)
+_KEEP = re.compile(r"\b(don'?t|do not) forget\b|\bremember to\b", re.I)
+# A spoken email, in quotes or after "email": "ada at example dot com" (the page refused the words, and the submit on
+# the user's yes then did nothing, verify8).
+_SPOKEN = re.compile(r"\b([\w.+-]+) at ([\w-]+(?: dot [\w-]+)*) dot (com|org|net|edu|gov|io|co|ai|dev|app)\b", re.I)
 TRANSCRIPTION = "lk.transcription"
 NOTE_CHARS = 300  # a timeline entry's length: each one is read again by every decision
 LIST_S = 0.25  # the element list's wait: a page still loading answers late, and the last list serves meanwhile
@@ -74,10 +80,14 @@ While the user is still speaking: once the words are clearly a request to Sky an
 Rules:
 - A named website: open it and use its own search box. No search engine unless asked.
 - Type only what the user said: never make up a name, an email or any other value. While some are missing, wait for them.
+- Change only what the user asked for: never tick, fill or choose a field they did not mention.
+- Submit a form only once the user has given what each of its fields needs; until then fill what they gave and wait.
+- Write what was spoken as it is written: "ada at example dot com" is ada@example.com, "example dot com" is example.com.
 - The transcript comes from speech recognition and may spell a name or a product as common words: use what the user most likely meant.
 - "Scroll down/up", "go back/forward", "page down/up" and "stop" said alone run by themselves: wait.
 - The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; if the answer was neither, answer it in a few words and end with the same question.
 - After a step: if the request is not done, give the next step; once the screen shows what was asked, wait.
+- After a step ran on the user's yes, check the screenshot: if it did not go through (an error, a field marked wrong, the form still unsent), say so in a few words.
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
@@ -108,9 +118,20 @@ def early(lines: list[str], listed: str) -> list[str]:
     return [line] if verb == "open" or verb == "click" and target.lower() in fields else []
 
 
+def asked_risky(words: str) -> bool:
+    return any(_RISKY.search(s) and (_KEEP.search(s) or not _NEG.search(s)) for s in re.split(r"[.!?]+", words))
+
+
+def written(text: str) -> str:
+    email = lambda m: f"{m[1]}@{m[2].replace(' dot ', '.')}.{m[3]}".lower()  # noqa: E731
+    text = re.sub(r'"[^"]*"', lambda q: _SPOKEN.sub(email, q[0]), text)
+    return re.sub(r"(?i)(e-?mail\W+(?:address\W+)?)" + _SPOKEN.pattern, lambda m: m[1] + email(
+        _SPOKEN.match(m[0][len(m[1]):])), text)
+
+
 def unasked(d: dict, words: str, listed: str) -> dict | None:
     """The step without what the user did not ask for (a submit, send, buy, delete...), or None when nothing is left."""
-    if _RISKY.search(_NOT_RISKY.sub(" ", words)):
+    if asked_risky(words):
         return d
     if "goal" in d and d["goal"]:
         if not _RISKY.search(d["goal"]):
@@ -151,6 +172,7 @@ class Flash:
         # want a level, and 3.5-flash-lite answered 400 "Request contains an invalid argument" to the first (12-20).
         self.configs = [(think, shape) for shape in ("schema", "json") for think in (
             types.ThinkingConfig(thinking_budget=0), types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), None)]
+        self.config_of: dict[str, tuple] = {}  # the settings each model took; a later 400 is that call's, not theirs
         self.system = SYSTEM.replace("{do}", DO if executor else "")
         self.schema = schema(executor)
 
@@ -165,24 +187,32 @@ class Flash:
         if jpeg:
             parts.append(types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"))
         while True:
-            name, config = self.names[0], self.configs[0]
-            try:
-                r = await self.client.aio.models.generate_content(
-                    model=name, contents=[types.Content(role="user", parts=parts)], config=self.config(*config))
-            except errors.ClientError as e:
-                if e.code == 404:
-                    await self._next_model(name)
-                elif e.code == 400 and len(self.configs) > 1:
-                    if self.configs[0] is config:
-                        self.log("text_model_config", model=name, refused=str(config), error=str(e)[:200])
-                        self.configs.pop(0)
-                else:
-                    raise
-                continue
-            d = json.loads(r.text)
-            u = r.usage_metadata
-            d["usage"] = u and [u.prompt_token_count, u.thoughts_token_count or 0, u.candidates_token_count]
-            return d
+            name = self.names[0]
+            known = self.config_of.get(name)
+            for config in [known] if known else self.configs:
+                try:
+                    r = await self.client.aio.models.generate_content(
+                        model=name, contents=[types.Content(role="user", parts=parts)], config=self.config(*config))
+                except errors.ClientError as e:
+                    if e.code == 404:
+                        await self._next_model(name)
+                        break
+                    if e.code != 400 or known:
+                        raise
+                    refused = e
+                    self.log("text_model_config", model=name, refused=str(config), error=str(e)[:200])
+                    continue
+                self.config_of[name] = config
+                d = json.loads(r.text)
+                u = r.usage_metadata
+                d["usage"] = u and [u.prompt_token_count, u.thoughts_token_count or 0, u.candidates_token_count]
+                return d
+            else:  # every setting refused (a TTS model, verify8): the next model, not a dead Sky
+                if self.names[0] == name:
+                    if len(self.names) == 1:
+                        raise refused
+                    self.log("text_model_refused", model=name)
+                    self.names.pop(0)
 
     async def _next_model(self, missing: str) -> None:
         if self.served is None:
@@ -218,6 +248,7 @@ class Snap:
     frame_ts: float = 0.0
     listed: str = ""  # the element list the decision read
     seq: int = 0
+    closed: int = 0  # finals closed before its turn: the same in every decision on one utterance's words
 
 
 class TextController(agent.Controller):
@@ -259,7 +290,7 @@ class TextBrain:
         self.queued: tuple[str, dict, Snap] | None = None  # the newest step waiting for the computer
         self.slot: asyncio.Task | None = None
         self.step = ""  # the last step started
-        self.ran: tuple[list[str], float] = ([], 0.0)  # the last act lines that ran, and when
+        self.ran: tuple[list[str], float, int] = ([], 0.0, -1)  # the last act lines that ran, when, and their turn
         self.early = False  # a step started from words of the open turn
         self.answering: dict | None = None
         self.segment = uuid.uuid4().hex[:12]
@@ -272,12 +303,12 @@ class TextBrain:
         c = self.ctrl
         if c.pending and not c.pending["asked"]:
             asyncio.create_task(self.ask(again=instructions.startswith("The user said yes, but it did not run")))
-        else:
-            self._start("note")
+        else:  # a step run on the user's yes: whether the page took it shows only on the screen (verify8)
+            self._start("note", look=instructions.startswith("The user said yes, so this ran"))
 
     def interrupt(self) -> None:
         self.applied = self.seq  # decisions in flight were about the time before the stop
-        self.queued, self.ran = None, ([], 0.0)
+        self.queued, self.ran = None, ([], 0.0, -1)
         if self.slot:
             self.slot.cancel()
         self._close(self._upto(), "the user, before the stop")
@@ -323,6 +354,8 @@ class TextBrain:
         self.answering = None
         if p.get("ran"):  # their yes: the step ran, and its result comes as a note
             self._close(self._upto(), "the user (their yes to the question)")
+        elif not c.pending and agent.NO.search(grammar.normalize(self._words())) and len(self._words().split()) <= 4:
+            self._close(self._upto(), "the user (their no to the question: dropped)")  # not asked again at once (verify8)
         elif self.turn:
             self._start("final")
 
@@ -344,7 +377,7 @@ class TextBrain:
 
     # --- decisions
 
-    def _start(self, why: str) -> None:
+    def _start(self, why: str, look: bool = False) -> None:
         if self.timer:
             self.timer.cancel()
             self.timer = None
@@ -358,18 +391,18 @@ class TextBrain:
                 return
         self.seq += 1
         self.next_at, self.decided = time.time() + DEBOUNCE_S, words
-        asyncio.create_task(self._decide(self.seq, why))
+        asyncio.create_task(self._decide(self.seq, why, look=look))
 
-    async def _decide(self, seq: int, why: str, retry: bool = False) -> None:
+    async def _decide(self, seq: int, why: str, retry: bool = False, look: bool = False) -> None:
         c = self.ctrl
         if self.interim and c.interim_at > c.final_at and c.heard_all(agent.FINAL_WAIT_S):
             self.interim = ""  # Deepgram drops a final with no words in it ("Uh"): its interim never ends
         snap = Snap(self._words(), self._upto(), not self.interim and not c.talking, time.time())
-        if IMAGE == "look":
+        if IMAGE == "look" and not look:
             jpeg, snap.frame_ts, listed = None, c.pump.latest_capture, await self._listed()
         else:
             (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), self._listed())
-        snap.listed, snap.seq = listed, seq
+        snap.listed, snap.seq, snap.closed = listed, seq, self.closed
         self.calls += 1
         t0 = time.time()
         try:
@@ -440,7 +473,7 @@ class TextBrain:
     async def _apply(self, seq: int, d: dict, snap: Snap) -> None:
         c = self.ctrl
         kind, text = d.get("kind"), (d.get("text") or "").strip()
-        step = kind == "do" and d.get("goal") or kind == "act" and d.get("lines")
+        step = kind == "do" and len((d.get("goal") or "").split()) > 1 or kind == "act" and any(map(str.strip, d.get("lines") or []))
         # The user spoke again since these words (a breath between sentences): they are not all of the request yet.
         # Decided as all of it, "Fill in this form." got made-up values and a submit (t2, t2y, 12-20).
         if not snap.complete or c.speech_onset > snap.at and (c.talking or max(c.final_at, c.interim_at) > snap.at):
@@ -453,10 +486,16 @@ class TextBrain:
             if snap.heard:
                 await self._resume(seq)
         elif step:
+            if (p := c.pending) and snap.heard and snap.at > p["at"]:
+                # Words after the question are more of the request: the held step was decided before them (verify8
+                # v8okay: "Okay." then the email and the track); the new plan reaches it again.
+                c.pending = None
+                self.log("ok_dropped", ok_id=p["ok_id"], heard=snap.heard, why="more of the request")
             if (kept := unasked(d, self._recent_words(snap.heard), snap.listed)) != d:
                 self.log("brain_unasked", step=kind, decided=d, kept=kept)
             if kept:
-                self._queue(kind, kept, snap)
+                self._queue(kind, {**kept, "goal": written(kept["goal"])} if kind == "do" else
+                            {**kept, "lines": [written(line) for line in kept["lines"] if line.strip()]}, snap)
         elif kind == "stop":
             self.queued = None
             self.note("you: stop")
@@ -526,7 +565,8 @@ class TextBrain:
             if not (c.waiting or c.paused or c.held_at):
                 c.fast.resume()  # paused over words that turned out to change nothing
             return
-        if kind == "act" and self.ran[0] == d["lines"] and self.ran[1] > max(time.time() - REPEAT_S, c.input_at):
+        if (kind == "act" and self.ran[0] == d["lines"] and self.ran[2] == snap.closed  # a new utterance runs again (verify8)
+                and self.ran[1] > max(time.time() - REPEAT_S, c.input_at)):
             self.log("brain_repeat", step=kind, what=d["lines"])
             return
         self.step, c.decided_on = self._what(kind, d), snap.frame_ts
@@ -537,10 +577,10 @@ class TextBrain:
             out = await c.act(d["lines"])
             self.note(f"you: act {self.step} → {out}")
             if out.startswith("ok"):
-                self.ran = (d["lines"], time.time())
+                self.ran = (d["lines"], time.time(), snap.closed)
         if c.pending and not c.pending["asked"]:
             await self.ask()
-        elif kind == "act" and out.startswith(("ok", "error", "Cut off", "Not run, bad")):
+        elif kind == "act" and out.startswith(("ok", "error", "Cut off")):  # a broken line is not retried (verify8)
             t = time.time()
             while c.pump.latest_capture <= t and time.time() - t < 1:  # the next decision sees what it did
                 await asyncio.sleep(0.03)
@@ -554,8 +594,15 @@ class TextBrain:
     # --- what the user sees
 
     async def ask(self, again: bool = False) -> None:
-        if p := self.ctrl.pending:  # a stop may have dropped it since
-            await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
+        if not (p := self.ctrl.pending):  # a stop may have dropped it since
+            return
+        if _RISKY.search(p["ask"]) and not asked_risky(self._recent_words(self._words())):
+            # The executor clicked Submit after "Don't submit it" (verify8): a step declined is refused, not asked about.
+            self.ctrl.pending = None
+            self.log("ok_unasked", ok_id=p["ok_id"], ask=p["ask"])
+            self.note(f'the computer held "{p["ask"]}", which the user did not ask for: left out')
+            return
+        await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
 
     async def say(self, text: str) -> None:
         c = self.ctrl

@@ -58,6 +58,12 @@ HOLD_QUIET_S = 0.2
 # "No." 0.5 s "Stop.": after words that may lead into a stop, let go only after this much quiet (verify5: let go
 # between the words 6 of 6, a click in the gap 2 of 6).
 LEAD_IN_QUIET_S = 1.0
+# The mouse moved while the user was mid-sentence: the rest of that sentence is no new request, so the takeover holds
+# until they speak after this much quiet (verify8 v8take: the sentence's next breath released it, then Sky typed).
+TAKEOVER_GAP_S = 1.0
+# A question that comes while the user is still giving the request (they spoke this recently before it): their answer
+# is all they say until this much quiet, so a filler "Okay." before the rest of the dictation is no yes (verify8 v8okay).
+MID_ASK_S = 2.5
 # The computer lets a hold go after 3 s by itself, in case the agent died mid-sentence: while the user talks
 # or has us wait, it is sent again this often.
 HOLD_RENEW_S = 2.0
@@ -196,6 +202,7 @@ class Controller:
     final_at = interim_at = 0.0  # the last final and interim transcript came
     hearing = 0.0  # the computer is held while the user talks since then (0: not held)
     held_since = 0.0  # the last such hold began
+    held_mid = False  # the user took over in the middle of a sentence: its rest does not release the takeover
     hold_heard = ""  # the final transcripts heard during it
     old_final_by = 0.0  # the final of words said before the hold may still come until then
     telling = False  # the hold began in the breath after a words-started request's last words
@@ -280,6 +287,8 @@ class Controller:
             self.quiet_at = at
             return
         gap, self.speech_onset = at - self.quiet_at, at
+        if gap >= TAKEOVER_GAP_S:
+            self.held_mid = False
         busy = (self.fast and self.fast.busy) or self.acting
         if busy and not (self.hearing or self.paused or self.held_at):
             self.hearing = self.held_since = at
@@ -374,6 +383,7 @@ class Controller:
         if self.held_at:
             return
         self.held_at = self.input_at
+        self.held_mid = self.talking or self.input_at - self.quiet_at < TAKEOVER_GAP_S
         was_doing = bool(self.fast and self.fast.busy)
         self.log("held", was_doing=was_doing, acting=self.acting)
         self.doing = None  # its result must not tell Gemini to go on
@@ -484,7 +494,7 @@ class Controller:
     async def _answer(self, p: dict) -> None:
         """Once the user has said all of it: a plain yes runs the held-back step, a no drops it, and
         anything else (a question, "hold on", "later") gets the question once more."""
-        while self.pending is p and not self.heard_all(ANSWER_QUIET_S):
+        while self.pending is p and not self.heard_all(MID_ASK_S if p.get("mid") else ANSWER_QUIET_S):
             await asyncio.sleep(0.05)
         if self.pending is not p:
             return  # a stop, or a new refusal
@@ -538,6 +548,7 @@ class Controller:
             self.speaking_at = self.state_at
             if self.pending and not self.pending["asked"]:
                 self.pending["asked"] = self.state_at  # the first thing Gemini says after the refusal: its question
+                self.pending["mid"] = self.talking or self.state_at - self.quiet_at < MID_ASK_S
         elif state == "listening":
             asyncio.create_task(self._nudge_if_announced(self.state_at))
         elif state == "thinking":
@@ -649,7 +660,7 @@ class Controller:
             return  # a late transcript of words said before the stop must not undo it
         if final and grammar.normalize(text):
             self.paused = False
-        if self.held_at and self.speech_onset > self.held_at and grammar.normalize(text):
+        if self.held_at and self.speech_onset > self.held_at and not self.held_mid and grammar.normalize(text):
             self.log("hold_released", text=text)
             self.held_at = 0.0
         if (self.fast and self.fast.busy and not self.fast.repeat and self.speech_onset > self.last_act_at

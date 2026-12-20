@@ -116,6 +116,7 @@ WAIT = {"kind": "wait"}
 def make(monkeypatch):
     monkeypatch.setattr(text_brain, "DEBOUNCE_S", 0.05)
     monkeypatch.setattr(agent, "ANSWER_QUIET_S", 0.05)
+    monkeypatch.setattr(agent, "MID_ASK_S", 0.05)
     monkeypatch.setattr(agent, "FINAL_WAIT_S", 0.3)
     monkeypatch.setattr(agent, "HOLD_QUIET_S", 0.02)
 
@@ -469,8 +470,8 @@ def test_the_controller_decides_the_answer_to_its_question(make, answer, runs):
     assert lines(comp).count([SUBMIT]) == 1 + runs  # the held try, and the yes's resend
     assert ("Yes, go ahead.", True) not in model.asked
     assert log.kinds("say_assistant") == [{"text": f"Should I {ASK}?"}]
-    if not runs:
-        assert ("No, not yet.", True) in model.asked and c.pending is None
+    if not runs:  # a plain no ends it: the question is not asked again at once (verify8)
+        assert ("No, not yet.", True) not in model.asked and c.pending is None and comp.lines == [f"Should I {ASK}?"]
 
 
 def test_a_line_shows_on_the_page_in_the_harness_order(make):
@@ -549,11 +550,14 @@ def test_only_more_words_of_a_sentence_a_step_started_from_take_no_hold(make, ea
 class Client:
     """genai.Client's aio.models: 404 for the names in missing, a 400 about thinking while the budget is set."""
 
-    def __init__(self, missing=(), no_budget=False, served=("gemini-2.5-flash", "gemini-2.5-flash-lite")):
+    def __init__(self, missing=(), no_budget=False, served=("gemini-2.5-flash", "gemini-2.5-flash-lite"), refuse=()):
         self.calls = []
 
         async def generate_content(model, contents, config):
             self.calls.append(model)
+            if model in refuse:
+                raise text_brain.errors.ClientError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                                                     "message": "Request contains an invalid argument."}})
             if model in missing:
                 raise text_brain.errors.ClientError(404, {"error": {"code": 404, "message": f"{model} is not found",
                                                                      "status": "NOT_FOUND"}})
@@ -602,7 +606,10 @@ def test_thinking_off_by_level_when_the_budget_is_refused(monkeypatch):
     log = Log()
     flash = text_brain.Flash(log, executor=True)
     assert asyncio.run(flash("hello"))["kind"] == "wait"
-    assert flash.configs[0][0].thinking_level == text_brain.types.ThinkingLevel.MINIMAL and log.kinds("text_model_config")
+    assert flash.config_of["gemini-2.5-flash"][0].thinking_level == text_brain.types.ThinkingLevel.MINIMAL
+    calls = len(client.calls)
+    asyncio.run(flash("hello"))
+    assert len(client.calls) == calls + 1 and log.kinds("text_model_config")  # the setting that worked, at once
 
 
 def test_names_that_all_answer_not_found_end_in_an_error_not_a_loop(monkeypatch):
@@ -746,3 +753,143 @@ def test_no_second_look_at_a_step_while_a_newer_decision_is_coming(make):
         await asyncio.sleep(0.2)
     asyncio.run(main())
     assert [kw["why"] for kw in log.kinds("brain_decision")] == ["interim", "final"]
+
+
+# --- verifier 8
+
+def test_a_takeover_mid_sentence_holds_through_the_rest_of_it(make):
+    """v8take: a breath inside the sentence took no hold, moved the onset past the takeover, and the sentence's next
+    words released it; Sky then typed and searched."""
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["open wikipedia.org"]} if heard else WAIT,
+                               executor=False)
+
+    async def main():
+        t = time.time()
+        c.on_voice(True, t - 2)
+        c.brain.early, c.acting = True, True  # Sky's early open runs
+        await words(c, "Open Wikipedia and search for WebRTC", False)
+        c.take_over()  # the user moves the mouse mid-sentence
+        c.acting = False
+        c.on_voice(False, time.time())
+        c.on_voice(True, time.time() + 0.2)  # a breath
+        await words(c, "Open Wikipedia and search for WebRTC, the real time video protocol.", True)
+        await asyncio.sleep(0.1)
+        held = bool(c.held_at)
+        c.on_voice(False, time.time())
+        c.on_voice(True, time.time() + 1.5)  # they speak again
+        await words(c, "Now search Wikipedia for Raspberry Pi.", True)
+        return held, bool(c.held_at)
+    assert asyncio.run(main()) == (True, False)
+    assert comp.acts == []
+
+
+def test_a_filler_okay_while_still_dictating_is_no_yes(make, monkeypatch):
+    """v8okay: the question came while the user was still giving the form; "Okay." then the email and the track."""
+    monkeypatch.setattr(agent, "MID_ASK_S", 0.3)
+    goals = []
+
+    def decide(heard, complete, prompt):
+        if "Email" in heard:
+            goals.append(heard)
+            return {"kind": "do", "goal": 'Type "ada@example.com" into "Email", pick "Training" in "Track" and click "Submit registration"'}
+        return {"kind": "act", "lines": [SUBMIT]} if "Name" in heard else WAIT
+    c, comp, model, log = make(decide)
+
+    async def main():
+        await breath(c, ["Fill in this form and submit it. Name Ada Lovelace."])
+        await asyncio.sleep(0.1)  # asked right after their words
+        await breath(c, ["Okay."])
+        await asyncio.sleep(0.15)  # longer than an answer's quiet, shorter than a mid-request one
+        await breath(c, ["Email ada at example dot com, track Training."])
+        await asyncio.sleep(0.6)
+    asyncio.run(main())
+    assert not [a for a in comp.acts if a.get("ok_id")] and not log.kinds("ok_yes")
+    assert goals and c.fast.goals[-1].startswith('Type "ada@example.com" into "Email"') and log.kinds("ok_dropped")
+
+
+def test_the_same_request_said_again_runs_again(make):
+    """v8next: "Click next." twice, 6 s apart: the second was dropped as a repeat."""
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ['click "Next"']} if heard else WAIT,
+                               executor=False)
+
+    async def main():
+        await breath(c, ["Click next."])
+        await asyncio.sleep(0.15)
+        await breath(c, ["Click next."])
+        await asyncio.sleep(0.15)
+    asyncio.run(main())
+    assert lines(comp) == [['click "Next"'], ['click "Next"']] and not log.kinds("brain_repeat")
+
+
+def test_a_held_step_the_user_declined_is_left_out_not_asked(make):
+    """std3 t2: the executor clicked Submit after "Don't submit it"; the computer held it and Sky asked."""
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        await words(c, "Fill in this form. Name Ada Lovelace. Don't submit it.", True)
+        await asyncio.sleep(0.1)
+        c.pending = {"ok_id": "x", "lines": [SUBMIT], "ask": ASK, "source": "fast", "frame_ts": 0, "at": time.time(),
+                     "asked": 0.0, "heard": "", "tries": 0}
+        c.brain.generate_reply("The executor did part of the goal. " + c.ask_user())
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert comp.lines == [] and c.pending is None and log.kinds("ok_unasked")
+
+
+def test_no_box_nobody_asked_for_and_spoken_emails_written(make):
+    """The dinner box ticked unasked (10 of 31 form runs); "Ada at Example dot com" typed as words (5 of 31)."""
+    from sky import fast
+    assert "never tick, fill or choose a field they did not mention" in text_brain.SYSTEM
+    assert "never tick, fill or pick anything else" in fast.SYSTEM and "never tick" in fast.POINTS
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "do", "goal": 'Type "Ada at Example dot com" into '
+                                                                               '"Email", email Ada at Example dot com'}
+                               if heard else WAIT)
+
+    async def main():
+        await words(c, "Email Ada at Example dot com.", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert c.fast.goals == ['Type "ada@example.com" into "Email", email ada@example.com']
+
+
+def test_after_a_yes_ran_the_brain_looks_at_the_screen(make, monkeypatch):
+    """A submit on the yes the page rejected went by unsaid: whether it took shows only on the screen."""
+    monkeypatch.setattr(text_brain.images, "encode", lambda frame, opts: b"jpeg")
+    c, comp, model, log = make(lambda *a: {"kind": "say", "text": "The form was not sent: the email is not valid."})
+    c.pump.latest, c.pump.latest_capture = object(), 1.0
+
+    async def main():
+        c.brain.generate_reply('The user said yes, so this ran: click "Submit registration" → ok: clicked.')
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert model.calls[0][1] == b"jpeg" and comp.lines == ["The form was not sent: the email is not valid."]
+
+
+def test_a_model_that_refuses_every_setting_gives_way_to_the_next(monkeypatch):
+    """A TTS model 400s on every setting: Sky stayed dead, and each 400 dropped a setting for the whole session."""
+    monkeypatch.setenv("SKY_TEXT_MODEL", "gemini-2.5-flash-preview-tts")
+    client = Client(refuse={"gemini-2.5-flash-preview-tts"})
+    monkeypatch.setattr(text_brain.genai, "Client", lambda **kw: client)
+    log = Log()
+    flash = text_brain.Flash(log, executor=True)
+    assert asyncio.run(flash("hello"))["kind"] == "wait"
+    assert flash.names[0] == "gemini-2.5-flash" and log.kinds("text_model_refused") and len(flash.configs) == 6
+
+
+def test_a_broken_line_or_an_empty_goal_starts_nothing_more(make):
+    """std3 t2: "training" sent 7 times with no new words, then an executor goal of just "Click "."""
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["training"]} if heard
+                               else {"kind": "do", "goal": "Click "})
+
+    async def main():
+        await words(c, "Track training.", True)
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert lines(comp) == [] and c.fast.goals == [] and len(model.asked) == 1
+
+
+@pytest.mark.parametrize("words, asked", [("hold off on submitting", False), ("I'll submit it myself later", False),
+                                          ("send it, not now though", False), ("don't forget to submit it", True),
+                                          ("Fill in this form and submit it.", True), ("Don't submit it.", False)])
+def test_what_counts_as_asking_for_a_submit(words, asked):
+    assert text_brain.asked_risky(words) == asked
