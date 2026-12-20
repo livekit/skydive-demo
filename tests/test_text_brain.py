@@ -682,3 +682,13 @@ def test_a_list_that_comes_late_does_not_hold_the_decision(make):
         await asyncio.sleep(0.35)
     asyncio.run(main())
     assert '#1 link "old"' in model.calls[0][0] and log.kinds("list_late")
+
+
+def test_the_model_never_scrolls_on_half_an_instant_phrase(make):
+    c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ["scroll down 1"]})
+
+    async def main():
+        await words(c, "Scroll", False)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert model.asked == [("Scroll", False)] and comp.acts == []
