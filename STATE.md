@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: phase 4, clicks that land right (Roy 12-20 00:45 PST: 点得准先做). Worker P (pages, tasks, baseline) and worker Q (element list, click by id, icon fallback) in parallel worktrees.
+Now: long run while Roy is out (12-20 00:50 PST). Phase 4 clicks land right (workers P pages/baseline, Q element list/click by id/icon fallback) and phase 5 text brain (worker R) in parallel worktrees.
 Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
 
 ## Plan
@@ -13,6 +13,12 @@ Bars, set before any result (browser mode harness, headless, GPU up; 3 runs each
 - [ ] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q)
 - [ ] Merge, rerun, fresh verifier
 - [ ] Desktop mode check on the same pages when Roy is idle
+Phase 5 (12-20 08:50 UTC, Roy: 换 text model 也做, todo 2): a text brain, SKY_BRAIN=text.
+Bars, set before results: t1 t2 t3 t4 t5 t2y t2n pass as today; speech end -> first action p50 <= 0.8 s (Gemini silent ~1.5 s); in t1/t4 the first action starts before speech end in >= half the runs; an unrelated voice causes 0 actions.
+- [ ] Text brain module + pure tests (worker R)
+- [ ] Live runs by the lead (restart the agent worker with SKY_BRAIN=text), iterate with R
+- [ ] Decide the default brain from the numbers; REPORT
+Deadline (assumed): 12-20 17:00 UTC (09:00 PST); GPU total stays <= $150 (~$95 so far).
 Phase 3 (parked as tracker #51, 12-20 07:00 UTC, Roy's call): Skydive.app, one window, one click.
 - [ ] Native app (Swift/AppKit + WKWebView, built with swiftc from Command Line Tools, ad-hoc signed): launch starts livekit-server, agent, web page, computer (browser or desktop), GPU warm-up; quit stops all it started, GPU included (worker Y)
 - [ ] Tester subagent: real user path (open app, all up, a voice task end to end with a fake mic against the app's backend, quit leaves nothing running, GPU stopped)

@@ -72,3 +72,5 @@
 - 08:24 UTC lead: Roy's run.sh desktop: 'screen capture stopped: Failed to find any displays or windows to capture' right after start, agent blind. Fix 51c78a1: capture restarts every 1 s up to 30 tries after a system stop (not while closing). Full pytest on main after merge: see below.
   pytest: 552 passed, 2 skipped
 - 08:31 UTC lead: Roy ranked the todos; 1 = clicks land right, 2 = text model + act while listening (I had left the text model out; added). Phase 4 started with bars in STATE. GPU (re)started, 300 min cap.
+  GPU about to hit its 60 min cap at 08:33; restarted with MINUTES=300 for phase 4.
+- 08:33 UTC lead: Roy: do the text model too, long run while he is out. Worker R (text brain) started; P and Q running. Keep-awake held.
