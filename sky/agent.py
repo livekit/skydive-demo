@@ -209,6 +209,7 @@ class Controller:
     more_words = False  # its words turned out to be more of that request
     waiting = False  # the user asked to wait ("Hold on."): the executor and the computer do until they say more
     words_goal_at = 0.0  # a repeating goal started from the user's words, not yet taken up by Gemini
+    desktop = False  # the computer is the Mac's desktop, not a browser of its own
     state = ""
 
     def __init__(self, ctx: JobContext, log: EventLog, pump: ScreenPump) -> None:
@@ -866,6 +867,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     def on_track(track: rtc.Track, pub: rtc.RemoteTrackPublication, p: rtc.RemoteParticipant) -> None:
         if p.identity == COMPUTER and pub.source == rtc.TrackSource.SOURCE_SCREENSHARE:
+            ctrl.desktop = p.attributes.get("backend") == "desktop"
             if fast:
                 fast.points = p.attributes.get("backend") == "desktop"
             asyncio.create_task(_read_screen(track, pump, fast))
