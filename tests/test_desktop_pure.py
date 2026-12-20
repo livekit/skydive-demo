@@ -931,3 +931,29 @@ def test_a_label_matches_exactly_or_at_the_start(label, found):
             d.match_element(nodes, label, [[0, 0, 1000, 800]])
     else:
         assert d.match_element(nodes, label, [[0, 0, 1000, 800]])["title"] == found
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_capture_restarts_after_the_system_stops_it(monkeypatch, closing):
+    b = d.DesktopBackend()
+    tries = []
+
+    async def start():
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("Failed to find any displays or windows to capture")
+        b._capture_stopped = False
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(b, "_start_capture", start)
+    monkeypatch.setattr(d.asyncio, "sleep", lambda s: real_sleep(0))
+
+    async def main():
+        b._loop = asyncio.get_running_loop()
+        b._closing = closing
+        b._on_capture_stopped()
+        for _ in range(20):
+            await real_sleep(0)
+
+    asyncio.run(main())
+    assert (len(tries), b._capture_stopped) == ((0, True) if closing else (3, False))

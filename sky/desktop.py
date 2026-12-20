@@ -536,6 +536,9 @@ _MOVES = {Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDragged, Q.kCGEventRightMouse
 _TAP_EVENTS = _MOVES | {Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCGEventOtherMouseDown, Q.kCGEventKeyDown}
 
 
+RESTART_TRIES = 30
+
+
 class DesktopBackend:
     """Backend for the real Mac: the display under the pointer at construction time.
 
@@ -557,7 +560,7 @@ class DesktopBackend:
         self._esc = DoublePress()
         self._last_move = 0.0
         self._latest = None
-        self._capture_stopped = False
+        self._capture_stopped = self._closing = False
         self._sample_at = time.time()  # the last sample of any status from ScreenCaptureKit
         self._stall_logged = False
         self._fresh = asyncio.Event()
@@ -573,6 +576,11 @@ class DesktopBackend:
         if self.only_pid:
             _web_ax_on(AS.AXUIElementCreateApplication(self.only_pid))
 
+        await self._start_capture()
+        self._pump_task = self._loop.create_task(self._pump(on_frame))
+        self._start_tap()
+
+    async def _start_capture(self) -> None:
         content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
         display = next(d for d in content.displays() if d.displayID() == self.display_id)
         cfg = SCK.SCStreamConfiguration.alloc().init()
@@ -590,8 +598,7 @@ class DesktopBackend:
         if not ok:
             raise RuntimeError(f"cannot add stream output: {err}")
         await _completion(self._stream.startCaptureWithCompletionHandler_)
-        self._pump_task = self._loop.create_task(self._pump(on_frame))
-        self._start_tap()
+        self._capture_stopped = False
 
     def _on_sample(self, sample) -> None:
         # Runs on a ScreenCaptureKit queue. Idle frames (nothing changed) carry no image.
@@ -607,6 +614,22 @@ class DesktopBackend:
 
     def _on_capture_stopped(self) -> None:
         self._capture_stopped = True
+        self._loop.call_soon_threadsafe(lambda: self._tasks.add(self._loop.create_task(self._restart_capture())))
+
+    async def _restart_capture(self) -> None:
+        # The system stops capture now and then ("Failed to find any displays or windows to capture" right
+        # after start, Roy 12-20): start it again, or the agent works on blind.
+        for _ in range(RESTART_TRIES):
+            await asyncio.sleep(1)
+            if self._closing:
+                return
+            try:
+                await self._start_capture()
+            except (RuntimeError, StopIteration) as e:
+                log.warning("screen capture restart failed: %s", e)
+                continue
+            log.warning("screen capture restarted")
+            return
 
     def _on_capture(self, img: Image.Image, ts: float) -> None:
         self._latest = (img, ts)
@@ -900,6 +923,7 @@ class DesktopBackend:
         return {"app": app, "title": title, "pointer": [round(x), round(y)]}
 
     async def close(self) -> None:
+        self._closing = True
         if self._tap is not None:
             Q.CGEventTapEnable(self._tap, False)
             Q.CFMachPortInvalidate(self._tap)
