@@ -1,6 +1,6 @@
-# #47 LiveKit Skydive demo: done
-Now: done. REPORT.md is final; desktop series ended at 03:00 UTC without a run (screen locked all night); GPU stopped (02:56 UTC).
-Next for you: nothing required. Optional: unlock the Mac and tell me, so the desktop series can run once (REPORT.md 等你 #1).
+# #47 LiveKit Skydive demo: running
+Now: desktop series rerun (Roy said try it, 03:32 UTC), deadline 08:00 UTC; waits for the Mac unlocked and Roy idle >= 300 s. GPU H100 starting (MINUTES=180).
+Next for you: leave the Mac alone (don't touch, don't lock); the series starts 5 min after your last input and stops if you touch it.
 
 ## Plan
 Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their reports, until 2026-12-20 04:25 UTC): wire the fast executor into the agent, latency panel on the page, delegation scene (Claude Code), desktop mode and Cloud/phone once Roy's two prepared items are done, then a fresh verifier and REPORT.
@@ -66,6 +66,7 @@ Phase 1 (until ~09:30 UTC): workers A, B, C as below. Phase 2 (after their repor
 - (done 03:04 UTC) 1Password approval.
 
 ## Running jobs and resources
+- 03:32 UTC desktop series pid in out/desktop/series/pid (deadline 08:00, reflex t7 after t4), caffeinate -i on it; stop: `kill $(cat out/desktop/series/pid)`. Modal H100 via fast_up.sh MINUTES=180 (log out/fast/up-0332.log); stop: scripts/fast_down.sh. Keep-awake held (session_idle).
 - Nothing paid is running. Modal skydive app stopped 02:56 UTC; the cache volume skydive-fast-cache (~90 GB) stays until Roy approves deleting it.
 - Left running on purpose for the next `./run.sh browser`: local livekit-server --dev on :7880 (`pkill -f 'livekit-server --dev'`) and the agent worker (`pkill -f sky.agent`).
 - Desktop series ended 03:00 UTC, no batch ran; rerun: edit DEADLINE in out/desktop/series/run_series.sh, then `nohup bash out/desktop/series/run_series.sh &`.
