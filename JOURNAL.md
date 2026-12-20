@@ -75,3 +75,4 @@
   GPU about to hit its 60 min cap at 08:33; restarted with MINUTES=300 for phase 4.
 - 08:33 UTC lead: Roy: do the text model too, long run while he is out. Worker R (text brain) started; P and Q running. Keep-awake held.
 - 08:39 UTC lead: Roy asked which non-voice model fits (smart enough, fast). Plan: compare Gemini Flash, Claude Haiku 5.5, and Holo itself as the brain on the harness. Roy stored the Anthropic key in the keychain (sky-demo-anthropic); the start script now exports it when present. Decision 38: no new pip package for Claude, plain HTTP with aiohttp.
+- 08:40 UTC lead: Roy: skip Haiku for now to save tokens, Gemini Flash first. Reverted the Anthropic key export (the key stays in his keychain, unused).
