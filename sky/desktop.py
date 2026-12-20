@@ -437,6 +437,9 @@ def _is_browser(pid: int) -> bool:
     return any("http" in (t.get("CFBundleURLSchemes") or []) for t in types)
 
 
+PAGE_AX_WAIT_S = 1.5
+
+
 def _web_ax_on(app) -> None:
     # Chromium and Electron build their web accessibility tree only after a client asks for it:
     # Electron on AXManualAccessibility, Chrome on what VoiceOver sets. Chrome for Testing 161 left
@@ -450,7 +453,17 @@ def _find(label: str) -> dict:
     _web_ax_on(app)
     roots = [r for r in (window, _ax(app, "AXMenuBar")) if r is not None]
     rects = [f for f in (_ax_node(r).get("frame") for r in roots) if f]
-    return match_element(bfs(roots, _ax_node), label, rects)
+    deadline = time.monotonic() + PAGE_AX_WAIT_S
+    while True:
+        roles = set()
+        try:
+            return match_element((roles.add(n.get("role")) or n for n in bfs(roots, _ax_node)), label, rects)
+        except ValueError:
+            # Chrome builds a page's tree a moment after it is first asked for (12-20, Roy's Calendar:
+            # only the browser's own labels on the first try, "Next week" found 50 s later).
+            if "AXWebArea" in roles or time.monotonic() > deadline or not _is_browser(_frontmost_pid()):
+                raise
+            time.sleep(0.25)
 
 
 def _chain(el) -> tuple[list[dict], str | None]:

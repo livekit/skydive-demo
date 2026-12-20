@@ -887,3 +887,34 @@ def test_open_in_a_browser_leaves_the_voice_page_alone(quiet, monkeypatch, title
     monkeypatch.setattr(d, "_ax", lambda el, attr: object() if attr == "AXFocusedWindow" else title)
     asyncio.run(quiet.execute(parse_line("open wikipedia.org")))
     assert pressed[:2] == ["cmd+t", "cmd+l"] if new_tab else pressed[0] == "cmd+l" and "cmd+t" not in pressed
+
+
+def _tree(monkeypatch, trees, browser=True):
+    """_find over a window whose tree is trees[0] on the first walk, trees[1] on the next, ..."""
+    walks = iter(trees)
+    monkeypatch.setattr(d, "_frontmost", lambda: ("app", "Chrome", "window"))
+    monkeypatch.setattr(d, "_frontmost_pid", lambda: 42)
+    monkeypatch.setattr(d, "_is_browser", lambda pid: browser)
+    monkeypatch.setattr(d, "_web_ax_on", lambda app: None)
+    monkeypatch.setattr(d, "_ax", lambda el, attr: None)
+    monkeypatch.setattr(d, "_ax_node", lambda el: {"role": "AXWindow", "frame": [0, 0, 1000, 800], "children": []})
+    monkeypatch.setattr(d, "bfs", lambda roots, expand: iter(next(walks)))
+    monkeypatch.setattr(d.time, "sleep", lambda s: None)
+
+
+CHROME_ONLY = [{"role": "AXButton", "title": "New Tab", "frame": [10, 10, 20, 20], "children": []}]
+NEXT_WEEK = {"role": "AXButton", "title": "Next week", "frame": [400, 140, 20, 20], "children": []}
+PAGE = CHROME_ONLY + [{"role": "AXWebArea", "title": "Calendar", "frame": [0, 100, 1000, 700], "children": [1]}]
+
+
+def test_a_label_on_a_browser_page_waits_for_the_page_tree(monkeypatch):
+    _tree(monkeypatch, [CHROME_ONLY, CHROME_ONLY, PAGE + [NEXT_WEEK]])
+    assert d._find("Next week")["title"] == "Next week"
+
+
+@pytest.mark.parametrize("trees, browser", [([PAGE, PAGE + [NEXT_WEEK]], True),  # the page is there: no such label
+                                            ([CHROME_ONLY, CHROME_ONLY + [NEXT_WEEK]], False)])  # no browser
+def test_a_missing_label_fails_at_once_when_no_page_tree_is_coming(monkeypatch, trees, browser):
+    _tree(monkeypatch, trees, browser)
+    with pytest.raises(ValueError, match="no element labeled"):
+        d._find("Next week")
