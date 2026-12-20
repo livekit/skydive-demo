@@ -181,12 +181,14 @@ def test_acts_on_words_still_being_spoken(make):
     assert log.kinds("do") and lines(comp) == [["open wikipedia.org"]]
 
 
-@pytest.mark.parametrize("step, first", [(['click "Search"', 'type "{}"'], 'click "Search"'),
-                                         (['type "{}" into #3'], "click #3")])
-def test_typing_waits_for_the_last_words_and_the_field_is_clicked_meanwhile(make, step, first):
+@pytest.mark.parametrize("step, role, first", [(['click "Search"', 'type "{}"'], "combobox", ['click "Search"']),
+                                               (['type "{}" into #3'], "field", ["click #3"]),
+                                               (['click #3', 'type "{}"'], "button", None)])
+def test_typing_waits_for_the_last_words_and_only_a_field_is_clicked_meanwhile(make, step, role, first):
     def decide(heard, complete, prompt):
-        return {"kind": "act", "lines": [line.format(heard.split()[-1]) for line in step]}
+        return {"kind": "act", "lines": [line.format(heard.split()[-1]) for line in step]} if heard else WAIT
     c, comp, model, log = make(decide, executor=False)
+    comp.listed = f'#3 {role} "Search" 500,40'
 
     async def main():
         await words(c, "Search for Web", False)
@@ -195,8 +197,8 @@ def test_typing_waits_for_the_last_words_and_the_field_is_clicked_meanwhile(make
         await words(c, "Search for WebRTC", True)
         await asyncio.sleep(0.15)
         return early
-    assert asyncio.run(main()) == [[first]]
-    assert lines(comp)[1] == [line.format("WebRTC") for line in step]
+    assert asyncio.run(main()) == ([first] if first else [])  # a button may submit: "Search" alone searched for nothing
+    assert lines(comp)[-1] == [line.format("WebRTC") for line in step]
 
 
 def test_interims_are_throttled_and_the_same_words_not_decided_twice(make):
@@ -694,3 +696,53 @@ def test_the_model_never_scrolls_on_half_an_instant_phrase(make):
         await asyncio.sleep(0.1)
     asyncio.run(main())
     assert model.asked == [("Scroll", False)] and comp.acts == []
+
+
+def test_a_breath_between_sentences_is_not_the_end_of_the_request(make):
+    """t2, 12-20: "Fill in this form." decided as all of it got made-up values and a submit."""
+    def decide(heard, complete, prompt):
+        if "Track" in heard:
+            return {"kind": "do", "goal": 'Type "Ada Lovelace" into "Full name" and pick "Training" in "Track"'}
+        return {"kind": "do", "goal": "Fill in the form with placeholder details"}
+    c, comp, model, log = make(decide)
+    model.delay = 0.1
+
+    async def main():
+        await words(c, "Fill in this form.", True)
+        await asyncio.sleep(0.03)
+        c.on_voice(True, time.time())  # the next sentence starts before the decision is back
+        await words(c, "Name Ada Lovelace", False)
+        await asyncio.sleep(0.2)
+        before = list(c.fast.goals)
+        await words(c, "Name Ada Lovelace. Track training.", True)
+        c.on_voice(False, time.time())
+        await asyncio.sleep(0.2)
+        return before
+    assert asyncio.run(main()) == []
+    assert c.fast.goals == ['Type "Ada Lovelace" into "Full name" and pick "Training" in "Track"']
+
+
+@pytest.mark.parametrize("said, kept", [("Fill in this form. Don't submit it.", False),
+                                        ("Fill in this form and submit it.", True)])
+def test_a_submit_the_user_did_not_ask_for_is_left_out(make, said, kept):
+    goal = 'Type "Ada" into "Full name", and click "Submit registration"'
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "do", "goal": goal} if heard else WAIT)
+
+    async def main():
+        await words(c, said, True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert c.fast.goals == [goal if kept else 'Type "Ada" into "Full name". Do not submit or send anything.']
+
+
+def test_no_second_look_at_a_step_while_a_newer_decision_is_coming(make):
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["open wikipedia.org"]}
+                               if heard == "Open Wikipedia" else WAIT, delay=0.05)
+
+    async def main():
+        await words(c, "Open Wikipedia", False)
+        await asyncio.sleep(0.04)  # the open runs
+        await words(c, "Open Wikipedia and search for WebRTC.", True)
+        await asyncio.sleep(0.2)
+    asyncio.run(main())
+    assert [kw["why"] for kw in log.kinds("brain_decision")] == ["interim", "final"]

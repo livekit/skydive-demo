@@ -37,8 +37,12 @@ CONTINUES = 12  # decisions on results alone, with no new words, before the brai
 REPEAT_S = 15.0  # act lines that ran are not run again within this long; a do goal that runs is kept
 # A breath inside a request whose first step already runs is no new utterance: a hold would cut that step off.
 MID_REQUEST_S = 1.5
-# What words still being spoken may start: scrolling, back and forward said alone are the instant route's (t3)
-EARLY = {"open", "click", "wait"}
+FIELDS = {"field", "textbox", "searchbox", "combobox"}  # clicking one only puts the cursor there
+# Steps the computer would ask about: one the user did not ask for in their words is left out of the model's step
+# (t2, 12-20: "Fill in this form" became "...and submit registration", and the computer asked about it).
+RISKY = r"submit|send|buy|pay|order|purchase|checkout|book|post|delete|trash|donate|merge|register|sign up|confirm"
+_RISKY = re.compile(rf"\b({RISKY})", re.I)
+_NOT_RISKY = re.compile(rf"\b(don'?t|do not|never|not|no|without)\W+(\w+\W+){{0,3}}?({RISKY})", re.I)
 TRANSCRIPTION = "lk.transcription"
 NOTE_CHARS = 300  # a timeline entry's length: each one is read again by every decision
 LIST_S = 0.25  # the element list's wait: a page still loading answers late, and the last list serves meanwhile
@@ -69,13 +73,15 @@ While the user is still speaking: once the words are clearly a request to Sky an
 
 Rules:
 - A named website: open it and use its own search box. No search engine unless asked.
+- Type only what the user said: never make up a name, an email or any other value. While some are missing, wait for them.
+- The transcript comes from speech recognition and may spell a name or a product as common words: use what the user most likely meant.
 - "Scroll down/up", "go back/forward", "page down/up" and "stop" said alone run by themselves: wait.
 - The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; if the answer was neither, answer it in a few words and end with the same question.
 - After a step: if the request is not done, give the next step; once the screen shows what was asked, wait.
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
-DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step when the user asked for it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one.
+DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one.
 """
 
 
@@ -88,17 +94,33 @@ def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed:
                      + (["The screenshot:"] if image else []))
 
 
-def early(lines: list[str]) -> list[str]:
-    """The lines words still being spoken may start: opens and clicks up to the first other line. For
-    'type "Ada" into #1' the click on #1; the text waits for the last words (3.1-flash-lite typed early, 12-20 probe)."""
-    out = []
-    for line in lines:
-        if m := re.fullmatch(r'\s*type\s+".*"\s+into\s+(.+?)\s*', line):
-            return out + [f"click {m[1]}"]
-        if line.split(" ", 1)[0].lower() not in EARLY:
-            break
-        out.append(line)
-    return out
+def early(lines: list[str], listed: str) -> list[str]:
+    """The one line words still being spoken may start: an open, or a click that puts the cursor in a field of the
+    list; for 'type "Ada" into #1' its click, the text waiting for the last words (3.1-flash-lite typed early, 12-20
+    probe). Nothing after it: an id read before an open names nothing on the next page, and a button may submit
+    ("Search" alone clicked Wikipedia's search button, tignore 12-20)."""
+    fields = {k for m in re.finditer(r'^#(\d+) (\S+)(?: "([^"]*)")?', listed, re.M) if m[2] in FIELDS
+              for k in (f"#{m[1]}", f'"{(m[3] or "").lower()}"')}
+    line = lines[0].strip()
+    if m := re.fullmatch(r'type\s+".*"\s+into\s+(.+)', line):
+        line = f"click {m[1]}"
+    verb, _, target = line.partition(" ")
+    return [line] if verb == "open" or verb == "click" and target.lower() in fields else []
+
+
+def unasked(d: dict, words: str, listed: str) -> dict | None:
+    """The step without what the user did not ask for (a submit, send, buy, delete...), or None when nothing is left."""
+    if _RISKY.search(_NOT_RISKY.sub(" ", words)):
+        return d
+    if "goal" in d and d["goal"]:
+        if not _RISKY.search(d["goal"]):
+            return d
+        kept = [c for c in re.split(r",?\s+(?:and|then)\s+|[,;]\s+|\.\s+", d["goal"]) if c and not _RISKY.search(c)]
+        return {**d, "goal": ", ".join(kept) + ". Do not submit or send anything."} if kept else None
+    names = {f"#{m[1]}": m[2] for m in re.finditer(r'^#(\d+) \S+ "([^"]*)"', listed, re.M)}
+    kept = [line for line in d["lines"] if not (line.startswith("click") and _RISKY.search(
+        names.get(line.split(" ", 1)[-1].strip(), line)))]
+    return {**d, "lines": kept} if kept else None
 
 
 def schema(executor: bool) -> dict:
@@ -159,7 +181,7 @@ class Flash:
                 continue
             d = json.loads(r.text)
             u = r.usage_metadata
-            d["usage"] = u and [u.prompt_token_count, u.thoughts_token_count, u.candidates_token_count]
+            d["usage"] = u and [u.prompt_token_count, u.thoughts_token_count or 0, u.candidates_token_count]
             return d
 
     async def _next_model(self, missing: str) -> None:
@@ -194,6 +216,8 @@ class Snap:
     complete: bool  # the user was not in the middle of speaking
     at: float
     frame_ts: float = 0.0
+    listed: str = ""  # the element list the decision read
+    seq: int = 0
 
 
 class TextController(agent.Controller):
@@ -345,6 +369,7 @@ class TextBrain:
             jpeg, snap.frame_ts, listed = None, c.pump.latest_capture, await self._listed()
         else:
             (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), self._listed())
+        snap.listed, snap.seq = listed, seq
         self.calls += 1
         t0 = time.time()
         try:
@@ -416,8 +441,10 @@ class TextBrain:
         c = self.ctrl
         kind, text = d.get("kind"), (d.get("text") or "").strip()
         step = kind == "do" and d.get("goal") or kind == "act" and d.get("lines")
-        if not snap.complete:
-            if kind == "act" and step and (lines := early(d["lines"])):
+        # The user spoke again since these words (a breath between sentences): they are not all of the request yet.
+        # Decided as all of it, "Fill in this form." got made-up values and a submit (t2, t2y, 12-20).
+        if not snap.complete or c.speech_onset > snap.at and (c.talking or max(c.final_at, c.interim_at) > snap.at):
+            if kind == "act" and step and (lines := early(d["lines"], snap.listed)):
                 self.early = True
                 self._queue(kind, {**d, "lines": lines}, snap)
             return
@@ -426,7 +453,10 @@ class TextBrain:
             if snap.heard:
                 await self._resume(seq)
         elif step:
-            self._queue(kind, d, snap)
+            if (kept := unasked(d, self._recent_words(snap.heard), snap.listed)) != d:
+                self.log("brain_unasked", step=kind, decided=d, kept=kept)
+            if kept:
+                self._queue(kind, kept, snap)
         elif kind == "stop":
             self.queued = None
             self.note("you: stop")
@@ -440,6 +470,11 @@ class TextBrain:
             await self.say(text)
         if c.pending and not c.pending["asked"]:
             await self.ask()
+
+    def _recent_words(self, heard: str) -> str:
+        """What the user said for this request: the open turn and what they said in the last half minute."""
+        now = time.time()
+        return " ".join([what for t, what in self.timeline if what.startswith("the user") and now - t < 30] + [heard])
 
     async def _resume(self, seq: int) -> None:
         """Words that change nothing: the one-off goal the executor paused over them goes on now, not RESUME_S later."""
@@ -471,7 +506,7 @@ class TextBrain:
                 self.log("brain_dropped", step=kind, why="the user took over after it was decided")
                 continue
             try:
-                await self._execute(kind, d, snap.frame_ts)
+                await self._execute(kind, d, snap)
             except Exception as e:  # a computer gone for a moment (a page reload) must not end the brain's steps
                 self.log("brain_step_failed", error=repr(e))
                 self.note(f"you: {kind} {self._what(kind, d)} → failed: {e!r}")
@@ -484,7 +519,7 @@ class TextBrain:
             return False
         return not c.waiting or snap.complete and snap.upto == self._upto()
 
-    async def _execute(self, kind: str, d: dict, frame_ts: float) -> None:
+    async def _execute(self, kind: str, d: dict, snap: Snap) -> None:
         c = self.ctrl
         if kind == "do" and c.fast and c.fast.busy and c.fast.goal == d["goal"]:
             self.log("brain_repeat", step=kind, what=d["goal"])
@@ -494,7 +529,7 @@ class TextBrain:
         if kind == "act" and self.ran[0] == d["lines"] and self.ran[1] > max(time.time() - REPEAT_S, c.input_at):
             self.log("brain_repeat", step=kind, what=d["lines"])
             return
-        self.step, c.decided_on = self._what(kind, d), frame_ts
+        self.step, c.decided_on = self._what(kind, d), snap.frame_ts
         if kind == "do":
             out = await c.do(d["goal"], bool(d.get("until_stopped")))
             self.note(f"you: do {self.step}" + ("" if out == agent.DO_STARTED else f" → {out}"))
@@ -509,7 +544,7 @@ class TextBrain:
             t = time.time()
             while c.pump.latest_capture <= t and time.time() - t < 1:  # the next decision sees what it did
                 await asyncio.sleep(0.03)
-            if not self.queued:
+            if not self.queued and self.seq == snap.seq:  # a newer decision takes the result into account itself
                 self._start("result")
 
     @staticmethod
