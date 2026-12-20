@@ -49,11 +49,12 @@ class AskAgain(Exception):
     """The user's yes came, but nothing may run on it now: they are asked again, and their next yes counts."""
 
 
-def token(identity: str, room: str) -> str:
+def token(identity: str, room: str, attributes: dict[str, str] | None = None) -> str:
     return (
         api.AccessToken(os.environ.get("LIVEKIT_API_KEY", "devkey"), os.environ.get("LIVEKIT_API_SECRET", "secret"))
         .with_identity(identity)
         .with_grants(api.VideoGrants(room_join=True, room=room))
+        .with_attributes(attributes or {})
         .to_jwt()
     )
 
@@ -92,7 +93,7 @@ class Computer:
         self._sent: deque[tuple[float, np.ndarray]] = deque()  # (capture ts, half-size grey) of frames sent
 
     async def start(self, url: str, with_mic: bool) -> None:
-        await self.room.connect(url, token("computer", self.room_name))
+        await self.room.connect(url, token("computer", self.room_name, {"backend": self.backend.kind}))
         self.video = rtc.VideoSource(1280, 840)
         track = rtc.LocalVideoTrack.create_video_track("screen", self.video)
         opts = rtc.TrackPublishOptions(

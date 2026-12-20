@@ -46,6 +46,14 @@ scroll down          also: scroll up
 open wikipedia.org   go straight to a website
 wait                 nothing to do on this screen yet; a loading spinner is never a target
 done                 the goal is reached. Never submit or send anything the goal does not ask for."""
+# On a desktop a label is looked up through accessibility, which lags a page that changes fast (T7: none of
+# the page's labels for its first 6 s, 4 targets missed) and costs ~20 ms more than a point: a repeating
+# goal there clicks by points only.
+POINTS = SYSTEM.replace("""click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
+click "Training"     picks the option "Training" in a dropdown, without opening it
+click X Y            click the point X/1000 across and Y/1000 down the screenshot, for things without text""",
+                        "click X Y            click the point X/1000 across and Y/1000 down the screenshot, "
+                        "at the middle of what to click")
 
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
@@ -233,6 +241,7 @@ class FastExecutor:
         self._go = asyncio.Event()  # cleared while the user talks (pause)
         self._go.set()
         self.repeat = False
+        self.points = False  # the computer is a desktop (sky/desktop.py)
         self.goal = ""
         self.http: aiohttp.ClientSession | None = None
 
@@ -367,7 +376,8 @@ class FastExecutor:
             jpeg = await asyncio.to_thread(to_jpeg, frame)
             # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
             # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
-            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model))
+            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model,
+                                            system=POINTS if repeat and self.points else SYSTEM))
             if repeat and not dropped:
                 # A target that came while the model looked at an older frame waited for its answer, ~110 ms
                 # (T7: the 300 ms runs). The look at a newer frame that shows a change starts at once; the

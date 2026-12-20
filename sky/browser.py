@@ -461,6 +461,8 @@ def _font(size: int) -> ImageFont.ImageFont:
 
 
 class BrowserBackend:
+    kind = "browser"
+
     def __init__(self, *, headless: bool, start_url: str, record_dir: str | None = None) -> None:
         self.headless = headless
         self.start_url = start_url

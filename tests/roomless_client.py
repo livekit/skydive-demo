@@ -31,6 +31,8 @@ class Room:
 
 
 class Backend:
+    kind = "browser"
+
     async def start(self, on_frame, on_user_input):
         pass
 
