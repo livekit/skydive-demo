@@ -1,9 +1,9 @@
-# #47 LiveKit Skydive demo: running
-Now: phase 3, a one-stop native Mac app (Roy 22:10 PST: 'not shell scripts stitched together, one-stop, full version'). Worker Y builds it in a worktree.
-Next for you: nothing now. Later, once: allow the microphone and the three desktop permissions for Skydive.app.
+# #47 LiveKit Skydive demo: done
+Now: done. Roy is trying browser mode himself. The one-stop app (phase 3) is parked as tracker #51 at his word (23:00 PST); worker Y was stopped before committing.
+Next for you: restart ./run.sh browser to get the reopen fix (2d8d288).
 
 ## Plan
-Phase 3 (from 12-20 06:10 UTC): Skydive.app, one window, one click.
+Phase 3 (parked as tracker #51, 12-20 07:00 UTC, Roy's call): Skydive.app, one window, one click.
 - [ ] Native app (Swift/AppKit + WKWebView, built with swiftc from Command Line Tools, ad-hoc signed): launch starts livekit-server, agent, web page, computer (browser or desktop), GPU warm-up; quit stops all it started, GPU included (worker Y)
 - [ ] Tester subagent: real user path (open app, all up, a voice task end to end with a fake mic against the app's backend, quit leaves nothing running, GPU stopped)
 - [ ] Desktop mode inside the app: Roy grants the 3 permissions to Skydive.app once, then a live check
