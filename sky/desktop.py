@@ -28,7 +28,7 @@ from CoreMedia import CMSampleBufferGetImageBuffer, CMSampleBufferGetSampleAttac
 from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
-from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, fold
+from .backend import RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, fold, icon_risk, named
 from .protocol import Command
 
 log = logging.getLogger(__name__)
@@ -288,7 +288,8 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
         visible = bool(frame) and frame[2] > 0 and frame[3] > 0 and any(_contains(r, center(frame)) for r in visible_rects)
         if visible:
             seen.setdefault(_norm(texts[0]), texts[0])
-        normed = [_norm(t) for t in texts]
+        # Each label also less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications".
+        normed = [u for t in texts for u in (_norm(t), re.sub(r"^(?:[\W_]+|\d+[)\s]+)+", "", _norm(t)))]
         exact = want in normed
         # Short of an exact label, only one that starts with it: "Next" is "Next week", but "Day" was
         # "Today, Sunday" and "Month" was "Previous month" (12-20, Roy's Calendar).
@@ -331,7 +332,7 @@ def list_elements(nodes, window: tuple) -> list[dict]:
         frame = node.get("frame")
         if node.get("role") not in LISTED or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
             continue
-        it = {**describe(node), "box": frame}
+        it = {**describe(node), "box": frame, "node": node.get("el")}
         if not any(_contains(o["box"], center(frame)) and (not it["name"] or o["name"] == it["name"]) for o in out):
             out.append(it)
     return out
@@ -595,7 +596,7 @@ class DesktopBackend:
         # A hung app would otherwise block each accessibility call for 6 s.
         AS.AXUIElementSetMessagingTimeout(AS.AXUIElementCreateSystemWide(), 1.0)
         self._esc = DoublePress()
-        self._last_move = 0.0
+        self._last_move = self._moved_at = 0.0
         self._latest = None
         self._capture_stopped = self._closing = False
         self._sample_at = time.time()  # the last sample of any status from ScreenCaptureKit
@@ -776,7 +777,17 @@ class DesktopBackend:
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
         self._mouse(Q.kCGEventMouseMoved, x, y)
+        self._moved_at = time.time()
         await asyncio.sleep(0.015)
+
+    async def _shown(self) -> Image.Image | None:
+        """The screen once the pointer's move has painted (an icon that shows on hover): the first capture from 50 ms
+        after it, or else the newest after 0.15 s, which is current, as a capture comes only when the screen changes."""
+        for _ in range(10):
+            if not self._latest or self._latest[1] >= self._moved_at + 0.05:
+                break
+            await asyncio.sleep(0.015)
+        return self._latest and self._latest[0]
 
     def _button(self, x: float, y: float, n: int) -> None:
         self._mouse(Q.kCGEventLeftMouseDown, x, y, n)
@@ -883,6 +894,7 @@ class DesktopBackend:
                 # press. The user's yes covers one press.
                 await self._confine((x, y))
                 await self._move(x, y)
+                reading = None
                 for n in range(1, count + 1):
                     await self._confine((x, y))
                     chain, off, page = await _ax_lookup(_chain_at, x, y) or (None, None, False)
@@ -891,22 +903,31 @@ class DesktopBackend:
                     if off and cmd.source == "fast":
                         raise ValueError(off)
                     if n == 1 and cmd.expect and not any(
-                            describe(node) == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
+                            {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
                                 screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
                             for node in chain or []):
                         raise ValueError(f'nothing clicked: #{cmd.ref} ({cmd.expect["role"]} "{cmd.expect["name"]}") is no '
                                          "longer there; use the newest list")
-                    named = next((describe(node)["name"] for node in chain or [] if node.get("role") in LISTED), "")
-                    risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
-                    if not risk and not named:  # no name: its words and looks decide, read once and not on the user's yes
-                        icon = any(node.get("role") in LISTED or node.get("role") == "AXImage" for node in chain)
-                        reading = n == 1 and icon and not allow and await self.read_icon(
-                            *screen_to_frame(x, y, self.display, self.frame_size))
-                        risk = described_risk(cmd.desc) or (described_risk(reading) and (
-                            f'click the icon with no name at ({x:.0f}, {y:.0f}), which looks like "{reading}"'))
-                    if risk and risk != allow:
-                        raise NeedsOK(risk)
-                    allow = None if risk else allow
+                    landed = next((node for node in chain or [] if node.get("role") in LISTED), None)
+                    target = (landed or (chain or [{}])[0]).get("el"), screen_to_frame(x, y, self.display, self.frame_size)
+                    if n == 1 and not allow:
+                        self.held(*target)
+                    key = risk = click_risk(chain) if chain else f"click {what}, where accessibility cannot tell what is there"
+                    if not risk and not named(describe(landed)["name"] if landed else ""):
+                        # No name: its words and looks decide, read once and not on the user's yes.
+                        key = "click the icon with no name"
+                        if key != allow:
+                            icon = any(node.get("role") in LISTED or node.get("role") == "AXImage" for node in chain)
+                            if n == 1 and icon:
+                                reading = await self.read_icon(*target[1], await self._shown())
+                            why = icon and icon_risk(reading)
+                            risk = described_risk(cmd.desc) or (why and f"{key}, {why}")
+                            key = risk and key
+                    if key and key != allow:
+                        e = NeedsOK(risk)
+                        e.allow, e.target = key, target
+                        raise e
+                    allow = None if key else allow
                     if page and chain and chain[0]["role"] == "AXPopUpButton":
                         return await self._focus_dropdown(chain[0])
                     self._button(x, y, n)
@@ -960,9 +981,13 @@ class DesktopBackend:
                 return f"waited {cmd.amount:.0f} ms"
         raise ValueError(f"unsupported verb {cmd.verb!r}")
 
-    async def read_icon(self, x: float, y: float) -> str | None:
-        """What a vision model reads the icon at a frame point as; the computer sets it (sky/client.py)."""
+    async def read_icon(self, x: float, y: float, screen: Image.Image | None = None) -> str | None:
+        """What a vision model reads the icon at a frame point of screen as; the computer sets it (sky/client.py)."""
         return None
+
+    def held(self, node, xy: tuple[float, float]) -> None:
+        """Raises NeedsOK where a click on node (an AX element) at frame point xy is a step held for the user's yes;
+        the computer sets it."""
 
     async def elements(self) -> list[dict]:
         out = []

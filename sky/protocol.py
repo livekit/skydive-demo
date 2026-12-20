@@ -11,7 +11,9 @@ Agent -> computer RPC `computer.act`, payload:
   it would actually hit: the reply then also carries "ok_id" and "ask", what exactly would happen,
   and results ends with "needs the user's OK: <ask>". The same lines sent again with that ok_id
   within 60 s (the user's yes) run from the held line on (the lines before it ran already) and may do
-  exactly that, once. Anything else runs as a new command.
+  exactly that, once. Anything else runs as a new command, except that until then a click that lands on
+  the held click's element (by id, point or label, from either model) is held as the same step: needs_ok,
+  with the same ask and a new ok_id for its own lines.
   On a yes the held line is judged by what the user did after they were asked, not by frame_ts. When
   it may not run, status is "needs_ok" and nothing ran: results are "nothing ran: <why>" and
   "needs the user's OK: <ask>", and the reply's ok_id and ask are what to ask now. The same ok_id
@@ -33,7 +35,8 @@ Agent -> computer RPC `computer.hold`, payload "on" or "off": while the user tal
 Agent -> computer RPC `computer.state`: {"url", "title", "scroll_y", ...} for tests.
 Agent -> computer RPC `computer.elements`: the clickable elements on the screen now, one per line:
   `#12 button "Next week" 612,88` (an id, a role, a name, empty for an icon with none, and its middle in
-  0-1000). An id names that element (role, name and place) for as long as it stays there, in every list.
+  0-1000). An id names that very element, with its role, name and place, for as long as it stays there, in
+  every list; another element in its place is not it. Nothing a person cannot see is listed.
 
 Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"|"speech_end", "ts": float, ...}
   and after each command that ran: {"type": "timing", "cmd_id", "source", "lines", "capture_to_ready_ms",
@@ -82,7 +85,8 @@ class Command:
     frame_ts: float | None = None  # the frame it was decided on (set by the client)
     ref: int | None = None  # an element id from a list: click #12
     desc: str | None = None  # what the model says a click by point or id hits
-    expect: dict | None = None  # the listed element's role and name, which must be what the point hits (set by the client)
+    expect: dict | None = None  # the listed element (role, name, node), which must be what the point hits (set by the client)
+    quoted: str | None = None  # a point written in quotes: click "12 30"
 
     def __str__(self) -> str:
         if self.x is not None:
@@ -107,9 +111,10 @@ def parse_line(line: str) -> Command:
             return Command(verb, x=float(args[0]), y=float(args[1]), desc=desc)
         if len(args) in (1, 2) and re.fullmatch(r"#\d+", args[0]):
             return Command(verb, ref=int(args[0][1:]), desc=args[1] if len(args) == 2 else None)
-        # A point in quotes ("253 142", "(704, 116)") is no label (12-20 baseline: both models wrote them).
+        # A point in quotes ("253 142", "(704, 116)") is no label (12-20 baseline: both models wrote them), unless
+        # something on the screen bears exactly that text (sky/client.py).
         if len(args) == 1 and (m := re.fullmatch(r"\(?\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*\)?", args[0])):
-            return Command(verb, x=float(m[1]), y=float(m[2]))
+            return Command(verb, x=float(m[1]), y=float(m[2]), quoted=args[0])
         if not args:
             raise ValueError(f"{verb} needs a label or X Y")
         return Command(verb, target=" ".join(args))

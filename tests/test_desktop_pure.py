@@ -922,10 +922,15 @@ def test_a_missing_label_fails_at_once_when_no_page_tree_is_coming(monkeypatch, 
 
 
 @pytest.mark.parametrize("label, found", [("Next", "Next week"), ("Next week", "Next week"), ("Day", None),
-                                          ("Month", None), ("Today", "Today, Sunday, December 20")])
+                                          ("Month", None), ("Today", "Today, Sunday, December 20"),
+                                          # verify7: a symbol, an emoji, a number or a count before the words
+                                          ("Create", "+Create"), ("Notifications", "(3) Notifications"),
+                                          ("Settings", "⚙️ Settings"), ("comments", "12 comments"), ("History", "1 History"),
+                                          ("Save draft", "💾 Save draft"), ("Star", "★ Star")])
 def test_a_label_matches_exactly_or_at_the_start(label, found):
     nodes = [{"role": "AXButton", "title": t, "frame": [10 + 30 * i, 10, 20, 20], "children": []}
-             for i, t in enumerate(["Today, Sunday, December 20", "Previous month", "Next week"])]
+             for i, t in enumerate(["Today, Sunday, December 20", "Previous month", "Next week", "+Create", "(3) Notifications",
+                                    "⚙️ Settings", "12 comments", "1 History", "💾 Save draft", "★ Star"])]
     if found is None:
         with pytest.raises(ValueError, match="no element labeled"):
             d.match_element(nodes, label, [[0, 0, 1000, 800]])
@@ -997,7 +1002,7 @@ def test_the_backends_list_is_in_frame_pixels(quiet, monkeypatch):
 
 def by_id(expect, x=100, y=100):
     cmd = parse_line("click #7")
-    cmd.x, cmd.y, cmd.expect = x, y, expect
+    cmd.x, cmd.y, cmd.expect = x, y, {"node": None, **expect}
     return cmd
 
 
@@ -1018,6 +1023,7 @@ def test_a_click_by_id_clicks_while_that_element_is_there(quiet, monkeypatch, at
     ([{**NEXT, "frame": (110, 90, 20, 20)}], {"role": "button", "name": "Next"}),  # its namesake, moved
     ([NEXT], {"role": "link", "name": "Next"}),
     (None, {"role": "button", "name": "Next"}),  # accessibility cannot tell
+    ([{**NEXT, "el": "another Next"}], {"role": "button", "name": "Next", "node": "the listed Next"}),  # verify7
 ])
 def test_a_click_by_id_where_that_element_no_longer_is_clicks_nothing(quiet, monkeypatch, at, expect):
     lookups(monkeypatch, at=at)
@@ -1025,33 +1031,85 @@ def test_a_click_by_id_where_that_element_no_longer_is_clicks_nothing(quiet, mon
         asyncio.run(quiet.execute(by_id(expect)))
 
 
+def test_the_list_carries_each_elements_ax_element():
+    page = n("AXWindow", WINDOW, children=[{**n("AXButton", (10, 40, 30, 30), title="Next"), "el": "ax"}])
+    assert d.list_elements(d.bfs([page], lambda x: x), WINDOW)[0]["node"] == "ax"
+
+
+def reads(quiet, reading):
+    read_at = []
+
+    async def read_icon(x, y, screen=None):
+        read_at.append((x, y))
+        return reading
+    quiet.read_icon = read_icon
+    return read_at
+
+
 def test_an_unnamed_icon_described_as_trash_asks_first(quiet, monkeypatch):
     lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    reads(quiet, "right arrow")
     with pytest.raises(NeedsOK, match='click "the trash icon"') as e:
         asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"')))
     clicked = []
     monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
-    asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"'), allow=str(e.value)))
+    asyncio.run(quiet.execute(parse_line('click 100 100 "the trash icon"'), allow=e.value.allow))
     asyncio.run(quiet.execute(parse_line('click 100 100 "the forward arrow"')))
     assert clicked == [(100.0, 100.0, 1)] * 2
 
 
 def test_an_unnamed_icon_the_vision_model_reads_as_trash_asks_first(quiet, monkeypatch):
-    read_at = []
-
-    async def read_icon(x, y):
-        read_at.append((x, y))
-        return "trash can"
-    quiet.read_icon = read_icon
+    read_at = reads(quiet, "trash can")
     lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
     with pytest.raises(NeedsOK, match='looks like "trash can"') as e:
         asyncio.run(quiet.execute(parse_line("click 100 100")))
+    assert "at (" not in str(e.value)
     clicked = []
     monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
-    asyncio.run(quiet.execute(parse_line("click 100 100"), allow=str(e.value)))  # the yes: not read again
+    asyncio.run(quiet.execute(parse_line("click 100 100"), allow=e.value.allow))  # the yes: not read again
     lookups(monkeypatch, at=[{"role": "AXImage"}, {**BUTTON, "title": "Bold"}])
     asyncio.run(quiet.execute(parse_line("click 100 100")))  # named: its name decides
     assert read_at == [(100, 100)] and clicked == [(100.0, 100.0, 1)] * 2
+
+
+@pytest.mark.parametrize("reading,asks", [("shopping cart", True), ("dollar sign", True), (None, True), ("bold", False)])
+def test_an_unnamed_icon_asks_unless_read_as_harmless(quiet, monkeypatch, reading, asks):
+    # verify7: the model names the picture, not the act; a cart, a dollar sign or no reading at all ask first.
+    reads(quiet, reading)
+    lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    clicked = []
+    monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
+    try:
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+    except NeedsOK:
+        pass
+    assert clicked == ([] if asks else [(100.0, 100.0, 1)])
+
+
+def test_an_emoji_alone_is_no_name(quiet, monkeypatch):
+    reads(quiet, "fire")
+    lookups(monkeypatch, at=[{**BUTTON, "title": "🔥"}])
+    with pytest.raises(NeedsOK, match='looks like "fire"'):
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
+
+
+def test_a_click_is_checked_against_held_steps_with_its_ax_element(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**BUTTON, "title": "Bold", "el": "the bold button"}])
+    seen = []
+    quiet.held = lambda node, xy: seen.append((node, xy))
+    monkeypatch.setattr(quiet, "_button", lambda *a: None)
+    asyncio.run(quiet.execute(parse_line("click 100 100")))
+    asyncio.run(quiet.execute(parse_line("click 100 100"), allow="anything"))  # the yes itself is not checked
+    assert seen == [("the bold button", (100, 100))]
+
+
+def test_an_icon_is_read_from_a_capture_after_the_pointer_moved(backend):
+    async def main():
+        backend._moved_at = time.time()
+        backend._latest = ("before", backend._moved_at - 1)
+        asyncio.get_running_loop().call_later(0.08, lambda: setattr(backend, "_latest", ("after", time.time())))
+        return await backend._shown()
+    assert asyncio.run(main()) == "after"
 
 
 def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypatch):

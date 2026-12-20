@@ -19,7 +19,7 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
-from .backend import LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk
+from .backend import LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput, described_risk, icon_risk
 from .protocol import Command
 
 W, H = 1280, 800
@@ -104,6 +104,7 @@ const ICON = /\\b(trash|bin|delete|remove|garbage|wastebasket|erase|destroy|disc
 const SENDS = /submit|fetch\\s*\\(|XMLHttpRequest|sendBeacon|\\.post\\s*\\(|ajax|axios|graphql|\\bsave|server/i;
 const LISTENERS = Symbol.for('sky.listeners'), SHIFTS = Symbol.for('sky.shifts'), EDITS = Symbol.for('sky.edits');
 let around = '';  // all of the row (or the words around) an ask names: what the user's yes is bound to
+let rowed = false;  // and whether that is a row of a list or table
 const CODE = /\\b(otp|one[- ]?time|verification|verify|passcode|2fa|mfa|totp|code|pin)\\b/i;
 const NOT_CODE = /post(al)?[ _-]?code|zip|promo|coupon|discount|gift|voucher|area[ _-]?code|country[ _-]?code|referral|invit/i;
 const role = e => (e.getAttribute('role') || '').toLowerCase();
@@ -137,12 +138,37 @@ const near = (e, label) => {
   let t = '';
   for (let a = up(e), n = 0; a && n < 6 && t.length <= 2 && !/^(BODY|HTML|MAIN|FORM)$/.test(a.tagName); a = up(a), n++)
     if (isRow(a)) t = rest(a);
+  rowed = t.length > 2;
   if (t.length <= 2 && !(label.includes(' ') && /\\p{L}/u.test(label)))
     for (let a = up(e), n = 0; a && n < 4 && t.length <= 2; a = up(a), n++) t = rest(a);
   if (t.length <= 2) return '';
   around = t;
   return ` next to "${t.length <= 60 ? t : t.slice(0, 60) + '…'}"`;
 };
+// Which element this is for as long as it lives, in this document only: an id in the element list and a step held
+// for the user's yes stay with their element, not with one that takes its place.
+const NODES = Symbol.for('sky.nodes');
+const nodeId = e => { const w = e.ownerDocument.defaultView, m = w[NODES] ||= {ids: new WeakMap(), n: 0, doc: Math.random().toString(36).slice(2, 8)};
+  if (!m.ids.has(e)) m.ids.set(e, `${m.doc}.${++m.n}`);
+  return m.ids.get(e); };
+// See-through, itself or a box it sits in: a person cannot see it.
+const faded = (e, memo = new Map()) => { if (!e) return false;
+  if (!memo.has(e)) memo.set(e, +e.ownerDocument.defaultView.getComputedStyle(e).opacity < 0.05 || faded(up(e), memo));
+  return memo.get(e); };
+// A name a person reads as words: an emoji, a symbol or an icon font's glyph alone is none.
+const named = s => /[\\p{L}\\p{N}]/u.test(s || '');
+// Drawn as a picture, whatever way: an svg, an image, a canvas, a CSS background or mask picture, CSS text, or
+// characters that are no word (an icon font's glyph, an emoji, ✕).
+const pictured = e => [e, ...inside(e)].some(d => { const s = d.ownerDocument.defaultView.getComputedStyle(d);
+  return d.namespaceURI === 'http://www.w3.org/2000/svg' || /^(IMG|CANVAS|PICTURE|VIDEO)$/.test(d.tagName) || (d.tagName === 'INPUT' && d.type === 'image')
+    || /url\\(|image-set\\(/.test(`${s.backgroundImage} ${s.maskImage} ${s.webkitMaskImage}`) || generated(d).length > 0
+    || [...d.childNodes].some(n => n.nodeType === 3 && /\\S/.test(n.textContent) && !named(n.textContent)); });
+// "OK" says nothing of itself: in a box that asks "Delete all 34 files?" it deletes them.
+const ASSENT = /^(ok|okay|yes|continue|sure|i understand|i'?m sure|go ahead|do it)[.!]?$/i;
+const dialogOf = e => { for (let a = up(e), n = 0; a && n < 8 && !/^(BODY|HTML)$/.test(a.tagName); a = up(a), n++)
+    if (a.tagName === 'DIALOG' || /^(alert)?dialog$/.test(role(a)) || a.getAttribute('aria-modal') === 'true'
+        || a.ownerDocument.defaultView.getComputedStyle(a).position === 'fixed') return a;
+  return null; };
 const pointer = e => e.ownerDocument.defaultView.getComputedStyle(e).cursor === 'pointer';
 // cursor is inherited, so only the element that sets it is the clickable one
 const pointerOrigin = e => pointer(e) && !(up(e) && pointer(up(e)));
@@ -234,7 +260,12 @@ const elRisk = (e, shown) => {  // shown: the name the user sees, when it is on 
   if (isField(e) && !textEntry(e) && e.tagName !== 'SELECT' && sends(e)) return `click "${label}", which ${sending(e)}`;
   if (textEntry(e) || e.tagName === 'SELECT') return null;  // focusing a field does nothing yet
   const hit = n.find(goes(e) ? linkRisky : risky), icon = !hit && iconOf(e);
-  return hit ? `click "${hit.slice(0, 80)}"${near(e, hit)}` : icon ? `click the ${icon} icon${near(e, '')}` : null;
+  if (hit) return `click "${hit.slice(0, 80)}"${near(e, hit)}`;
+  if (icon) return `click the ${icon} icon${near(e, '')}`;
+  const box = ASSENT.test(label) && dialogOf(e), says = box ? squash(squash(box.innerText).replace(label, '')) : '';
+  if (says.length > 400 || !risky(says)) return null;
+  around = says;
+  return `click "${label}" in a box that says "${says.length <= 80 ? says : says.slice(0, 80) + '…'}"`;
 };
 // A click handler added by script leaves no mark on the element, so the plain element under the
 // point (and up to three ancestors below the first clickable one) counts by its short own text.
@@ -271,6 +302,10 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
   }
   return null;
 };
+// Someone listens for a click on it: the element, a box it sits in, its document or its window.
+const heard = el => { if (listened(el.ownerDocument) || listened(el.ownerDocument.defaultView)) return true;
+  for (let a = el; a; a = up(a)) if (listened(a)) return true;
+  return false; };
 // Nothing to click: the page itself, an empty box that spins, or, where no script listens from it
 // up to the window, an empty box or one over most of the window. A page that listens on the
 // document or the window (a game, React) may take a click anywhere, on a dot that pulses or fades in
@@ -342,19 +377,28 @@ const boxOf = e => {
   return x1 - x0 >= 4 && y1 - y0 >= 4 ? [x0, y0, x1 - x0, y1 - y0] : null;
 };
 // on: pressed, checked or selected, where the page says so: a model that cannot see its click turned bold on clicked it off again.
-const describe = (e, b) => ({role: e.tagName === 'LABEL' ? kindOf(e.control) : kindOf(e), name: nameOf(e), box: b,
+const describe = (e, b) => ({role: e.tagName === 'LABEL' ? kindOf(e.control) : kindOf(e), name: nameOf(e), box: b, node: nodeId(e),
   on: ['aria-pressed', 'aria-checked', 'aria-selected'].some(k => e.getAttribute(k) === 'true') || (e.tagName === 'LABEL' ? e.control : e).checked === true});
 const hitInfo = (node, since, shown) => {
   const el = node.nodeType === 1 ? node : node.element || node.parentElement || (node.parentNode && node.parentNode.host);
   const risk = clickRisk(node), sel = el && el.closest('select');
   const out = {risk, key: keyOf(risk), bg: !!el && background(el), moved: !!el && (movedSince(el, since) || rewrittenSince(el, shown)),
                select: sel && {desc: fieldName(sel), options: [...sel.options].filter(o => o.value).map(o => o.text)}, owners: []};
-  // The listed elements a click here lands in, from the innermost out (a click by #id must hit its own), and
-  // whether the innermost is an icon: no name, a picture.
+  // The listed elements a click here lands in, from the innermost out (a click by #id must hit its own, and one
+  // a person sees).
   let first = null;
-  for (let a = el, n = 0; a && n < 8; a = up(a), n++) { const b = listable(a) && boxOf(a); if (b) { first ||= a; out.owners.push(describe(a, b)); } }
-  out.icon = !!first && !out.owners[0].name
-    && (/^(svg|IMG|CANVAS)$/.test(first.tagName) || !!first.querySelector('svg,img,canvas') || generated(first).length > 0);
+  for (let a = el, n = 0; a && n < 8; a = up(a), n++) { const b = listable(a) && boxOf(a);
+    if (b) { first ||= a; out.owners.push({...describe(a, b), faded: faded(a)}); } }
+  // What it lands on: a held step is bound to it. With no name, the words the click came with decide, and what it
+  // looks like where it is drawn as a picture something may run on; the user's yes is bound to its row, as a name's.
+  const target = first || el;
+  out.node = target && nodeId(target);
+  out.nameless = !!target && !(first && named(out.owners[0].name));
+  if (out.nameless) {
+    out.drawn = (!!first || (heard(target) && !named(target.textContent))) && pictured(target);
+    around = ''; out.row = near(target, ''); out.rowed = rowed;
+    out.iconKey = keyOf('click the icon with no name' + out.row);
+  }
   return out;
 };
 // The focused element, looking into open shadow roots and frames of this site.
@@ -385,17 +429,18 @@ const keyRisk = (what, kind) => {
 HIT_FN = "function(since, shown) {" + GATE_JS + " return hitInfo(this, since, shown); }"
 
 # The visible elements one can click or type into, in page order. Left out: one that something else
-# covers at its middle, one over half the window, one inside a listed element that bears its name (or
-# none, inside a button or link), a box that only listens for clicks on what is listed inside it (a
-# toolbar, Wikipedia's whole page), and a <label> unless its own control is hidden behind it.
+# covers at its middle, one drawn see-through (opacity 0, its own or a box's it sits in), one over half
+# the window, one inside a listed element that bears its name (or none, inside a button or link), a box
+# that only listens for clicks on what is listed inside it (a toolbar, Wikipedia's whole page), and a
+# <label> unless its own control is hidden behind it.
 ELEMENTS_JS = "() => {" + GATE_JS + """
   const hits = e => { const b = boxOf(e); if (!b) return null;
     const h = document.elementFromPoint(b[0] + b[2] / 2, b[1] + b[3] / 2); return h && (h === e || e.contains(h)) ? b : null; };
-  const kept = new Map(), outer = new Set();
+  const kept = new Map(), outer = new Set(), memo = new Map();
   const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT);
   for (let e = walk.currentNode; e; e = walk.nextNode()) {
     if (e.tagName === 'LABEL' ? !e.control || hits(e.control) : !boxOf(e) || !listable(e)) continue;
-    const b = hits(e); if (!b || b[2] * b[3] >= 0.5 * innerWidth * innerHeight) continue;
+    const b = hits(e); if (!b || b[2] * b[3] >= 0.5 * innerWidth * innerHeight || faded(e, memo)) continue;
     const it = describe(e, b);
     let a = up(e); while (a && !kept.has(a)) a = up(a);
     if (a && kept.get(a).name === it.name && kept.get(a).role === 'clickable') kept.delete(a);  // the link in it is what it is
@@ -431,6 +476,8 @@ FIND_JS = """
 ([label, allow]) => {""" + GATE_JS + """
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
+  // A label less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications", "⚙️ Settings".
+  const core = t => t.replace(/^(?:[^\\p{L}\\p{N}]+|\\d+[)\\s]+)+/u, '');
   const sel = 'a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable=true],[tabindex]';
   const textOf = el => {
     const parts = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('title'),
@@ -450,7 +497,7 @@ FIND_JS = """
     let score = 0;
     // Short of an exact label, only one that starts with it as a word: "Next" is "Next week", but "Month"
     // was "Previous month" (12-20, Roy's Calendar; sky/desktop.py match_element).
-    for (const t of texts) {
+    for (const t of texts.flatMap(t => [t, core(t)])) {
       if (t === want) score = Math.max(score, 3);
       else if (t.startsWith(want) && !/\\w/.test(t.charAt(want.length))) score = Math.max(score, 2);
     }
@@ -507,8 +554,18 @@ CURSOR_JS = """
   if (!c) { c = document.createElement('div'); c.id = '__skyCursor';
     c.style.cssText = 'position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border:3px solid #ff4d2e;border-radius:50%;pointer-events:none;z-index:2147483647;transition:opacity .6s';
     document.documentElement.appendChild(c); }
-  c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1';
+  c.style.left = x + 'px'; c.style.top = y + 'px'; c.style.opacity = '1'; c.style.visibility = '';
   clearTimeout(window.__skyCursorT); window.__skyCursorT = setTimeout(() => c.style.opacity = '0', 1500);
+}
+"""
+
+# Before a picture of what the pointer is on is read: the last click's ring hidden (on a scissors icon it read
+# as a "no" sign, "no scissors"), and a hover's fade-in over, up to 0.3 s.
+LOOK_JS = """
+async () => {
+  const c = document.getElementById('__skyCursor'); if (c) c.style.visibility = 'hidden';
+  const fades = document.getAnimations().filter(a => a instanceof CSSTransition && a.playState === 'running');
+  await Promise.race([Promise.all(fades.map(a => a.finished.catch(() => 0))), new Promise(r => setTimeout(r, 300))]);
 }
 """
 
@@ -706,7 +763,9 @@ class BrowserBackend:
         Chrome itself, so through shadow roots (closed ones too) and frames, as the click will be. Also
         what a yes to it is bound to ("key": the ask and the row it names), whether that is the page's
         background ("bg"), whether it moved on the page, or its row's text changed, after since ("moved"),
-        the listed elements it lands in ("owners") and whether the innermost is an icon with no name ("icon")."""
+        the listed elements it lands in ("owners"), which element it lands on ("node"), and whether that has no
+        name ("nameless"), and if so whether it is drawn as a picture ("drawn"), its row ("row", "rowed") and what
+        a yes to it is bound to ("iconKey")."""
         try:
             hit = await self._cdp.send("DOM.getNodeForLocation", {"x": x, "y": y})
             obj = await self._cdp.send("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"]})
@@ -722,7 +781,8 @@ class BrowserBackend:
         if time.time() - self._nav_at < NAV_SETTLE_S:
             raise ValueError("nothing clicked: a new page is loading; look again")
         risk = f"click at ({x}, {y}), where this computer cannot tell what is there"
-        return {"risk": risk, "key": risk + " []", "bg": False, "moved": False, "select": None, "owners": [], "icon": False}
+        return {"risk": risk, "key": risk + " []", "bg": False, "moved": False, "select": None, "owners": [], "node": None,
+                "nameless": False}
 
     async def _click(self, x: int, y: int, cmd: Command, allow: str | None, since: float | None) -> str | None:
         # Judged after the move, as a menu that opens on hover is what the click would hit, and again
@@ -744,7 +804,7 @@ class BrowserBackend:
                     raise ValueError(f"nothing clicked: what is at ({x}, {y}) moved on the page, or its row was rewritten, "
                                      "after the frame this was decided on; look again")
                 if (want := cmd.expect) and not any(
-                        o["role"] == want["role"] and o["name"] == want["name"]
+                        o["node"] == want["node"] and o["role"] == want["role"] and o["name"] == want["name"] and not o["faded"]
                         and abs(o["box"][0] + o["box"][2] / 2 - x) <= 4 and abs(o["box"][1] + o["box"][3] / 2 - y) <= 4
                         for o in hit["owners"]):
                     raise ValueError(f'nothing clicked: #{cmd.ref} ({want["role"]} "{want["name"]}") is no longer there; '
@@ -752,18 +812,24 @@ class BrowserBackend:
                 if hit["select"]:  # its native popup never shows in the screencast
                     return (f"{hit['select']['desc']!r} is a dropdown with options {hit['select']['options']}; "
                             f"pick one with click \"<option>\" (do not press enter)")
-                # Read before the ring is drawn over it, and not again on the user's yes to it.
-                if hit["icon"] and not hit["key"] and not allow:
-                    reading = await self.read_icon(x, y + BAR)
+                if not allow:
+                    self.held(hit["node"], (x, y + BAR))
+                # Read once the pointer is on it, before the ring is drawn over it, and not on the user's yes to it.
+                if hit["nameless"] and hit["drawn"] and not hit["key"] and hit["iconKey"] != allow:
+                    reading = await self._look(x, y)
                 with contextlib.suppress(Exception):  # page mid-navigation: no ring this time
                     await self.page.evaluate(CURSOR_JS, [x, y])
             key, risk = hit["key"], hit["risk"]
-            if not key and not (hit["owners"] and hit["owners"][0]["name"]):  # no name: its words and looks decide
-                key = risk = described_risk(cmd.desc) or (described_risk(reading) and (
-                    f'click the icon with no name at ({x}, {y}), which looks like "{reading}"'))
+            if not key and hit["nameless"]:  # no name: its words decide, and its looks where it is drawn
+                key = hit["iconKey"]
+                if key != allow:
+                    why = hit["drawn"] and icon_risk(reading, hit["rowed"])
+                    risk = (f'click "{cmd.desc}"{hit["row"]}' if described_risk(cmd.desc)
+                            else why and f'click the icon with no name{hit["row"]}, {why}')
+                    key = risk and key
             if key and key != allow:
                 e = NeedsOK(risk)
-                e.allow = key
+                e.allow, e.target = key, (hit["node"], (x, y + BAR))
                 raise e
             allow = None if key else allow
             self._expect("mousedown", (x, y))
@@ -877,6 +943,18 @@ class BrowserBackend:
     async def read_icon(self, x: float, y: float) -> str | None:
         """What a vision model reads the icon at a frame point as; the computer sets it (sky/client.py)."""
         return None
+
+    def held(self, node, xy: tuple[float, float]) -> None:
+        """Raises NeedsOK where a click on node at frame point xy is a step held for the user's yes; the computer sets it."""
+
+    async def _look(self, x: int, y: int) -> str | None:
+        """What the pointer is on, read from a picture taken now: a trash icon that shows only while its row is
+        hovered was read from a frame before the hover ("text selection", and Mom's email went, verify7)."""
+        with contextlib.suppress(Exception):  # page mid-navigation: the newest frame it is
+            await self.page.evaluate(LOOK_JS)
+            self._set_page((await self._cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 90}))["data"])
+            await self._emit()
+        return await self.read_icon(x, y + BAR)
 
     async def elements(self) -> list[dict]:
         return [{**e, "box": (e["box"][0], e["box"][1] + BAR, *e["box"][2:])} for e in await self.page.evaluate(ELEMENTS_JS)]

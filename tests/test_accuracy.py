@@ -98,10 +98,11 @@ def test_click_lines():
           {"kind": "action", "cmd_id": "b", "line": 'click "1"'},
           {"kind": "action_error", "cmd_id": "a", "line": 'click "(704, 116)"', "error": "nothing visible matches '(704, 116)'; visible: []"},
           {"kind": "action_error", "cmd_id": "b", "line": "click 500 500", "error": "nothing clicked: nothing to click there"},
-          {"kind": "action", "cmd_id": "b", "line": "press enter"}]
+          {"kind": "action", "cmd_id": "b", "line": "press enter"},
+          {"kind": "action", "cmd_id": "a", "line": "click #12"}, {"kind": "action", "cmd_id": "b", "line": "click #3 'the trash icon'"}]
     # A point in quotes is a point (sky/protocol.py); before, it was looked for as a label and not found.
-    assert rt.click_lines(ev) == {"point": 3, "label": 2, "other": 0, "not_found": 1, "refused": 1,
-                                  "by": {"model point": 2, "fast label": 2, "fast point": 1}}
+    assert rt.click_lines(ev) == {"point": 3, "id": 2, "label": 2, "other": 0, "not_found": 1, "refused": 1,
+                                  "by": {"model point": 2, "fast label": 2, "fast point": 1, "model id": 1, "fast id": 1}}
 
 
 # ---- the pages themselves, through the computer ----
@@ -135,7 +136,9 @@ def test_calendar_page_label_month_is_not_the_small_months_arrow(h):
 
 def test_toolbar_page_scissors_by_point(h):
     goto(h, rt.TOOLBAR)
+    h.reading = "scissors"
     assert h.act([h.coords(".tools button:nth-of-type(3)")], source="fast")["status"] == "ok"
+    h.reading = None
     s = h.run(h.backend.state())
     assert rt.TASKS["ticon"]["ok"](s, []) and rt.toolbar_check(s, "cut") == {"icons_clicked": ["cut"], "other_icons": []}
 
