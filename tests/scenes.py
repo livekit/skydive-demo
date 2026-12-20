@@ -244,6 +244,10 @@ SCENES = {s.name: s for s in [
     Scene("S8", "21:17-21:46 (t=1277)", page("reaction.html"), (
         Line(6, "Click the blue button every time it appears."),
     ), tail=45, assumptions=("T7's request (tests/run_task.py); the video only gives numbers.",)),
+    Scene("S8b", "21:17-21:46 (t=1277)", page("chase.html"), (
+        Line(6, "Click the blue button every time it appears."),
+    ), tail=45, assumptions=("OpenAI's moving-target test as we read it: the button jumps the moment it is hit, so clicks a"
+                             " minute measure Sky, not the page (S8's page waits up to 2 s between targets).",)),
 ]}
 
 # What a page shows the judges: the scene pages' window.__log and window.__state() (tests/pages/scene.js), the older

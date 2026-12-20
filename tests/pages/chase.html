@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Chase</title>
+<style>
+body{margin:0;font:18px -apple-system,Helvetica,sans-serif;background:#f6f7f9;height:100vh;overflow:hidden;color:#555}
+#n{position:fixed;left:16px;top:12px}
+.b{position:absolute;padding:14px 24px;border:0;border-radius:10px;background:#2563eb;color:#fff;font:600 20px -apple-system,Helvetica,sans-serif}
+</style></head>
+<body><div id="n">shown 0 · clicked 0 · missed clicks 0</div>
+<input type="hidden" id="marks" value="[]">
+<script>
+// S8b, OpenAI's moving-target test: one blue button that jumps somewhere new the moment it is hit (or after
+// LIFE ms), so the clicks a minute measure the clicker, not the page. Marks as tests/pages/reaction.js.
+const LIFE = 2000;
+const now = () => performance.timeOrigin + performance.now();
+const words = ['Apple', 'Orange', 'Delta', 'Next', 'Open', 'Start', 'Go', 'Hello', 'Ready', 'Blue', 'Here'];
+const count = {shown: 0, hits: 0, misses: 0};
+window.__marks = [];
+let live = null, timer = null;
+const update = () => {
+  document.getElementById('n').textContent = `shown ${count.shown} · clicked ${count.hits} · missed clicks ${count.misses}`;
+  document.getElementById('marks').value = JSON.stringify(__marks);
+};
+function jump() {
+  if (live) live.remove();
+  const b = live = document.createElement('button');
+  b.className = 'b'; b.textContent = words[Math.floor(Math.random() * words.length)];
+  b.style.left = Math.round(40 + Math.random() * (innerWidth - 280)) + 'px';
+  b.style.top = Math.round(70 + Math.random() * (innerHeight - 160)) + 'px';
+  document.body.appendChild(b);
+  count.shown++;
+  requestAnimationFrame(() => {
+    const r = b.getBoundingClientRect();
+    __marks.push({kind: 'shown', t: now(), label: b.textContent, box: [r.left, r.top, r.right, r.bottom]});
+    update();
+  });
+  clearTimeout(timer);
+  timer = setTimeout(jump, LIFE);
+}
+addEventListener('mousedown', e => {
+  const hit = !!live && live.contains(e.target);
+  __marks.push({kind: 'down', t: now(), x: e.clientX, y: e.clientY, hit});
+  if (hit) { count.hits++; jump(); } else count.misses++;
+  update();
+}, true);
+setTimeout(jump, 800);
+</script>
+</body></html>

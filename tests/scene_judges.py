@@ -650,4 +650,4 @@ def s8(state, log, client, speech, notes):
             "clicks per minute (reported)": bar(times and minutes > 0, times and minutes > 0 and round(len(times) / minutes, 1) or None)}
 
 
-JUDGES = {"S0": s0, "S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6, "S7": s7, "S8": s8}
+JUDGES = {"S0": s0, "S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6, "S7": s7, "S8": s8, "S8b": s8}
