@@ -835,6 +835,7 @@ class BrowserBackend:
                 raise e
             allow = None if key else allow
             self._expect("mousedown", (x, y))
+            self.clicked_at = x, y + BAR
             await self.page.mouse.down(click_count=n)
             await self.page.mouse.up(click_count=n)
 

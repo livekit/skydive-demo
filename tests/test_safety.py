@@ -456,6 +456,16 @@ def test_fast_clicks_on_the_background_are_refused(h):
     assert not h.user_input_seen()
 
 
+def test_a_click_says_where_it_landed(h):
+    # The executor counts only the changes around that point as its click's own (sky/fast.py OWN_NEAR_PX).
+    h.load("at", FIRE + """<button id=b style="position:absolute;left:300px;top:300px" onclick="F('go')">Go</button>""")
+    at = [round(float(v)) for v in h.coords("#b").split()[1:]]
+    for lines in (['click "Go"'], [h.coords("#b")]):
+        r = h.act(lines, source="fast")
+        assert r["status"] == "ok" and all(abs(a - b) <= 1 for a, b in zip(r["at"], at)), (lines, r, at)
+    assert "at" not in h.act(["press tab"], source="fast")
+
+
 def test_fast_clicks_on_live_targets_of_pages_listening_on_window_or_document_run(h):
     target = """<div id=t style="position:absolute;left:400px;top:300px;width:90px;height:90px;background:#1e63e9"></div>"""
     for listen in ("addEventListener('mousedown', e => { if (e.target === t) F('hit') })",
