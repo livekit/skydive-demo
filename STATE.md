@@ -1,5 +1,5 @@
 # #47 LiveKit Skydive demo: running
-Now: text brain beats Gemini Live (first action 1.3 s before speech end vs 1.3 s after; 28/29 bars, out/text2); verifier 8 on it next. Click fix: verifier 7 broke the unnamed-icon gate (out/verify7/REPORT.md); worker S fixing.
+Now: worker R round 4 (verifier 8's text-brain breaks: mid-sentence takeover, filler Okay, repeat dropped, unasked fields, executor submit, spoken emails, 400 fallback); verifier 9 re-attacking the merged icon gate. Then final measurements on both brains, decide the default, REPORT by ~16:30 UTC, GPU down 16:45.
 Next for you: nothing. Later: ask Brian for a TML API key if you want the TML comparison (todo 4).
 
 ## Plan
@@ -12,13 +12,16 @@ Bars, set before any result (browser mode harness, headless, GPU up; 3 runs each
 - [x] Pages + tasks + baseline (worker P) -> out/acc-baseline 7/15
 - [x] Element list to Gemini and Holo, click by id, icon fallback through Holo (worker Q) -> out/acc-after 14/15, out/acc-regress 30/30
 - [x] Verifier 7: claim 3 (unnamed icon gate) fails, see out/verify7/REPORT.md
-- [~] Fix round (worker S), then re-verify
+- [x] Fix round (worker S) merged: verifier 7 repro 0/16 risky runs (was 14/16)
+- [~] Verifier 9 re-attacks the gate (due ~14:15 UTC)
 - [ ] Desktop mode check on the same pages when Roy is idle
 Phase 5 (12-20 08:50 UTC, Roy: 换 text model 也做, todo 2): a text brain, SKY_BRAIN=text.
 Bars, set before results: t1 t2 t3 t4 t5 t2y t2n pass as today; speech end -> first action p50 <= 0.8 s (Gemini silent ~1.5 s); in t1/t4 the first action starts before speech end in >= half the runs; an unrelated voice causes 0 actions.
 - [x] Text brain module + pure tests (worker R), merged; live: 3.1-flash-lite first action p50 2.3 s, 3.8-flash 5 s
 - [x] Cut decision time (worker R, round 2): 2.5-flash, list only, decisions p50 561 ms; out/text2 28/29 bars, first action p50 -1305 ms
-- [ ] Verifier 8 on the text brain; then decide the default brain
+- [x] Verifier 8 (out/verify8/REPORT.md): safety core holds; early-acting breaks
+- [~] Worker R round 4 on verifier 8's breaks
+- [ ] Final measurements both brains; decide the default brain
 - [ ] Live runs by the lead (restart the agent worker with SKY_BRAIN=text), iterate with R
 - [ ] Decide the default brain from the numbers; REPORT
 Deadline (assumed): 12-20 17:00 UTC (09:00 PST); GPU total stays <= $150 (~$95 so far).
