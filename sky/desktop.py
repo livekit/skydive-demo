@@ -416,8 +416,11 @@ def _is_browser(pid: int) -> bool:
 
 
 def _web_ax_on(app) -> None:
-    # Chromium and Electron build their web accessibility tree only after a client asks for it.
+    # Chromium and Electron build their web accessibility tree only after a client asks for it:
+    # Electron on AXManualAccessibility, Chrome on what VoiceOver sets. Chrome for Testing 161 left
+    # its pages out on AXManualAccessibility alone (12-20: no label on any page, no focused field).
     AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    AS.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
 
 
 def _find(label: str) -> dict:

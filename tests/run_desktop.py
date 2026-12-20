@@ -204,7 +204,9 @@ class Window:
                         "--disable-background-networking", "--disable-component-update", "--no-service-autorun",
                         "--disable-search-engine-choice-screen", "--disable-breakpad", "--metrics-recording-only",
                         "--disable-features=Translate,MediaRouter,DialMediaRouteProvider,GlobalMediaControls",
-                        "--deny-permission-prompts", "--hide-crash-restore-bubble", "--start-fullscreen", url], check=True)
+                        "--deny-permission-prompts", "--hide-crash-restore-bubble", "--start-fullscreen",
+                        # The page's accessibility tree from the start, whatever Chrome makes of sky.desktop's request.
+                        "--force-renderer-accessibility", url], check=True)
         self.pid = None
         for _ in range(100):
             ps = subprocess.run(["pgrep", "-f", f"MacOS/Google Chrome for Testing --user-data-dir={PROFILE}"],
