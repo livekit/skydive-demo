@@ -345,10 +345,12 @@ def test_tap_returns_event_unchanged(backend):
     assert backend._on_tap(None, Q.kCGEventKeyDown, ev, None) is ev
 
 
-def test_tap_reenables_after_timeout(backend, monkeypatch):
+@pytest.mark.parametrize("etype", [Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput])
+def test_tap_reenables_and_reports_nothing_when_disabled(backend, monkeypatch, etype):
+    # DisabledByUserInput came at every close() on 12-20 and was logged as "event 4294967295", a takeover
     enabled = []
     monkeypatch.setattr(d.Q, "CGEventTapEnable", lambda tap, on: enabled.append(on))
-    backend._on_tap(None, Q.kCGEventTapDisabledByTimeout, None, None)
+    backend._on_tap(None, etype, None, None)
     assert enabled == [True] and backend._loop.calls == []
 
 

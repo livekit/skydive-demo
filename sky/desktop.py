@@ -601,7 +601,9 @@ class DesktopBackend:
 
     def _on_tap(self, proxy, etype, event, refcon):
         # Runs on the tap thread.
-        if etype == Q.kCGEventTapDisabledByTimeout:  # the system drops slow taps; a Python callback can be slow
+        # The system drops slow taps (a Python callback can be slow). close() turning the tap off lands
+        # here too, as DisabledByUserInput: no one's input, though it ended each desktop run as one.
+        if etype in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
             Q.CGEventTapEnable(self._tap, True)
             return event
         if Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == MAGIC:
