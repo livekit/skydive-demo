@@ -16,7 +16,7 @@ button:disabled{opacity:.5;cursor:default}
 video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1280/840}
 #placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#9aa0a6;text-align:center;padding:16px}
 #log .ask{font-weight:600;color:#b45309}
-#log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;height:180px;overflow:auto;font-size:14px}
+#log{margin-bottom:10px;max-height:120px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow:auto;font-size:14px}
 .u{color:var(--muted)}.a{color:var(--ink)}
 #lat{position:absolute;right:10px;bottom:10px;width:440px;max-width:calc(100% - 20px);box-sizing:border-box;padding:8px 10px;border-radius:10px;
   background:rgba(17,19,22,.86);color:#e8eaed;font:12px ui-monospace,Menlo,monospace;pointer-events:none}
@@ -36,6 +36,7 @@ video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1
   <button id="stop" disabled>STOP (Esc Esc)</button>
   <span id="status">not connected</span>
 </div>
+<div id="log"></div>
 <div class="screen">
   <video id="screen" autoplay playsinline muted></video>
   <div id="placeholder">Press "Start talking" to see the computer's screen</div>
@@ -46,7 +47,6 @@ video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1
     <tbody id="lat-rows"></tbody></table>
   </div>
 </div>
-<div id="log"></div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.1/dist/livekit-client.umd.js"></script>
 <script>

@@ -18,6 +18,8 @@ import asyncio
 import contextlib
 import json
 import os
+
+os.environ.setdefault("SKY_NOTIFY", "0")  # a banner over the dedicated window would block its clicks
 import re
 import signal
 import subprocess

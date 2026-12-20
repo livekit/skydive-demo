@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -149,6 +150,9 @@ class Computer:
         lp.register_rpc_method(RPC_HOLD, self._agent_only(self._rpc_hold))
         lp.register_rpc_method(RPC_STATE, self._agent_only(self._rpc_state))
         lp.register_rpc_method(RPC_ELEMENTS, self._agent_only(self._rpc_elements))
+        if self.backend.kind == "desktop" and os.environ.get("SKY_NOTIFY", "1") == "1":
+            # On the desktop the voice page's tab hides behind what Sky opens: its lines show as notifications too.
+            self.room.register_text_stream_handler("lk.transcription", self._on_sky_text)
         await self.backend.start(self._on_frame, self._on_user_input)
         self.log("client_ready", room=self.room_name)
 
@@ -439,11 +443,24 @@ class Computer:
         "on" before the place when it is pressed, checked or selected."""
         fw, fh = self.frame_size
         lines = []
+        # The page's own title says where it is ("Week of December 13, 2026"), which no button does.
+        with contextlib.suppress(Exception):
+            st = await asyncio.wait_for(self.backend.state(), 0.3)
+            if st.get("title"):
+                lines.append('page "{}"{}'.format(st["title"].replace('"', "'"), f' {st["url"]}' if st.get("url") else ""))
         for e in await self.elements():
             x, y = middle(e["box"])
             name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
             lines.append(f'#{e["id"]} {e["role"]}{name}{" on" if e.get("on") else ""} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
         return "\n".join(lines)
+
+    def _on_sky_text(self, reader: rtc.TextStreamReader, identity: str) -> None:
+        if identity.startswith("agent-"):
+            asyncio.create_task(self._notify(reader))
+
+    async def _notify(self, reader: rtc.TextStreamReader) -> None:
+        if text := (await reader.read_all()).strip():
+            subprocess.Popen(["osascript", "-e", f"display notification {json.dumps(text, ensure_ascii=False)} with title \"Sky\""])
 
     async def _rpc_state(self, data: rtc.RpcInvocationData) -> str:
         return json.dumps(await self.state())
