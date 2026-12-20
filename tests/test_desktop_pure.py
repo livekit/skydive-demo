@@ -268,6 +268,22 @@ def test_no_match_lists_close_visible_labels():
     assert msg.count('"') <= 2 * 11  # the label plus at most 10 candidates
 
 
+def test_containers_are_no_targets():
+    page = n("AXWindow", WINDOW, title="WebRTC - Wikipedia - Chrome", children=[
+        n("AXWebArea", WINDOW, title="WebRTC - Wikipedia", children=[
+            n("AXGroup", (100, 300, 800, 400), description="WebRTC", children=[  # the article, labeled by its heading
+                n("AXLink", (480, 490, 40, 20), title="Opera"),
+            ]),
+            n("AXHeading", (20, 60, 200, 30), title="WebRTC"),
+            n("AXGroup", (20, 700, 100, 30), title="Start"),  # a clickable box with no element inside
+        ]),
+    ])
+    assert find("WebRTC", roots=[page])["role"] == "AXHeading"
+    with pytest.raises(ValueError, match="no element"):
+        find("Chrome", roots=[page])
+    assert find("Start", roots=[page])["role"] == "AXGroup"
+
+
 def test_menu_bar_searched_after_window():
     assert find("edit", roots=[tree(), menubar()])["role"] == "AXMenuBarItem"
 
@@ -380,7 +396,7 @@ def test_on_sample_forces_frame_size(backend):
     assert backend._loop.calls[0][0].size == (1280, 827)
 
 
-def test_pump_sends_changes_and_a_heartbeat(backend):
+def test_pump_sends_changes_again_once_then_a_heartbeat(backend):
     sent = []
 
     async def on_frame(frame):
@@ -396,13 +412,24 @@ def test_pump_sends_changes_and_a_heartbeat(backend):
         backend._on_capture(black, 3.0)  # changed: sent at once with its capture time
         await asyncio.sleep(0.05)
         assert [ts for _, ts in sent] == [1.0, 3.0]
-        await asyncio.sleep(1.1)  # quiet screen: resent with a fresh timestamp
+        await asyncio.sleep(0.1)  # sent again once, as the screen now: the executor skips frames before its click settled
+        assert len(sent) == 3 and sent[2][0] == (0, 0, 0) and sent[2][1] > 3.0
+        await asyncio.sleep(0.5)
+        assert len(sent) == 3
+        await asyncio.sleep(0.6)  # quiet screen: resent with a fresh timestamp each second
+        assert len(sent) == 4
         backend._on_capture_stopped()
         await asyncio.sleep(1.1)  # capture stopped: the old picture is not passed off as the screen now
         pump.cancel()
 
     asyncio.run(run())
-    assert len(sent) == 3 and sent[2][0] == (0, 0, 0) and sent[2][1] > 3.0
+    assert len(sent) == 4
+
+
+def test_close_after_the_system_stopped_capture_does_not_wait_for_it(backend):
+    backend._stream = SimpleNamespace(stopCaptureWithCompletionHandler_=lambda handler: None)  # never calls back
+    backend._on_capture_stopped()
+    asyncio.run(asyncio.wait_for(backend.close(), 1))
 
 
 def test_completion_bridges_objc_handlers():
@@ -431,7 +458,7 @@ def test_ax_node_decodes_values(monkeypatch):
               NSArray.arrayWithArray_(["kid1", "kid2"])]
     monkeypatch.setattr(d.AS, "AXUIElementCopyMultipleAttributeValues", lambda el, attrs, opts, out: (0, values))
     node = d._ax_node("el")
-    assert node == {"role": "AXButton", "title": None, "description": "Back", "placeholder": None, "value": None,
+    assert node == {"el": "el", "role": "AXButton", "title": None, "description": "Back", "placeholder": None, "value": None,
                     "help": None, "subrole": "AXCloseButton", "frame": (10, 20, 30, 40), "children": ["kid1", "kid2"]}
 
 
@@ -635,6 +662,77 @@ def test_type_without_focused_field_fails(quiet, monkeypatch):
     lookups(monkeypatch, focus=[BUTTON])
     with pytest.raises(ValueError, match="nothing editable"):
         asyncio.run(quiet.execute(parse_line('type "x"')))
+
+
+def test_type_waits_for_a_clicks_focus_to_reach_accessibility(quiet, monkeypatch):
+    seen = iter([[], [BUTTON], [FIELD]])
+
+    async def fake(fn, *args):
+        return next(seen)
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+    typed = []
+
+    async def type_(text):
+        typed.append(text)
+    monkeypatch.setattr(quiet, "_type", type_)
+    assert asyncio.run(quiet.execute(parse_line('type "Ada"'))) == "typed 3 chars"
+    assert typed == ["Ada"]
+
+
+POPUP = {"el": "popup", "role": "AXPopUpButton", "title": "Track", "value": "Choose a track", "frame": (300, 500, 400, 40),
+         "children": []}
+
+
+def test_click_on_a_dropdown_focuses_it_without_opening_its_menu(quiet, monkeypatch):
+    monkeypatch.setattr(d, "_find", lambda label: POPUP)
+    lookups(monkeypatch, at=[POPUP])
+    focused = []
+    monkeypatch.setattr(d.AS, "AXUIElementSetAttributeValue", lambda el, attr, v: focused.append((el, attr, v)))
+    out = asyncio.run(quiet.execute(parse_line('click "Choose a track"')))
+    assert focused == [("popup", "AXFocused", True)] and 'click "<option>"' in out
+    assert not hasattr(quiet, "moved")
+
+
+def chooser(quiet, monkeypatch, value_after):
+    """A focused dropdown whose value becomes value_after once keys were pressed."""
+    def no_label(label):
+        raise ValueError(f'no element labeled "{label}"')
+    monkeypatch.setattr(d, "_find", no_label)
+    keys = []
+
+    async def fake(fn, *args):
+        return [{**POPUP, "value": value_after if keys else POPUP["value"]}]
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+    monkeypatch.setattr(quiet, "_key", lambda code, down, flags=0, text=None: keys.append((down, text)))
+    return keys
+
+
+def test_option_of_the_focused_dropdown_is_typed_one_key_each(quiet, monkeypatch):
+    keys = chooser(quiet, monkeypatch, "Training")
+    assert asyncio.run(quiet.execute(parse_line('click "Training"'))) == 'chose "Training" in "Track"'
+    assert [t for down, t in keys if down] == list("Training") and len(keys) == 16
+
+
+def test_option_not_there_says_what_the_dropdown_shows(quiet, monkeypatch):
+    chooser(quiet, monkeypatch, "Choose a track")
+    monkeypatch.setattr(d, "FOCUS_WAIT_S", 0)
+    with pytest.raises(ValueError, match='it shows "Choose a track"'):
+        asyncio.run(quiet.execute(parse_line('click "Training"')))
+
+
+def test_risky_option_needs_ok(quiet, monkeypatch):
+    keys = chooser(quiet, monkeypatch, "Delete my account")
+    with pytest.raises(NeedsOK, match='choose "Delete my account" in "Track"') as e:
+        asyncio.run(quiet.execute(parse_line('click "Delete my account"')))
+    assert keys == []
+    assert asyncio.run(quiet.execute(parse_line('click "Delete my account"'), allow=str(e.value))).startswith("chose")
+
+
+def test_label_not_found_and_no_dropdown_focused_still_fails(quiet, monkeypatch):
+    chooser(quiet, monkeypatch, "x")
+    lookups(monkeypatch, focus=[FIELD])
+    with pytest.raises(ValueError, match="no element labeled"):
+        asyncio.run(quiet.execute(parse_line('click "Training"')))
 
 
 # ---- confined to one app (SKY_DESKTOP_ONLY) ----
