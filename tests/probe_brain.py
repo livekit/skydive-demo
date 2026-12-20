@@ -119,7 +119,7 @@ async def main() -> None:
     else:
         models = sorted([m.name.removeprefix("models/") async for m in await client.aio.models.list()
                          if "flash" in m.name and "generateContent" in (m.supported_actions or [])
-                         and not re.search(r"live|tts|image|audio", m.name)], key=tb._rank)
+                         and not re.search(r"live|tts|image|audio|eap", m.name)], key=tb._rank)
     shots = await screens()
     print("models:", ", ".join(models), "\nlist lines:", {k: v["listed"].count("\n") + 1 for k, v in shots.items()}, flush=True)
     report = {"models": {}}
@@ -127,7 +127,11 @@ async def main() -> None:
     for model in models:
         # Step 1: which settings it takes, and whether it still thinks
         settings = {}
-        await call(client, model, config(None, False), contents(probe, shots[probe[1]], "list"))  # connection warm
+        try:
+            await call(client, model, config(None, True), contents(probe, shots[probe[1]], "list"))  # connection warm
+        except errors.APIError as e:  # gemini-4-flash-compaction-eap: "only supports Interactions API"
+            print(f"{model}: skipped, {e.code} {str(e)[:120]}", flush=True)
+            continue
         for (tname, think) in THINKING.items():
             for schema in (True, False):
                 key = f"{tname}, {'schema' if schema else 'json only'}"
@@ -137,12 +141,13 @@ async def main() -> None:
                 except errors.APIError as e:
                     settings[key] = {"error": f"{e.code} {str(e)[:120]}"}
                 print(f"{model:28} {key:24} {settings[key]}", flush=True)
-        ok = [k for k, v in settings.items() if "error" not in v]
+        # Step 2 uses the schema, as the brain does: without it the JSON came back without "kind" (12-20 probe).
+        ok = [k for k, v in settings.items() if "error" not in v and k.endswith("schema")]
         if not ok:
             report["models"][model] = {"settings": settings}
             continue
         best = min(ok, key=lambda k: ((settings[k]["tokens"] or [0, 0])[1] or 0, settings[k]["ms"]))
-        think, schema = THINKING[best.split(", ")[0]], best.endswith("schema")
+        think, schema = THINKING[best.split(", ")[0]], True
         # Step 2: each input on each request
         rows = {}
         for variant in ("list", "list+small", "full"):

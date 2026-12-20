@@ -181,9 +181,11 @@ def test_acts_on_words_still_being_spoken(make):
     assert log.kinds("do") and lines(comp) == [["open wikipedia.org"]]
 
 
-def test_typing_waits_for_the_last_words(make):
+@pytest.mark.parametrize("step, first", [(['click "Search"', 'type "{}"'], 'click "Search"'),
+                                         (['type "{}" into #3'], "click #3")])
+def test_typing_waits_for_the_last_words_and_the_field_is_clicked_meanwhile(make, step, first):
     def decide(heard, complete, prompt):
-        return {"kind": "act", "lines": ['click "Search"', f'type "{heard.split()[-1]}"']}
+        return {"kind": "act", "lines": [line.format(heard.split()[-1]) for line in step]}
     c, comp, model, log = make(decide, executor=False)
 
     async def main():
@@ -193,8 +195,8 @@ def test_typing_waits_for_the_last_words(make):
         await words(c, "Search for WebRTC", True)
         await asyncio.sleep(0.15)
         return early
-    assert asyncio.run(main()) == []
-    assert lines(comp)[0] == ['click "Search"', 'type "WebRTC"']
+    assert asyncio.run(main()) == [[first]]
+    assert lines(comp)[1] == [line.format("WebRTC") for line in step]
 
 
 def test_interims_are_throttled_and_the_same_words_not_decided_twice(make):

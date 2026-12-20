@@ -24,9 +24,10 @@ from livekit.agents.utils import images
 
 from . import agent, grammar
 
-# Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Lite ones first: with a full
-# screenshot 3.1-flash-lite took 1.1-2.5 s a decision and 3.8-flash 3.1-4.6 s (12-20, first live runs).
-FLASH = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash")
+# Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Fastest first (tests/probe_brain.py,
+# 12-20, one text-only decision): 2.5-flash 515 ms, 3.5-flash-lite 529 ms (thinking off by level, not budget),
+# 3.1-flash-lite 670-1300 ms; 3.6 and 3.8 Flash 1-2 s and more, 3.8 thinking even with a budget of 0.
+FLASH = ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
 # "look": the element list only, and a screenshot when the model asks for one or the computer lists nothing;
 # "low": the list and a small screenshot; "full": the list and the full screenshot (the first live runs).
 IMAGE = os.environ.get("SKY_TEXT_IMAGE", "look")
@@ -85,6 +86,19 @@ def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed:
     return "\n".join(["Timeline, oldest first:", *(timeline or ["- nothing yet"]), "", f"Now: {status}",
                       "On the screen (click #id):", listed or "(nothing listed: answer look to see the screen)", user]
                      + (["The screenshot:"] if image else []))
+
+
+def early(lines: list[str]) -> list[str]:
+    """The lines words still being spoken may start: opens and clicks up to the first other line. For
+    'type "Ada" into #1' the click on #1; the text waits for the last words (3.1-flash-lite typed early, 12-20 probe)."""
+    out = []
+    for line in lines:
+        if m := re.fullmatch(r'\s*type\s+".*"\s+into\s+(.+?)\s*', line):
+            return out + [f"click {m[1]}"]
+        if line.split(" ", 1)[0].lower() not in EARLY:
+            break
+        out.append(line)
+    return out
 
 
 def schema(executor: bool) -> dict:
@@ -403,9 +417,9 @@ class TextBrain:
         kind, text = d.get("kind"), (d.get("text") or "").strip()
         step = kind == "do" and d.get("goal") or kind == "act" and d.get("lines")
         if not snap.complete:
-            if kind == "act" and step and all(line.split(" ", 1)[0].lower() in EARLY for line in d["lines"]):
+            if kind == "act" and step and (lines := early(d["lines"])):
                 self.early = True
-                self._queue(kind, d, snap)
+                self._queue(kind, {**d, "lines": lines}, snap)
             return
         self._close(snap.upto, "not for Sky, ignored" if kind == "ignore" else "the user")
         if kind in ("wait", "ignore"):
