@@ -37,7 +37,7 @@ BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
 # Roy (12-20): Skydive does not talk, and talking slows Sky down. SKY_SPEAK=1 gives it its voice back.
-SPEAK = os.environ.get("SKY_SPEAK", "1") == "1"  # silent (0) took no action live on 12-20: off until fixed
+SPEAK = os.environ.get("SKY_SPEAK") == "1"
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
 # long after their last words to replace it: at 2.5 s the old plan ran on once (T4); Gemini's new
 # goal came 1.2-2 s after the correction in 58 of 67 T4 runs, at most 6.7 s.
@@ -91,7 +91,7 @@ Rules:
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
 
-SILENT = """You have no voice: what you write shows as one line on the user's screen, and every word costs time. While you work, write nothing: no narration, no "okay", no "done". Write only a question the user must answer (the one a result gives you, word for word), a short answer when the user asks you something, or a problem you cannot get past. Wherever these instructions say say, tell or speak, that is what they mean."""
+SILENT = """Nobody hears you: what you say only shows as one line of text on the user's screen, and every word costs time. While you work, write nothing: no narration, no "okay", no "done". Write only a question the user must answer (the one a result gives you, word for word), a short answer when the user asks you something, or a problem you cannot get past. Wherever these instructions say say, tell or speak, that is what they mean."""
 
 
 # Only when the executor's model server answers at the start of the session.
@@ -851,7 +851,6 @@ async def entrypoint(ctx: JobContext) -> None:
     llm = google.realtime.RealtimeModel(
         model=os.environ.get("SKY_MODEL", "gemini-4-live"),
         voice="Puck",
-        modalities=[types.Modality.AUDIO if SPEAK else types.Modality.TEXT],
         temperature=0.4,
         image_encode_options=images.EncodeOptions(format="JPEG", quality=80),
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
@@ -889,7 +888,9 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(
         agent=Sky(ctrl),
         room=ctx.room,
-        room_options=room_io.RoomOptions(participant_identity=voice_from, video_input=False,
+        # Gemini 4 Live answers only in audio (TEXT alone: 1007): silent, it still speaks, but nobody hears it
+        # and nothing waits for it to be played.
+        room_options=room_io.RoomOptions(participant_identity=voice_from, video_input=False, audio_output=SPEAK,
                                         close_on_disconnect=False),  # a page reload must not end the session
     )
     session.input.video = pump
