@@ -38,6 +38,15 @@ MAGIC = 0x5C7D  # kCGEventSourceUserData on every event we post, so the takeover
 LONG_EDGE = 1280
 # The display refreshes at 60 Hz: at 4 fps a new button waited up to 250 ms just to be captured.
 CAPTURE_FPS = 60
+# A changed screen is sent again this much later, as sky/browser.py does. The executor skips frames from
+# before its command settled (sky/fast.py), and a click changes the screen once: its first frame after a
+# click then came only with T7's next button (or the 1 s heartbeat), which it took for the click's own
+# doing (a miss, and the 1195 ms click).
+REFINE_S = 0.12
+# A click's focus reaches accessibility a little after the click (probes: "Full name" clicked, then
+# nothing focused): typing looks again for up to FOCUS_TRIES x FOCUS_WAIT_S before it gives up.
+FOCUS_TRIES = 6
+FOCUS_WAIT_S = 0.05
 
 # ---- pure logic (no permissions needed, unit tested) ----
 
@@ -258,14 +267,22 @@ def bfs(roots, expand, max_nodes: int = 2000, budget_s: float = 0.15):
             queue.extend(node["children"])
 
 
+def container(node: dict) -> bool:
+    """A window, a page or a group around other elements: its middle is whatever happens to be there
+    (t1: the window "WebRTC - Wikipedia", and an article's AXGroup "WebRTC" whose middle was a link to Opera).
+    Its children carry their own labels."""
+    return node.get("role") in CHAIN_TOP or (node.get("role") in ("AXGroup", "AXScrollArea") and bool(node["children"]))
+
+
 def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
     """Best node for label: visible before offscreen, exact before substring, interactive before not,
-    first in BFS order on ties. Raises ValueError with the closest visible labels when nothing matches."""
+    first in BFS order on ties; never a container. Raises ValueError with the closest visible labels when
+    nothing matches."""
     want = _norm(label)
     best, best_key, seen = None, None, {}
     for node in nodes:
         texts = node_labels(node)
-        if not texts:
+        if not texts or container(node):
             continue
         frame = node.get("frame")
         visible = bool(frame) and frame[2] > 0 and frame[3] > 0 and any(_contains(r, center(frame)) for r in visible_rects)
@@ -362,7 +379,7 @@ def _ax_node(el) -> dict:
     pos, size, kids = values[7:]
     pos, size = _ax_struct(pos, AS.kAXValueCGPointType), _ax_struct(size, AS.kAXValueCGSizeType)
     return {
-        "role": role, "title": title, "description": desc, "placeholder": placeholder, "value": value, "help": help_,
+        "el": el, "role": role, "title": title, "description": desc, "placeholder": placeholder, "value": value, "help": help_,
         "subrole": subrole, "frame": (pos.x, pos.y, size.width, size.height) if pos and size else None,
         # Closed menus would spend the node budget on hundreds of items nobody can see.
         "children": list(kids) if isinstance(kids, NSArray) and role != "AXMenuBarItem" else [],
@@ -507,6 +524,8 @@ class DesktopBackend:
         self._last_move = 0.0
         self._latest = None
         self._capture_stopped = False
+        self._sample_at = time.time()  # the last sample of any status from ScreenCaptureKit
+        self._stall_logged = False
         self._fresh = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._loop = self._stream = self._output = self._tap = self._tap_loop = self._pump_task = None
@@ -542,7 +561,7 @@ class DesktopBackend:
 
     def _on_sample(self, sample) -> None:
         # Runs on a ScreenCaptureKit queue. Idle frames (nothing changed) carry no image.
-        ts = time.time()
+        ts = self._sample_at = time.time()
         info = CMSampleBufferGetSampleAttachmentsArray(sample, False)
         if not info or info[0].get(SCK.SCStreamFrameInfoStatus) != SCK.SCFrameStatusComplete:
             return
@@ -562,20 +581,24 @@ class DesktopBackend:
     async def _pump(self, on_frame: OnFrame) -> None:
         """Send a frame when it visibly changed, and at least once a second."""
         await self._fresh.wait()
-        sent, sent_at = None, 0.0
+        sent, sent_at, refine = None, 0.0, False
         while True:
             self._fresh.clear()
             img, ts = self._latest
             thumb, now = luma_thumb(img), time.time()
             if frame_changed(sent, thumb):
-                sent, sent_at = thumb, now
+                sent, sent_at, refine = thumb, now, True
                 await on_frame(Frame(img, capture_ts=ts))
-            elif now - sent_at >= 1.0 and not self._capture_stopped:
+            elif now - sent_at >= (REFINE_S if refine else 1.0) and not self._capture_stopped:
                 # Unchanged while capture runs, so the screen still looks like this now. Once capture
                 # stopped nothing says so: the agent gets no picture rather than an old one as current.
-                sent_at = now
+                if now - self._sample_at > 2.0 and not self._stall_logged:
+                    # T7 12-20: no changed frame for the last 15 s of the run, with no stop from the system.
+                    log.warning("no capture sample for %.1f s", now - self._sample_at)
+                self._stall_logged = now - self._sample_at > 2.0
+                sent_at, refine = now, False
                 await on_frame(Frame(img, capture_ts=now))
-            wait = None if self._capture_stopped else max(0.01, sent_at + 1.0 - time.time())
+            wait = None if self._capture_stopped else max(0.01, sent_at + (REFINE_S if refine else 1.0) - time.time())
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._fresh.wait(), wait)
 
@@ -692,6 +715,27 @@ class DesktopBackend:
                 self._key(0, False, text=seg)
             await asyncio.sleep(0.01)
 
+    async def _choose(self, label: str, focus: list[dict], allow: str | None) -> str:
+        """Picks the option starting with label in the focused, closed dropdown by typing it, as a
+        person can, so its menu never opens."""
+        dropdown = _focus_label(focus)
+        what = f'choose "{label}" in "{dropdown}"'
+        if re.search(RISKY_DESKTOP, fold(label), re.IGNORECASE) and what != allow:
+            raise NeedsOK(what)
+        await self._confine()
+        for ch in label:  # one key each: the page's type-ahead reads key presses, and a longer string comes as committed text
+            self._key(0, True, text=ch)
+            self._key(0, False, text=ch)
+            await asyncio.sleep(0.01)
+        shown = None
+        for _ in range(FOCUS_TRIES):
+            await asyncio.sleep(FOCUS_WAIT_S)
+            focus = await _ax_lookup(_focus_chain)
+            shown = focus and focus[0].get("value")
+            if shown and _norm(shown).startswith(_norm(label)):
+                return f'chose "{shown}" in "{dropdown}"'
+        raise ValueError(f'no option "{label}" in the dropdown "{dropdown}"; it shows "{shown}"')
+
     async def _scroll(self, direction: str, amount: float) -> None:
         # Wheel events go to whatever is under the pointer: another app's window, or a browser's
         # toolbar. The middle of the window the model works in is its content, as in browser mode.
@@ -719,8 +763,21 @@ class DesktopBackend:
                     x, y = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
                     what = f"at ({cmd.x:.0f}, {cmd.y:.0f})"
                 else:
-                    node = await asyncio.to_thread(_find, cmd.target)
+                    try:
+                        node = await asyncio.to_thread(_find, cmd.target)
+                    except ValueError:
+                        focus = await _ax_lookup(_focus_chain)
+                        if not focus or focus[0].get("role") != "AXPopUpButton":
+                            raise
+                        return await self._choose(cmd.target, focus, allow)
                     x, y = center(node["frame"])
+                    if node["role"] == "AXPopUpButton":
+                        # Opened, its menu is a window of its own that accessibility and the confinement
+                        # can't see into (t2: the page's labels went, clicks on the menu were refused).
+                        await self._confine((x, y))
+                        await asyncio.to_thread(AS.AXUIElementSetAttributeValue, node["el"], "AXFocused", True)
+                        return (f'focused the dropdown "{node_labels(node)[0]}" without opening it; '
+                                'pick an option with click "<option>" (do not press enter or arrow keys)')
                     fx, fy = screen_to_frame(x, y, self.display, self.frame_size)
                     what = f'{node["role"]} "{node_labels(node)[0]}" at ({fx:.0f}, {fy:.0f})'
                 # Judged on what is under the point once the pointer is there (hover menus open on
@@ -739,7 +796,12 @@ class DesktopBackend:
                 return f"{done} {what}"
             case "type":
                 await self._confine()
-                if (risk := type_risk(cmd.text, await _ax_lookup(_focus_chain))) and risk != allow:
+                for _ in range(FOCUS_TRIES):
+                    focus = await _ax_lookup(_focus_chain)
+                    if focus and focus[0].get("role") in EDITABLE:
+                        break
+                    await asyncio.sleep(FOCUS_WAIT_S)
+                if (risk := type_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
                 await self._type(cmd.text)
                 return f"typed {len(cmd.text)} chars"
@@ -798,8 +860,8 @@ class DesktopBackend:
             Q.CFRunLoopStop(self._tap_loop)
         if self._pump_task is not None:
             self._pump_task.cancel()
-        if self._stream is not None:
-            # Fails when the stream already stopped on its own (display sleep, permission revoked).
+        if self._stream is not None and not self._capture_stopped:
+            # A stream the system stopped never calls this handler back (t4 12-20: the series hung 15 min here).
             with contextlib.suppress(RuntimeError):
                 await _completion(self._stream.stopCaptureWithCompletionHandler_)
 
