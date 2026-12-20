@@ -15,6 +15,7 @@ button:disabled{opacity:.5;cursor:default}
 .screen{position:relative}
 video{display:block;width:100%;border-radius:10px;background:#000;aspect-ratio:1280/840}
 #placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#9aa0a6;text-align:center;padding:16px}
+#log .ask{font-weight:600;color:#b45309}
 #log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;height:180px;overflow:auto;font-size:14px}
 .u{color:var(--muted)}.a{color:var(--ink)}
 #lat{position:absolute;right:10px;bottom:10px;width:440px;max-width:calc(100% - 20px);box-sizing:border-box;padding:8px 10px;border-radius:10px;
@@ -128,6 +129,8 @@ $('join').onclick = async () => {
     $('placeholder').textContent = 'disconnected';
     $('join').disabled = false; $('mute').disabled = true; $('stop').disabled = true;
   });
+  // Sky has no voice: a question it needs answered is marked and chimes once.
+  const chime = () => { const a = new AudioContext(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; g.gain.setValueAtTime(0.2, a.currentTime); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.3); o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 0.3); };
   // One line per transcript segment: interim versions of it replace each other in place.
   const segments = {};
   room.registerTextStreamHandler('lk.transcription', async (reader, from) => {
@@ -139,6 +142,7 @@ $('join').onclick = async () => {
     for await (const chunk of reader) {
       text += chunk;
       el.textContent = `${you ? 'you' : 'sky'}: ${text}`;
+      if (!you && text.trim().endsWith('?') && !el.classList.contains('ask')) { el.classList.add('ask'); chime(); }
       $('log').scrollTop = 1e9;
     }
   });

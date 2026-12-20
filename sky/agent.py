@@ -36,6 +36,8 @@ BURST_FPS = float(os.environ.get("SKY_BURST_FPS", "3"))
 BURST_S = 2.0
 REACTION_S = float(os.environ.get("SKY_REACTION_S", "0.5"))
 VAD_SILENCE_S = float(os.environ.get("SKY_VAD_SILENCE_S", "0.1"))
+# Roy (12-20): Skydive does not talk, and talking slows Sky down. SKY_SPEAK=1 gives it its voice back.
+SPEAK = os.environ.get("SKY_SPEAK") == "1"
 # A one-off executor goal holds its next command while the user talks, until Gemini has had this
 # long after their last words to replace it: at 2.5 s the old plan ran on once (T4); Gemini's new
 # goal came 1.2-2 s after the correction in 58 of 67 T4 runs, at most 6.7 s.
@@ -88,6 +90,9 @@ Rules:
 - The computer holds back any step that would submit a form, send a message, buy, pay or delete until the user says yes out loud. So never ask for permission yourself: when the user asked for such a step, call act or do for it. When a result asks for the user's OK, ask them the question it gives, word for word, and wait. Only a plain yes runs it, by itself, and you will be told; never call act or do for it again, and until you are told, say at most "Okay.": not that it is being done ("submitting now") or done, since the computer may still refuse it. Anything else ("yes, but wait", "hold on", "later", a question) runs nothing: answer what they asked in a few words, or say you will wait, and ask the question once more in one short sentence.
 - If a result says the user took over or said stop, do nothing until the user asks again.
 - Speak briefly: a few words to confirm what you are doing. Never read out coordinates or URLs."""
+
+SILENT = """You have no voice: what you write shows as one line on the user's screen, and every word costs time. While you work, write nothing: no narration, no "okay", no "done". Write only a question the user must answer (the one a result gives you, word for word), a short answer when the user asks you something, or a problem you cannot get past. Wherever these instructions say say, tell or speak, that is what they mean."""
+
 
 # Only when the executor's model server answers at the start of the session.
 DO_INSTRUCTIONS = """
@@ -526,9 +531,13 @@ class Controller:
     async def _nudge_if_announced(self, at: float) -> None:
         await asyncio.sleep(2.5)
         start, text = self.said
-        if (self.state_at == at and self._may_nudge(start) and self.last_act_at < start
-                and ANNOUNCES.search(text.strip())):
-            self._nudge("announced a step and ended its turn")
+        if SPEAK:
+            stalled = self.last_act_at < start and ANNOUNCES.search(text.strip())
+        else:
+            # Silent, it can end its turn after a step without a word.
+            start, stalled = at, self.speech_onset < self.last_act_at < at
+        if self.state_at == at and self._may_nudge(start) and stalled:
+            self._nudge("announced a step and ended its turn" if SPEAK else "ended its turn after a step")
 
     async def _nudge_if_silent(self, at: float) -> None:
         # Twice an ok result went back and the model never answered it, stuck in "thinking".
@@ -689,7 +698,8 @@ class Sky(Agent):
             """
             return await ctrl.do(goal, until_stopped)
 
-        super().__init__(instructions=INSTRUCTIONS + (DO_INSTRUCTIONS if ctrl.fast else ""),
+        instructions = INSTRUCTIONS if SPEAK else INSTRUCTIONS.replace(INSTRUCTIONS.splitlines()[-1], SILENT)
+        super().__init__(instructions=instructions + (DO_INSTRUCTIONS if ctrl.fast else ""),
                          tools=[do] if ctrl.fast else [])
         self.ctrl = ctrl
 
@@ -841,6 +851,7 @@ async def entrypoint(ctx: JobContext) -> None:
     llm = google.realtime.RealtimeModel(
         model=os.environ.get("SKY_MODEL", "gemini-4-live"),
         voice="Puck",
+        modalities=[types.Modality.AUDIO if SPEAK else types.Modality.TEXT],
         temperature=0.4,
         image_encode_options=images.EncodeOptions(format="JPEG", quality=80),
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,

@@ -72,7 +72,8 @@ def test_answered_turn_is_left_alone(ctrl, after):
 
 
 @pytest.mark.parametrize("handed_off", [False, True])
-def test_hand_off_draws_no_announced_step_nudge(ctrl, handed_off):
+def test_hand_off_draws_no_announced_step_nudge(ctrl, handed_off, monkeypatch):
+    monkeypatch.setattr(agent, "SPEAK", True)
     async def main():
         heard_request(ctrl, 3)
         ctrl.on_state("speaking")
@@ -86,7 +87,8 @@ def test_hand_off_draws_no_announced_step_nudge(ctrl, handed_off):
 
 
 @pytest.mark.parametrize("reported", [False, True])
-def test_spoken_report_draws_no_nudge(ctrl, reported):
+def test_spoken_report_draws_no_nudge(ctrl, reported, monkeypatch):
+    monkeypatch.setattr(agent, "SPEAK", True)
     async def main():
         ctrl.hand_off("write a script")
         ctrl.nudged_at -= 10  # the hand-off was 10 s ago
@@ -100,3 +102,16 @@ def test_spoken_report_draws_no_nudge(ctrl, reported):
         await real_sleep(0.05)
     asyncio.run(main())
     assert (agent.NUDGE in ctrl.session.replies) != reported
+
+
+@pytest.mark.parametrize("acted", [False, True])
+def test_silent_turn_after_a_step_draws_a_nudge(ctrl, acted):
+    async def main():
+        heard_request(ctrl, 3)
+        if acted:
+            ctrl.last_act_at = time.time() - 1
+        ctrl.on_state("thinking")
+        ctrl.on_state("listening")
+        await real_sleep(0.05)
+    asyncio.run(main())
+    assert (agent.NUDGE in ctrl.session.replies) == acted
