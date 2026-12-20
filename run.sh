@@ -75,4 +75,8 @@ python -m sky.client --backend "$MODE" --room "$SKY_ROOM" --start-url https://ww
   --log out/live/client.jsonl "$@" &
 CLIENT=$!
 set +m  # groups are set; skip bash's job notices
+if [ "${SKY_OPEN_PAGE:-1}" = 1 ]; then
+  for _ in $(seq 50); do lsof -ti "tcp:$SKY_WEB_PORT" -sTCP:LISTEN >/dev/null && break; sleep 0.1; done
+  open "http://localhost:$SKY_WEB_PORT"
+fi
 wait $CLIENT

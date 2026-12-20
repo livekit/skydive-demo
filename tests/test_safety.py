@@ -840,3 +840,40 @@ def test_a_closed_agent_window_is_opened_again():
             await b.close()
 
     asyncio.run(main())
+
+
+def test_the_voice_page_opened_in_the_agents_window_moves_to_the_users_browser(monkeypatch):
+    import http.server
+    import threading
+
+    import sky.browser
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    voice = f"http://localhost:{srv.server_port}/"
+    monkeypatch.setenv("SKY_WEB_PORT", str(srv.server_port))
+    opened = []
+    real = sky.browser.subprocess.Popen
+    monkeypatch.setattr(sky.browser.subprocess, "Popen",
+                        lambda args, **kw: opened.append(args) if args[:1] == ["open"] else real(args, **kw))
+
+    async def main():
+        b = BrowserBackend(headless=True, start_url=FORM)
+        await b.start(lambda f: None, lambda *a: None)
+        try:
+            await b.page.goto(voice)
+            for _ in range(50):
+                if b.page.url == FORM:
+                    break
+                await asyncio.sleep(0.1)
+            assert opened == [["open", voice]]
+            assert b.page.url == FORM
+        finally:
+            await b.close()
+
+    try:
+        asyncio.run(main())
+    finally:
+        srv.shutdown()
+    assert not sky.browser._is_voice_page("https://en.wikipedia.org/wiki/WebRTC")
+    assert not sky.browser._is_voice_page(f"http://localhost:{srv.server_port}0/")

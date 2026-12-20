@@ -701,7 +701,7 @@ async def record(win: Window, run_dir: Path, started: float, scene: str = "t1", 
     rs.proc = subprocess.Popen(
         [str(ROOT / "run.sh"), "desktop", "--log", str(rs.client_log)], cwd=ROOT, stdin=slave, stdout=slave,
         stderr=slave, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
-        env={**os.environ, "SKY_ROOM": room, "SKY_WEB_PORT": str(port)})
+        env={**os.environ, "SKY_ROOM": room, "SKY_WEB_PORT": str(port), "SKY_OPEN_PAGE": "0"})
     os.close(slave)
     threading.Thread(target=rs._drain, daemon=True).start()
     try:

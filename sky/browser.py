@@ -11,7 +11,9 @@ import base64
 import contextlib
 import io
 import json
+import os
 import re
+import subprocess
 import time
 
 from PIL import Image, ImageDraw, ImageFont
@@ -451,6 +453,11 @@ SHIFT_MARGIN_S = 0.1
 NAV_SETTLE_S = 2.0
 
 
+
+def _is_voice_page(url: str) -> bool:
+    return re.match(rf"https?://(localhost|127\.0\.0\.1):{os.environ.get('SKY_WEB_PORT', '8765')}(/|$)", url) is not None
+
+
 def _font(size: int) -> ImageFont.ImageFont:
     for path in ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"):
         try:
@@ -505,6 +512,7 @@ class BrowserBackend:
         self.page = await self._ctx.new_page()
         self._opening = False
         self.page.on("close", self._on_page_closed)
+        self.page.on("framenavigated", self._on_navigated)
         self._cdp = await self._ctx.new_cdp_session(self.page)
         self._cdp.on("Page.screencastFrame", self._on_screencast)
         await self._cdp.send("Page.enable")
@@ -538,6 +546,17 @@ class BrowserBackend:
         if page is self.page and not self._closing:
             url = page.url if page.url.startswith("http") else self.start_url
             self._tasks.append(asyncio.create_task(self._open_page(url)))
+
+    def _on_navigated(self, frame) -> None:
+        # The voice page in the agent's own window is gone at the agent's next `open`: show it in
+        # the user's browser instead.
+        if frame is self.page.main_frame and _is_voice_page(frame.url):
+            subprocess.Popen(["open", frame.url])
+            self._tasks.append(asyncio.create_task(self._leave_voice_page()))
+
+    async def _leave_voice_page(self) -> None:
+        if not await self.page.go_back():
+            await self.page.goto(self.start_url, wait_until="domcontentloaded")
 
     async def _on_new_page(self, page) -> None:
         # Keep everything in one tab: the screencast only watches the first page.

@@ -16,7 +16,7 @@ cd ~/Desktop/livekit/skydive-demo
 ./run.sh browser        # agent drives its own Chromium window
 ```
 
-Open http://localhost:8765, press "Start talking", allow the mic, and say for example "open Wikipedia and search for WebRTC". The page shows what the agent sees. Move the mouse in the Chromium window or press Esc twice to take over.
+run.sh opens the voice page (http://localhost:8765) in your own browser. Press "Start talking", allow the mic, and say for example "open Wikipedia and search for WebRTC". The page shows what the agent sees. The Chromium window that pops up is the agent's own: if the voice page is opened there, it moves to your browser. Move the mouse in that window or press Esc twice to take over.
 
 `./run.sh desktop` drives your real Mac instead. It needs Screen Recording, Accessibility and Input Monitoring for the app you run it from; `python -m sky.desktop --check` prints exactly what is missing, and run.sh stops when one is. Run it from Terminal so the grant survives Claude Code updates. To keep Sky inside one app, start it as `SKY_DESKTOP_ONLY=<pid> ./run.sh desktop` (for Chrome: `SKY_DESKTOP_ONLY=$(pgrep -xn "Google Chrome") ./run.sh desktop`): a click, key or scroll that would land on another app, the Dock, the menu bar or a system dialog is refused. Nothing is typed, clicked or opened while the screen is locked. `open URL` types the address into the browser on screen (Cmd-L) rather than opening the default browser.
 

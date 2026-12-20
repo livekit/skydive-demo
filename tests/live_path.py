@@ -155,7 +155,7 @@ class RunSh:
         self.proc = subprocess.Popen(
             [str(ROOT / "run.sh"), "browser", *extra], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave,
             start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
-            env={**os.environ, "SKY_ROOM": room, "SKY_WEB_PORT": str(port)})
+            env={**os.environ, "SKY_ROOM": room, "SKY_WEB_PORT": str(port), "SKY_OPEN_PAGE": "0"})
         os.close(slave)
         threading.Thread(target=self._drain, daemon=True).start()
 
