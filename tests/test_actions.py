@@ -470,6 +470,25 @@ def test_browser_drop_on_a_risky_control_asks_and_runs_on_the_yes(h):
     assert r["status"] == "ok" and h.fired() == ["dropped on trash"], r
 
 
+CANVAS_PAGE = FIRE + """<canvas id=c width=700 height=500 style="position:absolute;left:50px;top:50px;background:#fafafa"></canvas>
+<button style="position:absolute;left:800px;top:100px;width:150px;height:150px" onmouseup="F('dropped on trash')">Move to trash</button>
+<script>const g = document.getElementById('c').getContext('2d'); let down = null;
+  c.addEventListener('pointerdown', e => down = [e.offsetX, e.offsetY]);
+  addEventListener('pointerup', e => { if (down) { g.strokeRect(down[0], down[1], e.offsetX - down[0], e.offsetY - down[1]);
+    F('rect ' + down.join(',') + ' to ' + [e.clientX, e.clientY].join(',')); down = null; } });</script>"""
+
+
+def test_browser_drawing_on_a_canvas_asks_nothing_but_a_drop_on_trash_does(h):
+    """S3 and S6 (Excalidraw, a clock) in browser mode: a question on every stroke kills them."""
+    h.load("canvas", CANVAS_PAGE)
+    assert h.act([f"click {to1000(300, 300)}"])["status"] == "needs_ok"  # a click there still asks
+    r = h.act([f"drag {to1000(150, 150)} {to1000(450, 350)}"])
+    assert r["status"] == "ok" and h.fired() == ["rect 100,100 to 450,350"], r
+    r = h.act([f"drag {to1000(200, 200)} {to1000(875, 175)}"])
+    assert r["status"] == "needs_ok" and r["ask"] == 'drag onto "Move to trash"', r
+    assert h.fired() == ["rect 100,100 to 450,350"]
+
+
 def test_browser_drag_within_one_button_is_a_click(h):
     h.load("pad", PAD)
     r = h.act([f"drag {to1000(850, 420)} {to1000(870, 430)}"])

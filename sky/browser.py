@@ -84,6 +84,8 @@ SPY_JS = """
 })();
 """
 
+CANVAS = "click on a picture the page draws (a canvas), which this computer cannot read"
+
 # The safety rules, judged on the element itself: what a click on it, or a key while it has focus,
 # would set off, or null. Runs in the element's own frame.
 GATE_JS = """
@@ -293,7 +295,7 @@ const clickRisk = node => {  // node: what Chrome hit, maybe a text node or a ::
     e = fe;
   }
   if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) return 'click ' + EMBED;
-  if (el.tagName === 'CANVAS') return 'click on a picture the page draws (a canvas), which this computer cannot read';
+  if (el.tagName === 'CANVAS') return """ + json.dumps(CANVAS) + """;
   let plain = true, r = null;
   const owner = chain.find(clickable), test = owner && goes(owner) ? linkRisky : risky;
   for (const [i, e] of chain.entries()) {
@@ -855,9 +857,12 @@ class BrowserBackend:
         if inner[0].get("role") in CONTROLS and inner[0].get("node") == inner[1].get("node"):
             raise ValueError("nothing dragged: it starts and ends on the same control, which is a click on it; use click")
         what = f'"{inner[0]["name"]}"' if named(inner[0].get("name", "")) else ""
-        key = drag_risk(what, hit["key"], end["key"])
+        # A canvas is judged by names only, as on the desktop: a click there asks, but a press that moves away presses
+        # nothing, and a stroke ends on it too (Excalidraw).
+        (risk0, key0), (risk1, key1) = ((None, None) if h["risk"] == CANVAS else (h["risk"], h["key"]) for h in (hit, end))
+        key = drag_risk(what, key0, key1)
         if key and key != allow:
-            e = NeedsOK(drag_risk(what, hit["risk"], end["risk"]))
+            e = NeedsOK(drag_risk(what, risk0, risk1))
             e.allow = key
             raise e
         self._expect("mousedown", a)
