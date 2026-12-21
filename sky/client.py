@@ -372,12 +372,10 @@ class Computer:
                              allowed=allow, **spot)
                     results.append(res)
                     rest = lines[i + 1:]
-                    if cmd.verb == "type" and rest[:1] != ["press enter"] and (field := await self.backend.suggests()):
-                        # The next line would land on its suggestions, not where it was meant (Roy's Gmail, 12-21: a Tab
-                        # took Neil's suggestion and left the cursor in To, so the subject was typed there); told nothing,
-                        # the model waited with the suggestions open (E1).
-                        results.append(f'"{field}" suggests as you type: press enter to take the first suggestion or click one '
-                                       'by its #id. The cursor stays in it, so type into the other fields by their #id'
+                    if cmd.verb == "type" and (field := await self.backend.suggests()):
+                        results.append(f'"{field}" suggests as you type: look at the new options. Press enter if the first one is '
+                                       'the one the user named, else click it by #id; ask which only when several match the '
+                                       'spoken name. Use #ids for other fields'
                                        + ("; the lines after this one were not run" if rest else ""))
                         break
                 except AskAgain as e:  # nothing ran, and the user's next yes to the same question still counts

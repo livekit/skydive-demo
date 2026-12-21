@@ -36,6 +36,21 @@ def key(text: str) -> str | None:
     return KEYS.get(" ".join(w for w in grammar.normalize(text).split() if w not in _AROUND))
 
 
+def single_step(text: str) -> bool:
+    """One explicit interface command with a short target, not a continuation or a choice."""
+    command = re.sub(r"^(?:(?:okay|ok|no|now|please|sky|just|can you|could you)[.,! ]+)+", "", text.lower().strip())
+    verbs = r"click|tap|select|choose|open|close|dismiss|expand|collapse|switch|scroll|press|go"
+    match = re.fullmatch(rf"(?:{verbs}) ([\w-]+(?: [\w-]+){{0,5}})[.!?]?", command)
+    if not match:
+        return False
+    target = match[1]
+    if command.startswith("go "):
+        return target in ("back", "forward")
+    return not re.search(rf"\b({verbs}|and|or|then|also|after|before|every|until|twice|times|to|"
+                         r"write|type|enter|fill|paste|send|submit|draft|compose|create|make|reply|post|add|"
+                         r"save|delete|edit|rename|share|search|find|copy|move|insert|generate)\b", target)
+
+
 def features(text: str) -> np.ndarray:
     t = text.lower()
     words = re.findall(r"[a-z0-9']+", t)

@@ -93,6 +93,7 @@ class Executor:
     async def run(self, goal, max_steps=None, repeat=False, context="") -> str:
         self.stop()
         self.goals.append(goal)
+        self.max_steps = max_steps
         self.context = context
         self.goal, self.repeat, self.paused = goal, repeat, False
         self.current = done = asyncio.Event()
@@ -163,6 +164,70 @@ async def breath(c, finals: list[str]) -> None:
 
 def lines(comp) -> list[list[str]]:
     return [a["lines"] for a in comp.acts]
+
+
+def test_name_autocomplete_distinguishes_matching_names_from_other_suggestions():
+    for executor in (True, False):
+        rules = text_brain.system(executor, False)
+        assert "Inspect the refreshed suggestions" in rules
+        assert "click the sole matching name or address immediately" in rules
+        assert "Only if multiple options match the same spoken name, ask which" in rules
+
+
+@pytest.mark.parametrize("command", ["back", "forward"])
+def test_history_needs_the_whole_turn(make, command):
+    c, comp, model, log = make(lambda *_: WAIT)
+    phrase = f"Go {command}."
+
+    async def main():
+        await words(c, phrase, False)
+        await asyncio.sleep(0.04)
+        await words(c, f"Go {command} to the heading.", True)
+        await asyncio.sleep(0.08)
+        await breath(c, ["Actually,", phrase])
+        await asyncio.sleep(0.08)
+        await breath(c, [phrase, "to the heading."])
+        await asyncio.sleep(0.08)
+        assert not comp.acts
+        await breath(c, [phrase])
+        await asyncio.sleep(0.06)
+    asyncio.run(main())
+    assert lines(comp) == [[command]] and comp.acts[0]["source"] == "instant"
+    assert (f"{phrase} to the heading.", True) in model.asked
+
+
+@pytest.mark.parametrize("final_first", [True, False])
+def test_history_waits_for_both_end_of_turn_and_final(make, final_first):
+    c, comp, model, log = make(lambda *_: WAIT)
+    c.turn_detector = True
+
+    async def main():
+        c.on_voice(True, time.time())
+        c.on_voice(False, time.time())
+        if final_first:
+            await words(c, "Forward.", True)
+        else:
+            c.on_turn(True, 0.9, 10, c.quiet_at)
+        await asyncio.sleep(0.05)
+        assert not comp.acts
+        if final_first:
+            c.on_turn(True, 0.9, 10, c.quiet_at)
+        else:
+            await words(c, "Forward.", True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert lines(comp) == [["forward"]] and not c.brain.turn
+
+
+def test_history_does_not_run_on_the_tail_of_an_interrupted_turn(make):
+    c, comp, model, log = make(lambda *_: WAIT)
+
+    async def main():
+        c.last_act_at = time.time()
+        await breath(c, ["No.", "Go back."])
+        await asyncio.sleep(0.06)
+    asyncio.run(main())
+    assert not comp.acts and not log.kinds("instant")
 
 
 def test_acts_on_words_still_being_spoken(make):
@@ -516,6 +581,40 @@ def test_a_line_shows_on_the_page_in_the_harness_order(make):
     assert [(f, t) for _, f, t in comp.user] == [("true", "What is this page about?")]
 
 
+def test_final_objection_interrupts_repeat_and_retires_a_late_result(make):
+    c, comp, model, log = make(lambda heard, *_: {"kind": "act", "lines": ["press tab" if heard else SUBMIT]})
+
+    async def main():
+        await c.do("keep sorting cards", True)
+        await asyncio.sleep(0.01)
+        c.brain._start("result")
+        await asyncio.sleep(0)
+        await words(c, "No.", False)
+        c.on_turn(True, 0.9, 10, time.time())
+        assert c.fast.busy and not c.paused
+        await words(c, "No! Nope.", True)
+        await asyncio.sleep(0.05)
+        assert c.paused and not c.fast.busy and log.kinds("stop")
+        assert not comp.acts and not comp.lines and model.asked == [("", True)]
+        await breath(c, ["Move to the next field"])
+        await asyncio.sleep(0.1)
+        assert lines(comp) == [["press tab"]]
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("text", ["No, use the other one", 'Type "no"', "No."])
+def test_corrections_dictation_and_idle_negatives_still_reach_flash(make, text):
+    c, _, model, _ = make(lambda *_: WAIT)
+    if text != "No.":
+        c.last_act_at = time.time()
+
+    async def main():
+        await breath(c, [text])
+        await asyncio.sleep(0.05)
+        assert model.asked == [(text, True)] and not c.paused
+    asyncio.run(main())
+
+
 def test_a_stop_drops_what_was_about_to_run(make):
     c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["open wikipedia.org"]}
                                if complete and "Wikipedia" in heard else WAIT)
@@ -662,6 +761,37 @@ def test_start_puts_the_brain_in_the_sessions_place_and_warms_the_model(monkeypa
     assert [kw["model"] for kw in log.kinds("text_model_ready")] == ["gemini-2.5-flash-lite"]
 
 
+@pytest.mark.parametrize("desktop", [False, True])
+@pytest.mark.parametrize("executor", [False, True])
+def test_flash_asks_before_editing_an_unspecified_value(desktop, executor):
+    rules = text_brain.system(executor, desktop)
+    assert 'ask for that value with "say" before editing it' in rules
+    assert "Never guess or try a value while waiting" in rules
+
+
+def test_delegate_requires_a_deliverable_and_continuous_operation_uses_executor(make):
+    for executor in (True, False):
+        rules = text_brain.system(executor, False)
+        assert "Only delegate when the user asks for a deliverable" in rules
+        assert ('use "do" with "until_stopped": true' in rules) == executor
+
+    goal = "Keep sorting these cards as fast as possible"
+    task = "Build a script to sort these cards"
+    c, _, _, _ = make(lambda heard, *_: {"kind": "do", "goal": goal, "until_stopped": True}
+                      if heard == goal else {"kind": "delegate", "task": task})
+    builds = []
+    c.hand_off = builds.append
+
+    async def main():
+        await breath(c, [goal])
+        await asyncio.sleep(0.1)
+        assert c.fast.goals == [goal] and c.fast.repeat and not builds
+        await breath(c, [task])
+        await asyncio.sleep(0.1)
+        assert builds == [task] and c.fast.goals == [goal]
+    asyncio.run(main())
+
+
 def test_without_the_executor_the_model_is_not_offered_do():
     assert "do" not in text_brain.schema(False)["properties"]["kind"]["enum"]
     assert "do" in text_brain.schema(True)["properties"]["kind"]["enum"]
@@ -680,6 +810,50 @@ def test_the_ignore_task_fails_on_any_action_or_line_before_the_real_request(mon
     state = {"url": "https://en.wikipedia.org/wiki/Raspberry_Pi", "scroll_y": 0, "submitted": False, "fields": {}}
     v = rt.judge("tignore", "t-x", state, sorted(client, key=lambda e: e["ts"]), agent_log, [], 0, 30)
     assert [b["ok"] for b in v["bars"]] == [not acted, not wrote, True]
+
+
+@pytest.mark.parametrize("controls, path", [("fresh", "list"), ("empty", "image"), ("late", "timeout_image")])
+def test_only_fresh_interims_skip_the_image(make, monkeypatch, controls, path):
+    monkeypatch.setattr(text_brain.images, "encode", lambda *_: b"screen")
+    c, comp, model, log = make(lambda *a: WAIT)
+    c.pump.latest, c.pump.latest_capture = object(), 1.0
+    c.listed = '#1 field "old"'
+    if controls == "fresh":
+        comp.listed = '#1 field "Name"'
+    if controls == "late":
+        monkeypatch.setattr(text_brain, "LIST_S", 0.005)
+        c.elements = lambda: asyncio.sleep(1)
+
+    async def main():
+        await words(c, "Find the", False)
+        await asyncio.sleep(0.06)
+        await words(c, "Find the address", True)
+        await asyncio.sleep(0.06)
+        c.brain._start("result")
+        await asyncio.sleep(0.06)
+    asyncio.run(main())
+    assert log.kinds("brain_decision")[0]["path"] == path
+    assert [image for _, image in model.calls] == [None if controls == "fresh" else b"screen", b"screen", b"screen"]
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_interim_look_only_for_current_words_and_no_ambiguous_field(make, monkeypatch, redirect):
+    monkeypatch.setattr(text_brain.images, "encode", lambda *_: b"screen")
+    c, comp, model, log = make(lambda w, done, p: WAIT if done else {"kind": "look"} if "The screenshot:" not in p
+                               else {"kind": "act", "lines": ['click "Name"']})
+    c.pump.latest, c.pump.latest_capture = object(), 1.0
+    comp.listed = '#1 field "Name"\n#2 field "Name"'
+
+    async def main():
+        await words(c, "Fill in", False)
+        await asyncio.sleep(0.01)
+        if redirect:
+            await words(c, "Never mind", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert not comp.acts
+    assert log.kinds("brain_decision")[0]["path"] == ("list" if redirect else "list_then_image")
+    assert [image for _, image in model.calls] == [None, b"screen"]
 
 
 def test_the_list_goes_in_and_a_screenshot_only_when_the_model_asks(make, monkeypatch):
@@ -974,6 +1148,27 @@ def test_a_line_restyled_on_request_and_cleared(make):
     assert comp.styles == [None, {"color": "#ff3b30"}, {"size": 48.0}]  # the computer keeps the red (sky/marks.py)
     assert [json.loads(p) for m, p in comp.rpcs if m == RPC_SHOW] == [{"items": [], "clear": ["caption"]}]
     assert any("you: show → cleared: caption" in p for p, _ in model.calls)  # the next decision knows
+    status = [p.split("Current caption: ")[1].splitlines()[0] for p, _ in model.calls]
+    assert json.loads(status[3]) == {"text": comp.lines[0], "style": {"color": "#ff3b30", "size": 48}}
+    assert status[-1] == "none"
+
+
+def test_caption_replacement_and_clear_do_not_restyle_history_or_selection(make):
+    decisions = iter([{"kind": "say", "text": "New words"}, {"kind": "show", "clear": ["all"]},
+                      {"kind": "say", "style": {"size": 40}}])
+    c, comp, model, _ = make(lambda heard, *_: next(decisions) if heard else WAIT)
+    comp.listed = '#4 field "Notes" focused holds "selected text"'
+
+    async def main():
+        await c.brain.say("Original", {"color": "blue"})
+        for request in ["Replace your line", "Clear everything", "Make it bigger"]:
+            await breath(c, [request])
+            await asyncio.sleep(0.08)
+    asyncio.run(main())
+    assert comp.lines == ["Original", "New words"] and not comp.acts
+    assert 'Current caption: {"text": "New words", "style": {}}' in model.calls[1][0]
+    last = model.calls[-1][0]
+    assert "Current caption: none" in last and "selected text" in last and 'you wrote: "New words"' in last
 
 
 def test_drawings_go_to_the_computer_and_their_ids_into_the_timeline(make):

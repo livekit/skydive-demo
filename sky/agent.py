@@ -25,7 +25,7 @@ from livekit.agents.voice import io as vio
 from livekit.agents.voice import room_io
 from livekit.plugins import deepgram, google, silero
 
-from . import delegate, grammar
+from . import delegate, grammar, marks
 from .fast import FastExecutor, server_url
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STOP, TOPIC_EVENTS, parse_line
@@ -223,6 +223,9 @@ class Controller:
         self.paused = False
         self.instant: tuple[set[str], float] = (set(), 0.0)
         self.instant_confirmed = False  # the final transcript was exactly the instant phrase
+        self.utterance = ""
+        self.navigation: list[str] | None = None
+        self.turn_end = 0.0
         self.stopped_at = 0.0
         self.speech_onset = 0.0  # when the agent last heard the user start speaking
         self.talking = False  # the user's mic is loud right now
@@ -231,6 +234,7 @@ class Controller:
         self.state, self.state_at, self.speaking_at = "", 0.0, 0.0
         self.acting, self.result = False, (0.0, "")  # (time, status) of the last model act
         self.said = (0.0, "")  # (start, text) of the model's last utterance
+        self.board = marks.Board()
         self.nudged_at = 0.0
         self.fast: FastExecutor | None = None
         self.doing: asyncio.Task | None = None  # the executor's run for the latest do
@@ -305,8 +309,14 @@ class Controller:
         self.talking = loud
         if not loud:
             self.quiet_at = at
+            if self.navigation:
+                self._navigate()
             return
         gap, self.speech_onset = at - self.quiet_at, at
+        ended = self.turn_end >= self.quiet_at if self.turn_detector else gap >= HOLD_QUIET_S
+        if ended:
+            self.utterance = ""
+        self.navigation = None
         if gap >= TAKEOVER_GAP_S:
             self.held_mid = False
         busy = (self.fast and self.fast.busy) or self.acting
@@ -327,6 +337,9 @@ class Controller:
     def on_turn(self, ended: bool, p: float, ms: float, at: float) -> None:
         """The end-of-turn model's verdict on the pause that began at `at`."""
         self.log("eot", ended=ended, p=round(p, 3), ms=round(ms, 1), at=at)
+        if ended:
+            self.turn_end = at
+            self._navigate()
 
     def heard_all(self, quiet_s: float) -> bool:
         """The user has been quiet for quiet_s and the transcript of their last words is in."""
@@ -402,6 +415,8 @@ class Controller:
             self.log("show_failed", error=str(e))
             return f"failed: {e}"
         self.log("show_result", **out)
+        if "caption" in out["cleared"] or "all" in out["cleared"]:
+            self.board.line = None
         said = [f"drawn: {', '.join(out['shown'])}"] if out["shown"] else []
         if out["cleared"]:
             said.append(f"cleared: {', '.join(out['cleared'])}")
@@ -486,7 +501,7 @@ class Controller:
         return result + (". Check the new screen and do the next step until the request is done."
                          if out["status"] == "ok" else "") + await self.on_screen()
 
-    async def do(self, goal: str, until_stopped: bool, context: str = "") -> str:
+    async def do(self, goal: str, until_stopped: bool, context: str = "", max_steps: int | None = None) -> str:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
@@ -513,12 +528,12 @@ class Controller:
         # In the background, not blocking the tool call: blocked, Gemini stayed silent until the
         # executor was done (first words 6.3 s after the user, p50 of 6 runs, and none during T7)
         # instead of 2.2 s, and the tasks took as long either way (out/blk-b vs out/blk-nb).
-        self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped, context))
+        self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped, context, max_steps))
         return DO_STARTED
 
-    async def _do_and_report(self, goal: str, until_stopped: bool, context: str = "") -> None:
+    async def _do_and_report(self, goal: str, until_stopped: bool, context: str = "", max_steps: int | None = None) -> None:
         await self._end_wait()
-        result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped, context=context)
+        result = await self.fast.run(goal, max_steps=300 if until_stopped else max_steps, repeat=until_stopped, context=context)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
         if result.startswith(STUCK):
@@ -687,7 +702,12 @@ class Controller:
             await self.stop("gemini stop", interrupt=False)
         return "Stopped: nothing runs on the screen until the user asks for something new. Tell them in a few words."
 
-    async def on_transcript(self, text: str, final: bool) -> None:
+    async def on_transcript(self, text: str, final: bool, *, original: str | None = None) -> None:
+        self.navigation = None
+        if final:
+            self.utterance = f"{self.utterance} {original or text}".strip()
+        if not text:
+            return
         action = grammar.match(text)
         if action == grammar.STOP:
             if not self.paused:  # stopping on an interim is safe, and every ms counts here
@@ -736,16 +756,38 @@ class Controller:
                 p["heard"] = (p["heard"] + " " + text).strip()
             else:
                 self.drop_pending(p, heard=text)  # they spoke before being asked: that is no answer
+        # A final can be just one fragment. History needs the whole turn, including words already routed.
+        if action in (["back"], ["forward"]):
+            self.instant_confirmed = False
+            if final and not self.pending and grammar.match(self.utterance) == action:
+                self.navigation = action
+                asyncio.get_running_loop().call_soon(self._navigate)
+            return
         # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
         # final. If the final turns out longer, the extra scroll is harmless, and the model's
         # own action is not swallowed because instant_confirmed stays False.
-        sentence_done = final or text.rstrip().endswith((".", "!", "?", "。"))
-        if action and sentence_done and time.time() - self.instant[1] > 1.5:
+        if action and (final or text.rstrip().endswith((".", "!", "?", "。"))):
+            self._instant(action, text, final)
+        if final:
+            self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
+
+    def _navigate(self) -> None:
+        if not self.navigation or self.talking or self.paused or self.held_at or self.pending:
+            return
+        if self.turn_detector and self.turn_end <= self.speech_onset:
+            return
+        if not self.turn_detector and (delay := self.quiet_at + HOLD_QUIET_S - time.time()) > 0:
+            asyncio.get_running_loop().call_later(delay, self._navigate)
+            return
+        action, self.navigation = self.navigation, None
+        self._instant(action, self.utterance, True)
+        self.instant_confirmed = True
+
+    def _instant(self, action: list[str], text: str, final: bool) -> None:
+        if time.time() - self.instant[1] > 1.5:
             self.instant = ({_key(line) for line in action}, time.time())
             self.log("instant", text=text, action=action, final=final)
             asyncio.create_task(self._send_logged(action))
-        if final:
-            self.instant_confirmed = bool(action) and time.time() - self.instant[1] < 3
 
     async def _resume_after(self, onset: float, heard: float) -> None:
         await asyncio.sleep(RESUME_S)

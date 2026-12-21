@@ -30,6 +30,7 @@ from .protocol import expand, parse_line
 
 # What the computer answers a click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
 UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
+EARLY_CLICK = os.environ.get("SKY_EARLY_CLICK") == "1"
 
 def _seen(path: Path) -> bool:
     """Whether a URL file was ever written here: once fast_up has run, a missing file means no GPU now."""
@@ -320,7 +321,7 @@ class FastExecutor:
         self._frame: tuple[object, float] | None = None
         self._new = asyncio.Event()
         self._task: asyncio.Task | None = None
-        self._settled = 0.0  # only frames captured after this can show the effect of our last command
+        self._settled = 0.0
         self._prev: np.ndarray | None = None  # thumb of the last frame looked at
         self._moved: np.ndarray | None = None  # per cell: capture time it last moved between two of them
         self._go = asyncio.Event()  # cleared while the user talks (pause)
@@ -390,13 +391,15 @@ class FastExecutor:
             self._moved[np.abs(th - self._prev) > MOVED] = ts
         self._prev = th
 
-    async def _next_frame(self, after: float, seen: dict | None, recheck: float) -> tuple[object, float, np.ndarray, bool]:
+    async def _next_frame(self, after: float, seen: dict | None, recheck: float,
+                          probe=None) -> tuple[object, float, np.ndarray, bool]:
         """The newest frame captured after `after`; while the model waits (seen: the frame it
         answered "wait" to), only one that changed where the screen keeps still, or after
         `recheck` one with a small change there, or any one if seen was itself a fresh change. If seen
         is a frame the model skipped (the first after its click), with no newer one by `recheck` it is still the
         screen and gets the look: S8b's button, hit and up elsewhere at once, waited for the 1 s heartbeat.
         Returns (frame, capture time, thumb, changed)."""
+        candidate = None
         while True:
             while not (self._frame and self._frame[1] > after):
                 self._new.clear()
@@ -407,6 +410,23 @@ class FastExecutor:
                     return frame, ts, thumb(frame), False
             frame, ts = self._frame
             th = thumb(frame)
+            if probe:
+                before, point, finish = probe
+                early = ts <= self._settled
+                jump = False
+                if early and th.shape == before.shape:
+                    diff = np.abs(th - before)
+                    near = _near(point, th.shape)
+                    jump = bool(_grow(diff > MOVED).mean() <= 0.1 and (diff[~near] > CHANGED).any())
+                    if jump and candidate is None:
+                        candidate = th
+                self.log("fast_capture", frame_ts=ts, offset_ms=round((ts - finish) * 1000, 2),
+                         early=early, jump=jump, admitted=not early or EARLY_CLICK and jump,
+                         matches_settled=(bool(np.all(np.abs(candidate - th) <= CHANGED))
+                                          if not early and candidate is not None and candidate.shape == th.shape else None))
+                if early and not (EARLY_CLICK and jump):
+                    after = ts
+                    continue
             self._track(th, ts)
             if seen is None:
                 return frame, ts, th, False
@@ -438,6 +458,7 @@ class FastExecutor:
         # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
         # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
         after, seen, recheck = self._settled, None, 0.0
+        probe = None
         acted, own, decided_on, landed = time.time(), None, None, None
         newer = None  # a frame that showed a change while the model looked at an older one
         failed: dict[str, list] = {}  # since a command last ran: line -> [times sent and failed or asked for since, why]
@@ -453,7 +474,8 @@ class FastExecutor:
                 (frame, ts, th, changed), newer = newer, None
             else:
                 try:
-                    frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck), FRAME_WAIT_S)
+                    frame, ts, th, changed = await asyncio.wait_for(self._next_frame(after, seen, recheck, probe), FRAME_WAIT_S)
+                    probe = None
                 except TimeoutError:
                     return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
@@ -539,6 +561,8 @@ class FastExecutor:
             if not self._go.is_set():
                 continue  # decided while the user started talking: look again once they are heard
             s.line = "\n".join(says_what(line, self.goal, marks) for line in s.line.splitlines())
+            if max_steps == 1 and ("\n" in s.line or s.line.startswith("type ")):
+                return "stopped: needs more than a single interface action"
             if (f := failed.get(s.line)) and f[0] >= FAILS:
                 f[0] += 1
                 if not repeat or f[0] >= STUCK:
@@ -596,6 +620,12 @@ class FastExecutor:
                                      or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + settle)
             if repeat and last.startswith("press ") and not out.get("shown_ts"):
                 after -= settle
+            elif (repeat and landed and out["status"] == "ok" and not out.get("shown_ts")
+                  and last.startswith("click ") and "\n" not in last):
+                after -= settle
+                probe = th, landed, after
+        if max_steps == 1 and out["status"] == "ok":
+            return "done: " + history[0]
         return f"gave up after {max_steps} commands: " + "; ".join(history)
 
     async def locate(self, what: str) -> tuple[float, float, str, float] | None:

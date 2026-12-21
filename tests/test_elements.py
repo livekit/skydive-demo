@@ -18,7 +18,7 @@ from sky import agent
 from sky.backend import NeedsOK, described_risk, icon_risk
 from sky.browser import BAR, H, W
 from sky.fast import FastExecutor
-from sky.protocol import RPC_ELEMENTS, expand, parse_line
+from sky.protocol import RPC_ACT, RPC_ELEMENTS, expand, parse_line
 from tests.test_nudges import ctrl, real_sleep  # noqa: F401 - the fixture
 from tests.test_safety import FIRE, Harness
 
@@ -678,10 +678,19 @@ def test_an_act_stops_after_typing_into_a_field_that_suggests(h):
     assert r["status"] == "ok" and r["results"][-1].startswith('"To recipients" suggests as you type')
     assert r["results"][-1].endswith("the lines after this one were not run")
     assert h.fired() == [] and h.run(h.backend.state())["fields"]["subject"] == ""
-    assert h.act(['type "Neil" into "To recipients"', "press enter"])["status"] == "ok"  # picks one: no yes needed (Roy)
+    r = h.act(['type "Neil" into "To recipients"', "press enter"])
+    assert r["results"][-1].endswith("the lines after this one were not run")
+    assert h.act([f'click #{ids(h)["Neil Shah"]}'])["status"] == "ok"
     r = h.act(['type "Good morning" into "Subject"', "press tab"])
     assert r["status"] == "ok" and not any(x.startswith("stopped") for x in r["results"])
 
+
+def test_typing_a_name_stops_before_a_default_pick(h):
+    h.load("contacts", MAIL.replace("=== 'Tab'", "=== 'Enter'").replace(
+        "Neil Shah</div>", "Neil Shah</div><div role=option>Neil Kim</div>"))
+    assert h.act(['click "To recipients"'])["status"] == "ok"
+    h.act(['type "Neil"', "press enter"])
+    assert not h.fired() and {"Neil Shah", "Neil Kim"} <= ids(h).keys()
 
 
 def test_typing_into_a_text_area_by_id_starts_at_its_top(h):

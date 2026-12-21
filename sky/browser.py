@@ -368,7 +368,7 @@ const nameOf = e => {
   const root = e.getRootNode();
   const t = [...(e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean).map(id => root.getElementById && root.getElementById(id))
                .filter(Boolean).map(x => x.textContent), e.getAttribute('aria-label'),
-             ...(isField(e) ? [...[...(e.labels || [])].map(l => l.innerText), e.getAttribute('placeholder')]
+             ...(isField(e) && role(e) !== 'option' ? [...[...(e.labels || [])].map(l => l.innerText), e.getAttribute('placeholder')]
                : [e.tagName === 'INPUT' ? e.value || e.alt : null, e.innerText, ...[...e.querySelectorAll('img[alt],[aria-label],svg title')]
                    .map(d => d.tagName.toLowerCase() === 'title' ? d.textContent : d.getAttribute('alt') || d.getAttribute('aria-label'))]),
              e.getAttribute('title')]
@@ -477,10 +477,10 @@ ELEMENTS_JS = "() => {" + GATE_JS + """
   return [...kept].filter(([e, it]) => !(it.role === 'clickable' && outer.has(e))).map(([, it]) => it);
 }"""
 KEY_RISK_JS = "([what, kind, plain]) => {" + GATE_JS + " return keyRisk(what, kind, plain); }"
-# The focused field's name when it suggests as you type (a To field, a datalist), else null.
+# In a search box Enter runs the query rather than committing a name.
 SUGGESTS_JS = "() => {" + GATE_JS + """
   const e = focused().el;
-  return e && suggests(e) ? fieldName(e) : null;
+  return e && suggests(e) && !isSearchInput(e) ? fieldName(e) : null;
 }"""
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so

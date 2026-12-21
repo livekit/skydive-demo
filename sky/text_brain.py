@@ -77,13 +77,17 @@ Answer with one JSON decision:
 - "say" with "text": a short line shown to the user: only a question they must answer, a short answer to their question, or a problem you cannot get past. Never narration, "okay" or "done". "style": {"color": "red", "size": 40} shows it in that color and size (points, 15 is normal); "style" without "text" restyles the line shown now.
 - "show": draws on the screen over any app, and the screenshots show it. "items": {"type": "text", "text", "x", "y"} (starts at x,y), {"type": "check", "x", "y"}, {"type": "circle" or "rect", "box": [x0, y0, x1, y1]} (the circle fills the box), {"type": "arrow" or "line", "from": [x, y], "to": [x, y]}, {"type": "path", "points": [[x, y], ...]} (a freehand sketch); each may have "color", "size" (text and check, points), "width" and an "id" (the same id replaces it). "clear": ids to remove first, "caption" for your line, or "all". X and Y are 0-1000 across and down the screen, as in the list.
 - "delegate" with "task": the user wants something written or built (a script, a program, a document): Claude Code does it. Pass their words with every detail, and add "text": "Claude Code is on it." When the timeline says Claude Code finished, say in one or two sentences what it made and that it is in Sky's delegate folder.
+  Only delegate when the user asks for a deliverable. Speed or autonomy in operating the current interface does not imply a request to build a tool.
 - "ignore": the words are not for Sky: the user talking to someone else ("Hey Sam, can you open the window?"), a podcast, video or another person in the background (stories, past tense, a host talking to listeners), thinking aloud, small talk.
 
 While the user is still speaking: once the words are clearly a request to Sky and its first step cannot change with more words, start that step with act: for "Open Wikipedia and search for ..." open wikipedia.org; for a form, click its first field. Only open or click before they are done; everything else waits for the end. Never act early on a story or on words to someone else. When the rest changes the goal ("no, wait, search for X instead"), give the new step once they are done. Never start again what runs or ran: wait.
 
 Rules:
+- When editing your current caption's appearance, use "say" with "style" only, omitting "text" unless asked to replace the words. To remove it use {"kind":"show","clear":["caption"]}. Only the current caption in Now is visible, not past replies. A selection in an app belongs to the document, not the caption.
 - A named website: open it and use its own search box. No search engine unless asked.
 - Type only what the user said: never make up a name, an email or any other value. While some are missing, wait for them.
+- Once the user finishes asking to change a field without giving the value needed, ask for that value with "say" before editing it. Never guess or try a value while waiting.
+- For name autocomplete use act, never do. Type only the user's own search text into a recipient field and end the batch. Inspect the refreshed suggestions: click the sole matching name or address immediately, even if other names appear. Only if multiple options match the same spoken name, ask which before choosing. Resolve their answer against the options now shown. Never take an unrelated first result.
 - Change only what the user asked for: never tick, fill or choose a field they did not mention.
 - Submit a form only once the user has given what each of its fields needs; until then fill what they gave and wait.
 - Write what was spoken as it is written: "ada at example dot com" is ada@example.com, "example dot com" is example.com.
@@ -103,6 +107,7 @@ Rules:
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
 DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Use it when the steps must watch the screen: a page or window not open yet, something that moves or shows up (a list of suggestions), a repeat. When what to click and type into is on the list now, act with its #id instead, all the fields in one act: type "Neil" into #120, type "Hi" into #125. In a goal, name only labels the list shows, word for word, or on a page not open yet the ones you expect there: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one. The executor clicks, types, scrolls and presses keys; it cannot drag.
+  For ongoing interaction with visible feedback, use "do" with "until_stopped": true and the user's goal. Let the executor choose each move.
 """
 
 
@@ -139,13 +144,13 @@ def early(lines: list[str], listed: str) -> list[str]:
     list; for 'type "Ada" into #1' its click, the text waiting for the last words (3.1-flash-lite typed early, 12-20
     probe). Nothing after it: an id read before an open names nothing on the next page, and a button may submit
     ("Search" alone clicked Wikipedia's search button, tignore 12-20)."""
-    fields = {k for m in re.finditer(r'^#(\d+) (\S+)(?: "([^"]*)")?', listed, re.M) if m[2] in FIELDS
-              for k in (f"#{m[1]}", f'"{(m[3] or "").lower()}"')}
+    fields = [k for m in re.finditer(r'^#(\d+) (\S+)(?: "([^"]*)")?', listed, re.M) if m[2] in FIELDS
+              for k in (f"#{m[1]}", f'"{(m[3] or "").lower()}"')]
     line = lines[0].strip()
     if m := re.fullmatch(r'type\s+".*"\s+into\s+(.+)', line):
         line = f"click {m[1]}"
     verb, _, target = line.partition(" ")
-    return [line] if verb == "open" or verb == "click" and target.lower() in fields else []
+    return [line] if verb == "open" or verb == "click" and fields.count(target.lower()) == 1 else []
 
 
 def one_step(goal: str) -> list[str] | None:
@@ -321,18 +326,28 @@ class TextController(agent.Controller):
         super().on_voice(loud, at)
 
     async def on_transcript(self, text: str, final: bool) -> None:
+        original = text
         if self.brain:
             self.brain._show_user(text, final)
-            if not (text := self.brain.unrouted(text, final)):
-                return
-        await super().on_transcript(text, final)
-        if self.brain:
-            self.brain.heard(text, final)
+            text = self.brain.unrouted(text, final)
+        await super().on_transcript(text, final, original=original)
+        if self.brain and text:
+            await self.brain.heard(text, final)
+
+    def _navigate(self) -> None:
+        if not self.navigation:
+            return
+        if self.brain and grammar.match(self.brain._words()) != self.navigation:
+            self.navigation = None
+            return
+        super()._navigate()
+        if self.brain and self.instant_confirmed and not self.navigation:
+            self.brain._close(self.brain._upto(), "the user (an instant command, run by itself)")
 
     def on_turn(self, ended: bool, p: float, ms: float, at: float) -> None:
         super().on_turn(ended, p, ms, at)
         if ended and self.brain:
-            self.brain.turn_ended(at)
+            self.brain.turn_ended()
 
 
 class TextBrain:
@@ -357,7 +372,6 @@ class TextBrain:
         self.segment = uuid.uuid4().hex[:12]
         self.jpeg = (0.0, b"")
         self.router = router.Router()
-        self.ended_at = 0.0  # the pause the end-of-turn model last called the end of the user's turn
         self.routed = (0, 0.0)  # words of an interim the fast path ran, and until when their final may still come
         self.routed_seq = 0  # Flash's decisions on words up to this one are dropped: the fast path took the words
         self.told_stuck = 0.0  # when the goal Flash was told is stuck ended
@@ -375,6 +389,9 @@ class TextBrain:
             self._start("note", look=instructions.startswith("The user said yes, so this ran"))
 
     def interrupt(self) -> None:
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
         self.applied = self.seq  # decisions in flight were about the time before the stop
         self.queued, self.ran = None, ([], 0.0, -1)
         if self.slot:
@@ -392,7 +409,7 @@ class TextBrain:
             self.routed = (0, 0.0)
         return " ".join(text.split()[n:]) if n and time.time() < until else text
 
-    def heard(self, text: str, final: bool) -> None:
+    async def heard(self, text: str, final: bool) -> None:
         c = self.ctrl
         if c.paused and (c.speech_onset <= c.stopped_at or not final):
             return  # the stop's own words, or new ones before their final lifts the stop
@@ -408,8 +425,16 @@ class TextBrain:
                 self.answering = p
                 asyncio.create_task(self._after_answer(p))
             return
+        recent = max(c.last_act_at, c.pump.last_act)
+        if (not p and not (c.said[0] > recent and c.said[1].endswith("?"))
+                and (c.acting or c.fast and c.fast.busy or time.time() - recent < 5)
+                and self._objection()):
+            if final and not c.talking:
+                self.interrupt()
+                await c.stop("spoken objection", interrupt=False)
+            return
         if grammar.match(self._words()):
-            if final:  # the instant route ran it
+            if final and not c.navigation:
                 self._close(self._upto(), "the user (an instant command, run by itself)")
             return
         if self._route(final):
@@ -419,11 +444,12 @@ class TextBrain:
         elif self.timer is None:
             self.timer = asyncio.get_running_loop().call_later(max(0.0, self.next_at - time.time()), self._start, "interim")
 
-    def turn_ended(self, at: float) -> None:
-        """The end-of-turn model says the user is done at the pause that began at `at`."""
+    def _objection(self) -> bool:
+        return set() < set(grammar.normalize(self._words()).split()) <= {"no", "nope", "nah"}
+
+    def turn_ended(self) -> None:
         c = self.ctrl
-        self.ended_at = at
-        if not (c.paused or (p := c.pending) and c.speech_onset > p["asked"] > 0 or grammar.match(self._words())):
+        if not (c.paused or (p := c.pending) and c.speech_onset > p["asked"] > 0 or self._objection() or grammar.match(self._words())):
             self._route()
 
     def _route(self, final: bool = False) -> bool:
@@ -436,12 +462,14 @@ class TextBrain:
             return False  # a sentence still being said, or one whose first step Flash started
         t0 = time.perf_counter()
         kind, p, sure = self.router(words)
-        ended = not c.talking and (c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) if c.turn_detector
+        ended = not c.talking and (c.speech_onset < c.turn_end <= max(c.final_at, c.interim_at) if c.turn_detector
                                    else final)
         # "The first one." answers "Which Andrew?": the executor would get the words without the question.
         last = self.timeline[-1][1] if self.timeline else ""
         answer = last.startswith("you wrote:") and last.endswith('?"')
-        run = sure and (kind == "KEY" or ended and not answer) and (kind != "HOLO" or c.fast is not None)
+        run = sure and (kind == "KEY" or ended and not answer)
+        if kind == "HOLO":
+            run = run and c.fast is not None and not c.pending and router.single_step(words)
         self.log("router", heard=words, route=kind, p=round(p, 3), sure=sure, ended=ended, run=run,
                  ms=round(1000 * (time.perf_counter() - t0), 2))
         if not run:
@@ -472,7 +500,7 @@ class TextBrain:
                 lines = [f"press {router.key(words)}"]
                 self.note(f"you (the fast path, at once): act {json.dumps(lines)} → {await c.act(lines)}")
             else:
-                out = await c.do(words, False, self._context(""))  # "Click it." (Roy, 12-21): what "it" is lies in what came before
+                out = await c.do(words, False, self._context(""), max_steps=1)
                 self.note(f'you (the fast path, at once): do "{words}"' + ("" if out == agent.DO_STARTED else f" → {out}"))
         except Exception as e:  # a computer gone for a moment: Flash must still hear of it
             self.log("brain_step_failed", error=repr(e))
@@ -534,18 +562,27 @@ class TextBrain:
         if self.interim and c.interim_at > c.final_at and c.heard_all(agent.FINAL_WAIT_S):
             self.interim = ""  # Deepgram drops a final with no words in it ("Uh"): its interim never ends
         snap = Snap(self._words(), self._upto(), not self.interim and not c.talking, time.time())
-        if IMAGE == "look" and not look:
+        interim = why == "interim" and not snap.complete and bool(self.interim) and not look
+        if interim or IMAGE == "look" and not look:
             jpeg, snap.frame_ts, listed = None, c.pump.latest_capture, await self._listed()
+            if interim and not (listed and re.search(r"^#\d+ ", listed, re.M)):
+                jpeg, snap.frame_ts = await self._frame()
         else:
             (jpeg, snap.frame_ts), listed = await asyncio.gather(self._frame(), self._listed())
+        path = "image" if jpeg else "list" if listed else "no_image"
+        if listed is None:
+            listed = "" if interim else c.listed
+            path = "timeout_" + path
         snap.listed, snap.seq, snap.closed = listed, seq, self.closed
         self.calls += 1
         t0 = time.time()
         try:
             d = await self.model(self._prompt(snap, listed, bool(jpeg)), jpeg)
-            if d.get("kind") == "look" and not jpeg:
+            if d.get("kind") == "look" and not jpeg and seq == self.seq and snap.heard == self._words():
                 jpeg, snap.frame_ts = await self._frame()
-                d = await self.model(self._prompt(snap, listed, True), jpeg)
+                if jpeg and seq == self.seq and snap.heard == self._words():
+                    path = "list_then_image"
+                    d = await self.model(self._prompt(snap, listed, True), jpeg)
         except Exception as e:
             d = None
             self.log("brain_error", seq=seq, why=why, error=repr(e))
@@ -556,26 +593,28 @@ class TextBrain:
                 return  # newer words get their own decision
             if not retry:
                 self.seq += 1
-                await self._decide(self.seq, why, retry=True)
+                await self._decide(self.seq, why, retry=True, look=look)
             elif snap.heard and snap.complete:
                 self._close(snap.upto)
                 await self.say("Sorry, that did not get through. Please say it again.")
             return
         self.log("brain_decision", seq=seq, why=why, ms=round(1000 * (time.time() - t0)), heard=snap.heard,
-                 complete=snap.complete, frame_ts=snap.frame_ts, decision=d,
+                 complete=snap.complete, frame_ts=snap.frame_ts, decision=d, path=path,
                  # The list a step's #ids came from: without it, Roy's Gmail failure (12-21) could not be traced.
                  **({"listed": snap.listed} if d.get("kind") in ("act", "do") else {}))
+        if interim and (seq != self.seq or snap.heard != self._words()):
+            return
         if seq <= self.applied or snap.heard and seq <= self.routed_seq:
             return  # a newer decision ran, or the fast path took these words
         self.applied, self.judged = seq, max(self.judged, snap.upto)
         await self._apply(seq, d, snap)
 
-    async def _listed(self) -> str:
+    async def _listed(self) -> str | None:
         try:
             return await asyncio.wait_for(self.ctrl.elements(), LIST_S)
         except TimeoutError:
             self.log("list_late")
-            return self.ctrl.listed
+            return None
 
     async def _frame(self) -> tuple[bytes | None, float]:
         pump = self.ctrl.pump
@@ -589,7 +628,9 @@ class TextBrain:
     def _prompt(self, snap: Snap, listed: str, image: bool) -> str:
         now = time.time()
         past = [f"- {now - t:.0f} s ago, {what}" for t, what in self.timeline]
-        return prompt(past, self._status(), snap.heard, snap.complete, listed, image)
+        line = self.ctrl.board.line
+        status = self._status() + " Current caption: " + (json.dumps(line, ensure_ascii=False) if line else "none")
+        return prompt(past, status, snap.heard, snap.complete, listed, image)
 
     def _status(self) -> str:
         c = self.ctrl
@@ -649,7 +690,7 @@ class TextBrain:
             self.note(f"you: show → {await c.show(d.get('items') or [], d.get('clear') or [])}")
             if self.seq == seq and not self.queued:  # what to do next may need what was drawn (a check after a step)
                 self._start("result")
-        elif kind == "say" and (line := text or d.get("style") and c.said[1]):
+        elif kind == "say" and (line := text or d.get("style") and c.board.line and c.board.line["text"]):
             await self.say(line, d.get("style"))
         if c.pending and not c.pending["asked"]:
             await self.ask()
@@ -825,6 +866,7 @@ class TextBrain:
         self.note(f'you wrote: "{text}"' + (f" in {json.dumps(style)}" if style else ""))
         try:
             await c.ctx.room.local_participant.send_text(text, topic=TRANSCRIPTION, attributes=attributes)
+            c.board.say(text, style)
         except Exception as e:
             self.log("say_failed", error=repr(e))
 

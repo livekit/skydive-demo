@@ -34,7 +34,7 @@ def test_normalize(raw, line):
 
 def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
         thumb=lambda frame: np.random.rand(2, 2) * 255, points: bool = False, marks=None,
-        goal: str = "goal") -> tuple[str, list[list[str]]]:
+        goal: str = "goal", max_steps=None) -> tuple[str, list[list[str]]]:
     """Run a goal against scripted model replies; the fake computer answers with the given
     statuses. Frames look new each time unless thumb says otherwise."""
     script, statuses, sent = iter(replies), iter(computer), []
@@ -70,10 +70,19 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
                 ex.offer(None, time.time())
                 await asyncio.sleep(0.01)
         feeder = asyncio.create_task(frames())
-        out = await ex.run(goal, repeat=repeat)
+        out = await ex.run(goal, repeat=repeat, max_steps=max_steps)
         feeder.cancel()
         return out
     return asyncio.run(main()), sent
+
+
+def test_one_step_budget_never_types_or_continues_after_a_click(monkeypatch):
+    typing = 'type "hello" into #3'
+    out, sent = run(monkeypatch, ["click #2", typing], [], False, max_steps=1)
+    assert out.startswith("done:") and sent == [["click #2"]]
+    for line in (typing, 'type "hello"'):
+        out, sent = run(monkeypatch, [line], [], False, max_steps=1)
+        assert out.startswith("stopped:") and not sent
 
 
 def test_repeating_goal_goes_on_after_done(monkeypatch):
@@ -385,6 +394,32 @@ def test_a_button_that_jumps_when_hit_is_clicked_where_it_went_but_the_ring_is_n
         assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.3, sent
     else:
         assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("enabled, jump", [(False, True), (True, True), (True, False)])
+def test_repeat_capture_before_settle(monkeypatch, enabled, jump):
+    monkeypatch.setattr(fast, "EARLY_CLICK", enabled)
+    monkeypatch.setattr(fast, "thumb", lambda frame: frame)
+    events = []
+    ex = fast.FastExecutor("http://x", None, lambda kind, **kw: events.append(kw))
+    before = np.zeros((50, 80))
+    before[5, 8] = 200
+    painted = np.zeros_like(before)
+    painted[5, 8] = 30
+    if jump:
+        painted[40, 64] = 200
+
+    async def main():
+        ex._settled = 1 + 1 / 60
+        ex.offer(painted, 1.008)
+        asyncio.get_running_loop().call_soon(ex.offer, painted, 1.14)
+        return await ex._next_frame(1, None, 0, (before, [100, 100], 1))
+
+    _, ts, _, _ = asyncio.run(main())
+    assert events[0]["offset_ms"] == 8 and events[0]["jump"] == jump
+    assert ts == (1.008 if enabled and jump else 1.14)
+    if jump and not enabled:
+        assert events[-1]["matches_settled"]
 
 
 def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch):

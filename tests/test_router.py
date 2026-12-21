@@ -117,6 +117,18 @@ def test_an_instant_command_after_a_routed_key_still_runs(make):
     assert lines(comp) == [["press left"], ["scroll down 1"]]
 
 
+def test_history_cannot_run_on_a_suffix_left_by_the_key_router(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        await words(c, "Left.", False)
+        await asyncio.sleep(0.02)
+        await words(c, "Left. Go forward.", True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert lines(comp) == [["press left"]]
+
+
 def test_flash_goes_on_with_the_request_it_was_on_when_a_key_comes(make):
     def decide(heard, complete, prompt):
         if heard.startswith("Open Wikipedia"):
@@ -149,6 +161,23 @@ def test_a_failed_fast_step_is_in_the_timeline(make):
     assert log.kinds("brain_step_failed") and "failed: RuntimeError('computer gone')" in c.brain.timeline[-1][1]
 
 
+@pytest.mark.parametrize("text", [
+    "Open settings and choose sound", "Tap tools. Select brush.", "Close it then save",
+    "Please send that", "Draft a memo", "Create a report", "Write a reply", "Open notes to type a list",
+    'Say "click confirm"', "Click print twice", "The other one.", "Click send",
+])
+def test_confident_holo_still_needs_one_explicit_interface_step(make, text):
+    c, comp, model, log = make(lambda *_: WAIT)
+    c.brain.router = Sure({text: "HOLO"})
+
+    async def main():
+        await words(c, text, True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert not log.kinds("router")[0]["run"] and model.asked == [(text, True)]
+    assert not c.fast.goals and not comp.acts
+
+
 def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
     c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ['click "New Game"']})
     c.turn_detector = True
@@ -161,7 +190,7 @@ def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
         await pause(c, c.final_at - 0.1)
         await asyncio.sleep(0.3)
     asyncio.run(main())
-    assert c.fast.goals == ["Click new game."]
+    assert c.fast.goals == ["Click new game."] and c.fast.max_steps == 1
     assert lines(comp) == []  # Flash's decision, in flight when the fast path took the words, is dropped
     assert log.kinds("do")[0]["goal"] == "Click new game."
     assert "Click new game." in c.fast.context  # "Click it." needs what came before (Roy, 12-21)
