@@ -33,6 +33,7 @@ FLASH = ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "
 # Roy (12-21): understanding comes from the screen, not from rules that make the list hold more (Gmail's fields, Slack's
 # rows, a field's text were each missing from it); a small screenshot cost ~0.25 s per decision (tests/probe_brain.py, 12-20).
 IMAGE = os.environ.get("SKY_TEXT_IMAGE", "low")
+DECLINED_S = 60.0  # a held step the user turned down is not asked about again for this long, unless they name it
 DEBOUNCE_S = 0.3  # an interim transcript starts a decision at most this often
 MAX_CALLS = 3  # model calls in flight; an interim waits for the next one beyond this
 CONTINUES = 12  # decisions on results alone, with no new words, before the brain waits for the user
@@ -775,17 +776,35 @@ class TextBrain:
     # --- what the user sees
 
     async def ask(self, again: bool = False) -> None:
-        if not (p := self.ctrl.pending):  # a stop may have dropped it since
+        c = self.ctrl
+        if not (p := c.pending):  # a stop may have dropped it since
+            return
+        if self._turned_down(p["ask"]):
+            # Roy (12-21): he said no to "Send now", and the next four steps that landed on it each asked or said so again.
+            c.drop_pending(p, why="turned down before")
+            self.note(f'the computer held "{p["ask"]}" again, which the user just turned down: left out. Do not try it again '
+                      "unless they ask for it; do what they ask now some other way.")
             return
         if _RISKY.search(p["ask"]) and not asked_risky(self._recent_words(self._words())):
             # The executor clicked Submit after "Don't submit it" (verify8): a step declined is refused, not asked about.
-            self.ctrl.pending = None
+            c.pending = None
+            c.declined[p["ask"]] = time.time()
             self.log("ok_unasked", ok_id=p["ok_id"], ask=p["ask"])
             self.note(f'the computer held "{p["ask"]}", which the user did not ask for: left out')
             # Never silently: Roy waited on a search whose Enter was held and dropped with nothing on the screen (12-21).
             await self.say(f"Not done: {p['ask']}. Tell me if you want it.")
             return
         await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
+
+    def _turned_down(self, ask: str) -> bool:
+        """Turned down or left out in the last DECLINED_S, and not named in the user's words since."""
+        at = self.ctrl.declined.get(ask, 0.0)
+        if time.time() - at > DECLINED_S:
+            return False
+        since = grammar.normalize(" ".join([w for t, w in self.timeline if t > at and w.startswith("the user")] + [self._words()]))
+        m = re.search(r'"([^"]+)"', ask)
+        named = set(grammar.normalize(m[1] if m else ask.partition(", which ")[2] or ask).split()) - {"the", "and", "now", "for", "you"}
+        return not named & set(since.split())
 
     async def say(self, text: str, style: dict | None = None) -> None:
         """Sky's line on the page and the screen; a style ({"color", "size"}) restyles it on the screen."""

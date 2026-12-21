@@ -237,6 +237,7 @@ class Controller:
         self.held_at = 0.0  # when the user took over the mouse/keyboard; 0 once they spoke again
         # A step the computer held back for the user's OK: {ok_id, lines, ask, source, frame_ts, at, asked}
         self.pending: dict | None = None
+        self.declined: dict[str, float] = {}  # a held step's ask -> when the user turned it down or it was left out
         self.ok_done = (0.0, [], "")  # (time, lines, result) of the last step run on the user's yes
         self.words: list[str] = []  # the final transcripts of the request a words-started goal came from
         self.words_at = 0.0  # the last of its words came
@@ -522,6 +523,7 @@ class Controller:
     def drop_pending(self, p: dict, **why) -> None:
         """Forgets the held step and takes its amber box off the screen: left there, it read as Sky still waiting (Roy, 12-21)."""
         self.pending = None
+        self.declined[p["ask"]] = time.time()
         self.log("ok_dropped", ok_id=p["ok_id"], **why)
         asyncio.create_task(self.show([], ["held", "held_label"]))
 

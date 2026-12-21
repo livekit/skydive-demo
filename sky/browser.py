@@ -505,7 +505,7 @@ TYPE_JS = "([text, breaks]) => {" + GATE_JS + """
 # returns its box, in one round trip. A <select> option is picked here unless naming it is risky.
 FIND_JS = """
 ([label, allow]) => {""" + GATE_JS + """
-  const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const norm = s => (s || '').replace(/[\\u2018\\u2019\\u201b]/g, "'").replace(/[\\u201c\\u201d\\u201e]/g, '"').replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
   // A label less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications", "⚙️ Settings",
   // and less a keyboard shortcut it shows: "N or R New Game" (sky/backend.py KEY_HINT).

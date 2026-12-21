@@ -156,8 +156,12 @@ INTERACTIVE = {
 EDITABLE = {"AXTextField", "AXSearchField", "AXTextArea", "AXComboBox"}
 
 
+# Slack writes "I’m", the models "I'm": the label was not found, and the fallback by sight landed on Send (Roy, 12-21).
+_QUOTES = str.maketrans("‘’‛“”„", "'''\"\"\"")
+
+
 def _norm(s: str) -> str:
-    return " ".join(s.split()).casefold()
+    return " ".join(s.translate(_QUOTES).split()).casefold()
 
 
 def node_labels(node: dict) -> list[str]:

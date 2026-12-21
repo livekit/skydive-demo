@@ -1321,3 +1321,9 @@ def test_a_named_row_is_listed_and_a_bare_one_is_not():
         n("AXRow", (77, 300, 295, 31)),
     ])
     assert [(e["role"], e["name"]) for e in d.list_elements(d.bfs([win], lambda x: x), WINDOW)] == [("row", "neil (away)")]
+
+
+def test_a_label_matches_across_curly_and_straight_quotes():
+    # Roy's Slack (12-21): "I'm in Japan" was not found in "I’m in Japan", and the fallback by sight landed on Send.
+    win = n("AXWindow", WINDOW, children=[n("AXStaticText", (100, 600, 200, 20), title="I’m in Japan, Osaka.")])
+    assert d.match_element(d.bfs([win], lambda x: x), "I'm in Japan, Osaka.", [WINDOW])["title"] == "I’m in Japan, Osaka."
