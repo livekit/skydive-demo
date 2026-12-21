@@ -30,14 +30,19 @@ from .protocol import expand, parse_line
 # What the computer answers a click by a name nothing on the screen bears (sky/browser.py, sky/desktop.py).
 UNNAMED = re.compile(r"failed: (nothing visible matches|no element labeled)")
 
+def _seen(path: Path) -> bool:
+    """Whether a URL file was ever written here: once fast_up has run, a missing file means no GPU now."""
+    return any(path.parent.glob("serve-*.log"))
+
+
 def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url") -> str | None:
     """The executor's model server, read as each session starts: scripts/fast_up.sh rewrites the file when
     the GPU comes up again, while SKY_FAST_URL keeps the URL the worker started with (12-20: a dead one,
     so every desktop run, T7 included, had no executor)."""
     try:
         return path.read_text().strip() or None
-    except FileNotFoundError:
-        return os.environ.get("SKY_FAST_URL")
+    except FileNotFoundError:  # a GPU stopped or still warming: no URL, not the worker's old one (12-21)
+        return None if _seen(path) else os.environ.get("SKY_FAST_URL")
 
 
 SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.

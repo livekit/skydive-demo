@@ -206,8 +206,12 @@ class Flash:
             types.ThinkingConfig(thinking_budget=0), types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), None)]
         self.config_of: dict[str, tuple] = {}  # the settings each model took; a later 400 is that call's, not theirs
         self.desktop = desktop  # whether the computer is the Mac's desktop, which it says once it joins
-        self.systems = {d: system(executor, d) for d in (False, True)}
-        self.schema = schema(executor)
+        self.set_executor(executor)
+
+    def set_executor(self, on: bool) -> None:
+        """The prompt and schema with or without `do`: the executor may come up after the session started."""
+        self.systems = {d: system(on, d) for d in (False, True)}
+        self.schema = schema(on)
 
     def config(self, think, shape: str) -> types.GenerateContentConfig:
         return types.GenerateContentConfig(

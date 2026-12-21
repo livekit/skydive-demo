@@ -663,3 +663,14 @@ def test_a_command_that_ran_clears_the_failures(monkeypatch):
     out, sent = run(monkeypatch, ['click "A"', 'click "A"', "press down", 'click "A"'], ["error", "error", "ok", "error"],
                     repeat=False)
     assert sent == [['click "A"'], ['click "A"'], ["press down"], ['click "A"']]
+
+
+def test_a_missing_url_file_after_a_gpu_ran_means_no_executor(tmp_path, monkeypatch):
+    from sky import fast
+    monkeypatch.setenv("SKY_FAST_URL", "https://old.example")
+    url = tmp_path / "url"
+    assert fast.server_url(url) == "https://old.example"  # never ran here: the worker's own URL
+    (tmp_path / "serve-010101.log").write_text("")
+    assert fast.server_url(url) is None  # a GPU ran and its file is gone: stopped or warming, not the old URL
+    url.write_text("https://new.example\n")
+    assert fast.server_url(url) == "https://new.example"

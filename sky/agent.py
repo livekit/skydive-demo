@@ -915,7 +915,7 @@ async def entrypoint(ctx: JobContext) -> None:
             ctrl.desktop = p.attributes.get("backend") == "desktop"
             if fast:
                 fast.points = p.attributes.get("backend") == "desktop"
-            asyncio.create_task(_read_screen(track, pump, fast))
+            asyncio.create_task(_read_screen(track, pump, ctrl))
         if p.identity == voice_from and pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
             asyncio.create_task(_instant_stt(ctrl, track))
 
@@ -942,6 +942,7 @@ async def entrypoint(ctx: JobContext) -> None:
             log("fast_unreachable", url=url, error=repr(e))
             ctrl.fast = None
             await fast.close()
+    asyncio.create_task(_follow_gpu(ctrl, log, ctx))
 
     if text_brain:
         from .text_brain import start
@@ -998,12 +999,38 @@ async def entrypoint(ctx: JobContext) -> None:
     log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE)
 
 
-async def _read_screen(track: rtc.Track, pump: ScreenPump, fast: FastExecutor | None) -> None:
+async def _follow_gpu(ctrl, log, ctx) -> None:
+    """The executor of a GPU that comes up after the session started, or comes back at a new URL: Roy's 05:00 session
+    (12-21) began while the app's new GPU was still warming and kept a dead URL, so it ran with no executor at all."""
+    while ctx.room.isconnected():
+        await asyncio.sleep(5)
+        url = server_url()
+        if not url or (ctrl.fast and ctrl.fast.url == url.rstrip("/")):
+            continue
+        fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log, marks=ctrl.elements)
+        try:
+            await asyncio.wait_for(fast.warm(), 5)
+        except Exception as e:
+            log("fast_unreachable", url=url, error=repr(e))
+            await fast.close()
+            continue
+        fast.points = getattr(ctrl, "desktop", False)
+        old, ctrl.fast = ctrl.fast, fast
+        ctx.add_shutdown_callback(fast.close)
+        log("fast_attached", url=url, replaced=bool(old))
+        if old:
+            old.stop()
+            await old.close()
+        if (brain := getattr(ctrl, "brain", None)) and hasattr(brain, "model"):
+            brain.model.set_executor(True)
+
+
+async def _read_screen(track: rtc.Track, pump: ScreenPump, ctrl) -> None:
     async for ev in rtc.VideoStream(track):
         md = getattr(ev, "metadata", None)
         ts = md.user_timestamp / 1e6 if md is not None and md.user_timestamp else time.time()
         pump.offer(ev.frame, ts)
-        if fast:
+        if fast := ctrl.fast:  # the session's executor now: it may come up after the session started
             fast.offer(ev.frame, ts)
 
 
