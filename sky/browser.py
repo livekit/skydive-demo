@@ -19,8 +19,8 @@ import time
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import async_playwright
 
-from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame,
-                      OnUserInput, canvas_risk, described_risk, drag_risk, icon_risk, named)
+from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, KEY_HINT, LOOKALIKES, RISKY_WORDS, DoublePress, Frame, NeedsOK,
+                      OnFrame, OnUserInput, canvas_risk, described_risk, drag_risk, icon_risk, named, nothing_there)
 from .marks import PAGE_INIT_JS, PAGE_JS, strokes
 from .protocol import Command
 
@@ -414,12 +414,25 @@ const focused = () => { let a = document.activeElement;
       if (!d) return {embedded: true}; a = d.activeElement; continue; }
     return {el: a && a !== a.ownerDocument.body ? a : null};
   } };
-// Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons (a
-// custom element may hide one in a closed shadow root); an arrow changes a radio group or a select;
-// Delete outside a text field deletes the selection.
-const keyRisk = (what, kind) => {
+// Space or Enter alone on a button or a link presses it, as a click does: it asks when a click on it would, and for a picture
+// with no name gives the point where Python reads it. A custom element may hide its own button in a closed shadow root.
+const pressable = e => !e.tagName.includes('-') && (/^(BUTTON|SUMMARY)$/.test(e.tagName) || (e.tagName === 'A' && e.hasAttribute('href'))
+  || (e.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(e.type)) || /^(button|link|menuitem|tab)$/.test(role(e)));
+const pressRisk = (what, e) => {
+  around = '';
+  const r = clickRisk(e);
+  if (r) return `${what} to ${r}`;
+  if (named(nameOf(e)) || !pictured(e)) return null;
+  const b = boxOf(e), row = near(e, '');
+  return b && e.ownerDocument === document ? {x: b[0] + b[2] / 2, y: b[1] + b[3] / 2, row, rowed}
+    : `${what} to click the icon with no name${row}, which this computer cannot see`;
+};
+// Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons; an arrow changes a radio
+// group or a select; Delete outside a text field deletes the selection.
+const keyRisk = (what, kind, plain) => {
   const f = focused(), e = f.el;
   if (f.embedded) return `${what} ${EMBED}`;
+  if (plain && e && (kind === 'enter' || kind === 'space') && pressable(e)) return pressRisk(what, e);
   if (kind === 'enter') return e && isSearchInput(e) ? null
     : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
   if (textEntry(e)) return null;
@@ -455,7 +468,7 @@ ELEMENTS_JS = "() => {" + GATE_JS + """
   }
   return [...kept].filter(([e, it]) => !(it.role === 'clickable' && outer.has(e))).map(([, it]) => it);
 }"""
-KEY_RISK_JS = "([what, kind]) => {" + GATE_JS + " return keyRisk(what, kind); }"
+KEY_RISK_JS = "([what, kind, plain]) => {" + GATE_JS + " return keyRisk(what, kind, plain); }"
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
 # it counts), selects its text so typing replaces it, and what a line break in the text would do.
@@ -481,8 +494,10 @@ FIND_JS = """
 ([label, allow]) => {""" + GATE_JS + """
   const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = norm(label);
-  // A label less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications", "⚙️ Settings".
+  // A label less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications", "⚙️ Settings",
+  // and less a keyboard shortcut it shows: "N or R New Game" (sky/backend.py KEY_HINT).
   const core = t => t.replace(/^(?:[^\\p{L}\\p{N}]+|\\d+[)\\s]+)+/u, '');
+  const unhint = t => t.replace(new RegExp(""" + json.dumps(KEY_HINT) + """, 'gi'), '') || t;
   const sel = 'a,button,input,textarea,select,summary,label,[role],[onclick],[contenteditable=true],[tabindex]';
   const textOf = el => {
     const parts = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('title'),
@@ -502,7 +517,7 @@ FIND_JS = """
     let score = 0;
     // Short of an exact label, only one that starts with it as a word: "Next" is "Next week", but "Month"
     // was "Previous month" (12-20, Roy's Calendar; sky/desktop.py match_element).
-    for (const t of texts.flatMap(t => [t, core(t)])) {
+    for (const t of texts.flatMap(t => [t, core(t), unhint(t), core(unhint(t))])) {
       if (t === want) score = Math.max(score, 3);
       else if (t.startsWith(want) && !/\\w/.test(t.charAt(want.length))) score = Math.max(score, 2);
     }
@@ -824,6 +839,9 @@ class BrowserBackend:
                 key = risk and key
             elif not key and hit["nameless"]:  # no name: its words decide, and its looks where it is drawn
                 key = hit["iconKey"]
+                if key != allow and nothing_there(reading):
+                    raise ValueError(f'nothing clicked: what is there reads as "{reading}", an empty spot, not a control; '
+                                     "look again")
                 if key != allow:
                     why = hit["drawn"] and icon_risk(reading, hit["rowed"])
                     risk = (f'click "{cmd.desc}"{hit["row"]}' if described_risk(cmd.desc)
@@ -973,7 +991,11 @@ class BrowserBackend:
                                                   ("arrow", ("arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end")))
                          if any(k.lower() in names for k in keys)),
                         "char" if any(k.lower() not in QUIET_KEYS for k in keys) else None)
-            if kind and (risk := await p.evaluate(KEY_RISK_JS, [f"press {chord}", kind])) and risk != allow:
+            risk = kind and await p.evaluate(KEY_RISK_JS, [f"press {chord}", kind, len(keys) == 1])
+            if isinstance(risk, dict):  # a button with no name, drawn as a picture: its looks decide, as a click's
+                why = icon_risk(await self.read_icon(risk["x"], risk["y"] + BAR), risk["rowed"])
+                risk = why and f'press {chord} to click the icon with no name{risk["row"]}, {why}'
+            if risk and risk != allow:
                 raise NeedsOK(risk)
             for k in keys:
                 self._expect("keydown", keys=("Enter",) if k in ("\n", "\r") else (k,))

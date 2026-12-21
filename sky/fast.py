@@ -78,6 +78,12 @@ LOCATE = """You find one thing on a screenshot of a computer screen. Reply with 
 
 SETTLE_S = 0.06
 REPEATS = 3  # the same command with the same result this many times in a row is a loop, not progress
+# A line that failed this many times since a command last ran is not sent again (play2048, 12-21: 'click "New Game"'
+# 60 times in 40 s, each "no element labeled"). A one-off goal then ends as stuck, so Gemini plans again. A repeating
+# goal's model sees no history and keeps asking for it: its next look waits for a change, as after a failure (T7: a
+# target clicked once is asked for 1-2 times more once gone), and it ends as stuck when the model asked STUCK times.
+FAILS = 2
+STUCK = 5
 FRAME_WAIT_S = 5.0  # the computer sends a frame at least once a second while it is connected
 IDLE_S = 20.0  # a goal with nothing to do on screen for this long ends
 # A frame is new to the model when a CELL x CELL cell's mean brightness moved by more than CHANGED
@@ -422,6 +428,7 @@ class FastExecutor:
         after, seen, recheck = self._settled, None, 0.0
         acted, own, decided_on, landed = time.time(), None, None, None
         newer = None  # a frame that showed a change while the model looked at an older one
+        failed: dict[str, list] = {}  # since a command last ran: line -> [times sent and failed or asked for since, why]
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
@@ -508,6 +515,15 @@ class FastExecutor:
             if not self._go.is_set():
                 continue  # decided while the user started talking: look again once they are heard
             s.line = "\n".join(says_what(line, self.goal, marks) for line in s.line.splitlines())
+            if (f := failed.get(s.line)) and f[0] >= FAILS:
+                f[0] += 1
+                if not repeat or f[0] >= STUCK:
+                    return (f"stuck: {s.line.replace(chr(10), '; ')} failed {FAILS} times ({f[1][:200]}); try another way; "
+                            "done so far: " + ("; ".join(history) or "nothing"))
+                self.log("fast_failed_before", line=s.line)
+                seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": False, "own": own}
+                after, recheck = ts, ts + RECHECK_S
+                continue
             ready = time.time()
             try:
                 out = await self.send(s.line.splitlines(), ts)
@@ -527,6 +543,10 @@ class FastExecutor:
             # 3 of 4 runs whose goal said not to); the agent asks the user and runs it on their yes.
             if out["status"] == "needs_ok":
                 return f"needs the user's OK: {out.get('ask')}; done so far: " + ("; ".join(history) or "nothing")
+            if out["status"] == "error":
+                failed[s.line] = [failed.get(s.line, [0])[0] + 1, out["results"][-1]]
+            else:
+                failed.clear()
             if repeat and out["status"] == "error" and len(out["results"]) == 1:
                 # Nothing there (a label gone, a click the computer refused): looked at again only when this
                 # screen changes, and the last click's own marks stay known.

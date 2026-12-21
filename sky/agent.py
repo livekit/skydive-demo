@@ -29,6 +29,7 @@ from . import delegate, grammar
 from .fast import FastExecutor, server_url
 from .log import EventLog
 from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STOP, TOPIC_EVENTS, parse_line
+from .turn import RECHECK_S, TurnDetector
 
 COMPUTER = "computer"
 BASE_FPS = float(os.environ.get("SKY_BASE_FPS", "1"))
@@ -110,6 +111,8 @@ An element listed without a name is an icon: click it by what it looks like, e.g
 For work on the screen, prefer `do`: it hands the steps to a fast executor that looks at every new frame and clicks and types at once. Give it concrete steps with the exact labels and text, for example do('Open wikipedia.org, click the "Search Wikipedia" box, type "WebRTC" and press enter') or do('Type "Grace Hopper" into "Name", type "grace@example.org" into "Email", pick "Workshop" in "Session" and click "Register"'). Include a submit or send step whenever the user asked for it: the computer holds it for their yes. For something that repeats until the user says stop, such as clicking a button every time it appears, set until_stopped=true and pass the user's own words (a click request in so many words is already running when you hear it; your do keeps it going) for what to click, with every kind of thing they named (for example "the blue button", or "every Accept button or Retry link"), not the text it shows right now, which may change. Anything with more than one step goes to one `do`, the opening step included, for example do('Open calendar.google.com and click "Next week"'). Use `act` only for a request that is a single command, or when `do` reports a problem it cannot get past; `act` runs its lines once, so never use it for something that repeats. For a correction, call `do` again with the new steps: it replaces the running ones. While the user talks, the executor waits; if they did not change the request, it goes on by itself a few seconds later (after "hold on" or "wait", once they say more)."""
 DO_STARTED = ("The executor is on it in the background; you will be told when it is done or stops. "
               "If you have not told the user yet, tell them in a few words.")
+# Results of a goal the executor could not get on with: sent again as it was, it ends the same way.
+STUCK = ("stuck:", "stopped: nothing to do")
 TAKEN_OVER = ("The user took over the mouse and keyboard, so everything on the screen was stopped. Do not call act "
               "or do until the user asks you for something again.")
 
@@ -211,6 +214,8 @@ class Controller:
     words_goal_at = 0.0  # a repeating goal started from the user's words, not yet taken up by Gemini
     desktop = False  # the computer is the Mac's desktop, not a browser of its own
     state = ""
+    turn_detector = False  # runs the end-of-turn model at each pause of the user's (the text brain's fast path)
+    stuck = ("", "", 0.0)  # the last goal the executor ended stuck: (goal, result, when)
 
     def __init__(self, ctx: JobContext, log: EventLog, pump: ScreenPump) -> None:
         self.ctx, self.log, self.pump = ctx, log, pump
@@ -304,6 +309,10 @@ class Controller:
             asyncio.get_running_loop().call_later(HOLD_RENEW_S, self._keep_held)
             asyncio.create_task(self._hold_rpc("on"))
             asyncio.create_task(self._release_when_heard(at))
+
+    def on_turn(self, ended: bool, p: float, ms: float, at: float) -> None:
+        """The end-of-turn model's verdict on the pause that began at `at`."""
+        self.log("eot", ended=ended, p=round(p, 3), ms=round(ms, 1), at=at)
 
     def heard_all(self, quiet_s: float) -> bool:
         """The user has been quiet for quiet_s and the transcript of their last words is in."""
@@ -498,6 +507,8 @@ class Controller:
         result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
+        if result.startswith(STUCK):
+            self.stuck = (goal, result, time.time())
         if self.doing is not asyncio.current_task() or self.paused or self.held_at:
             return  # replaced by a newer goal, or the user said stop or took over: nobody waits for this result
         if result.startswith("needs") and self.pending:
@@ -794,6 +805,12 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
     stream = dg.stream()
     vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
+    eot = None
+    if ctrl.turn_detector:
+        try:
+            eot = await asyncio.to_thread(TurnDetector)
+        except Exception as e:  # without it the fast path waits for keys only; the agent must still hear
+            ctrl.log("eot_failed", error=repr(e))
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."
@@ -808,7 +825,11 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
             stream.push_frame(ev.frame)
             vad.push_frame(ev.frame)
             now = time.time()
-            if np.abs(np.frombuffer(ev.frame.data, dtype=np.int16)).max() > 1000:
+            pcm = np.frombuffer(ev.frame.data, dtype=np.int16)
+            heard = np.abs(pcm).max() > 1000
+            if eot:
+                eot.push(pcm, heard)
+            if heard:
                 quiet_since = None
                 if not loud:
                     loud, finalized = True, False
@@ -822,6 +843,18 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                     ctrl.on_voice(False, quiet_since)
                     stream.flush()
                     ctrl.flushed_at, finalized = time.time(), True
+                    if eot:
+                        asyncio.create_task(turn_ended(quiet_since))
+
+    async def turn_ended(at: float) -> None:
+        for wait in (0.0, RECHECK_S):
+            await asyncio.sleep(wait)
+            if ctrl.talking or ctrl.speech_onset > at:
+                return
+            ended, p, ms = await eot.check()
+            ctrl.on_turn(ended, p, ms, at)
+            if ended:
+                return
 
     async def finalize_on_silence() -> None:
         # Deepgram's own endpointing answers ~1 s after the user stops; a Finalize sent the
