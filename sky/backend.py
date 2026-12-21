@@ -207,6 +207,9 @@ class Backend(Protocol):
         NeedsOK instead of a click or key that would submit, send, buy or delete, unless its
         description equals allow (the user said yes to exactly that)."""
 
+    async def suggests(self) -> str | None:
+        """The focused field's name when it suggests as you type, else None."""
+
     async def elements(self) -> list[dict]:
         """The visible elements to click or type into, each {"role", "name", "box": (x, y, w, h) in frame
         pixels, "node": which element it is}, in page order. A click whose cmd.expect is set must hit that

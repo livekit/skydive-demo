@@ -472,6 +472,11 @@ ELEMENTS_JS = "() => {" + GATE_JS + """
   return [...kept].filter(([e, it]) => !(it.role === 'clickable' && outer.has(e))).map(([, it]) => it);
 }"""
 KEY_RISK_JS = "([what, kind, plain]) => {" + GATE_JS + " return keyRisk(what, kind, plain); }"
+# The focused field's name when it suggests as you type (a To field, a datalist), else null.
+SUGGESTS_JS = "() => {" + GATE_JS + """
+  const e = focused().el;
+  return e && (e.getAttribute('role') === 'combobox' || e.list) ? fieldName(e) : null;
+}"""
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
 # it counts), selects its text so typing replaces it, and what a line break in the text would do.
@@ -1042,6 +1047,9 @@ class BrowserBackend:
             self._set_page((await self._cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 90}))["data"])
             await self._emit()
         return await self.read_icon(x, y + BAR)
+
+    async def suggests(self) -> str | None:
+        return await self.page.evaluate(SUGGESTS_JS)
 
     async def elements(self) -> list[dict]:
         return [{**e, "box": (e["box"][0], e["box"][1] + BAR, *e["box"][2:])} for e in await self.page.evaluate(ELEMENTS_JS)]

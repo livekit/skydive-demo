@@ -651,3 +651,22 @@ def test_a_dialog_comes_first_in_the_cut_and_last_in_the_rpc_under_its_name_with
     assert tail[0] == 'in dialog "New Message":'
     assert re.fullmatch(r'#\d+ field "To recipients" focused \d+,\d+', tail[1]) and '"Subject"' in tail[2]
     assert len([x for x in text.splitlines() if x.startswith("#")]) == 60  # cut, the dialog kept
+
+
+MAIL = FIRE + """
+<input id=to role=combobox aria-label="To recipients" oninput="sug.hidden = !this.value"
+  onkeydown="if (event.key === 'Tab') { event.preventDefault(); F('picked ' + this.value); this.value = ''; }">
+<div id=sug role=listbox hidden><div role=option>Neil Shah</div></div>
+<input id=subject aria-label="Subject">
+"""
+
+
+def test_an_act_stops_after_typing_into_a_field_that_suggests(h):
+    # Roy's Gmail (12-21): a Tab took Neil's suggestion and kept the cursor in To, so the subject was typed there.
+    h.load("mail", MAIL)
+    r = h.act(['type "Neil" into "To recipients"', "press tab", 'type "Good morning" into "Subject"'])
+    assert r["status"] == "ok" and r["results"][-1].startswith('stopped here: "To recipients" suggests as you type')
+    assert h.fired() == [] and h.run(h.backend.state())["fields"]["subject"] == ""
+    r = h.act(['type "Good morning" into "Subject"', "press tab"])
+    assert r["status"] == "ok" and not any(x.startswith("stopped") for x in r["results"])
+
