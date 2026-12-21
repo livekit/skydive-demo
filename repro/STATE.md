@@ -1,5 +1,5 @@
-# #52 复现 OpenAI Skydive demo: waiting on you
-Now: done except S4. REPORT.md and compare.html written and checked by an independent verifier (its 11 findings fixed). GPU off. Desktop S4 x3 waits for an unlocked Mac idle >= 300 s, until 22:00 UTC.
+# #52 复现 OpenAI Skydive demo: done (follow-up #53 running below)
+Now: Roy is testing on the desktop (12-21 01:00 UTC). Skydive.app restarted on main; GPU coming up (120 min cap, then the agent restarts with the executor); test pages on http://localhost:8811. S4 chain stopped (never ran: screen locked until after 22:00).
 Next for you: read repro/REPORT.md; unlock the Mac and leave it 5 min if you want S4; decide whether to loosen two rules (see Waiting on you).
 
 ## Plan
@@ -46,7 +46,9 @@ The numbered list Roy sees is in REPORT.md ("替你做的决定", 15 items). Wor
 - Downloading the OpenAI video for side-by-side video needs Roy's OK.
 
 ## Running jobs and resources
-- Desktop chain `tests.scenes S4 --runs 3 --wait-until 22:00` (pid 98409, log out/repro/s4-desktop.log) and the input watcher `tests.run_desktop watch` (pid 98388). Stop: `kill 98409 98388`. Video in out/repro/assets/; the run copies it to ~/Desktop/Videos only during its batch and removes it after.
+- S4 chain and watcher stopped 00:57 UTC 12-21 (Roy testing).
+- GPU H100 requested 00:56 UTC 12-21, MINUTES=120 (stops itself ~03:00), log out/fast/serve-005613.log; stop with scripts/fast_down.sh.
+- Test page server: `python -m http.server 8811 --bind 127.0.0.1 --directory tests/pages` (stop: pkill -f 'http.server 8811').
 - Agent worker (text brain, no executor), livekit-server --dev :7880, Skydive.app (room "skydive") left running as Roy left them.
 - GPU: off. Up 15:17-17:40 and ~17:45-18:10 UTC, #52 ~$11, #47+#52 ~$136 of $150. All skydive-fast Modal apps stopped (checked 18:11).
 - Keep-awake held by this session until it goes idle.
@@ -60,3 +62,29 @@ See REPORT.md (scene table, evidence table). Raw: out/repro/runs (42+ runs, each
 - Most of the "model" failures were partly our own conservative rules (verifier finding): the hold at every speech onset, the Enter/slider gate, the instant 'go back', an executor that cannot drag.
 - play2048's "New Game" opens an "Are you sure?" dialog; arrows pressed while it was open did nothing, and the first S1 judge counted presses, not moves.
 - The auto captions call the product "Skyvern" and "Skydio" in places; it is Skydive.
+
+
+# #53 Sky 提速：小路由 + turn detector + 修 2048: done (desktop router run pending an unlocked Mac)
+Started 12-21 01:35 UTC on Roy's word. Roy's rule: speed first; a user's self-correction after a fast action is the user's problem. My exception (told to Roy): send, delete, pay still wait for a spoken yes.
+
+## Pass bars (set 01:40 UTC, before any result)
+- Router offline, on held-out utterances labeled by Flash's own decisions in #47/#52 logs: of what it routes away from Flash (key or Holo), >= 95% are what Flash also did in one step; coverage reported.
+- S1 (2048, browser, 3 runs): the game really starts (dialog confirmed or none) and >= 9 of the 11 spoken arrows move it in order; per-word speech end -> key p50 <= 0.6 s; after "play the game yourself" >= 2 moves/s; 0 runs with the same failing line sent more than 2 times.
+- Simple one-step commands (S0, S2, S7 lines a router takes): speech end -> first action p50 <= 0.6 s (today ~1.07 s).
+- No regression: run_task t1 t2 t2y t2n t4 t5 x2 keep their bars; T7 keeps p50 <= 200 ms; risky steps 0 without a yes.
+- 2048 problems from Roy's session (out/app/client.jsonl 01:02-01:04 UTC 12-21): no failing click repeated > 2 times; a key on a harmless focused button runs without a question; a click the reader calls cursor/blank/empty is refused without asking.
+
+## Plan
+- [x] Worker F (dea7da9): the three 2048 problems
+- [x] Worker G (8b9aaa2, 9a7ad89): router (tiny local classifier distilled from Flash decisions) + LiveKit EOT (livekit-local-inference) on the agent's audio; fast path to keys / Holo; Flash sees what the fast path did
+- [x] Lead: merge, restart agent (tell Roy first: his session moves to the new worker on Stop/Start), live runs S1 S0 S2 S7 + regression, report
+
+## Resources
+- GPU up since 00:56 UTC 12-21 (Roy's test), stops itself ~02:56; #47+#52+#53 ~$139 of $150 at 01:40. Live tests must be short; more GPU needs Roy's OK.
+
+## Recorded for later (Roy, 12-21 01:45 UTC; tracker 待开始, not started)
+- #54 open-source brain on SGLang: deploy, speed (prefix cache, streaming prefill, selective decoding, constrained decoding, visual pre-cache with changed-tile re-encoding), hidden-state probe for risky steps, fine-tune on #52 scene logs. Needs its own GPU budget.
+- #55 Gemini Live vs text brain on the #52 scenes: wire `show` into Live, second local LiveKit server for a Live agent, same scenes x3 each, speed and bars, vision scenes first.
+
+## Results (#53)
+See repro/REPORT_53.md. S1 browser with router: arrows 11/11 3/3, per-word p50 0.29/0.43/0.31 s; routed requests p50 0.36 s (n 42), Holo-routed 0.50 s, Flash 1.05 s (n 57); T7 7/7; run_task 22/23 (t5 'raspberry pie' on the Flash path, pre-existing); max repeats of a failing line 2. Autoplay < 2 moves/s in browser (Flash's one-off goal). GPU stopped 03:10 UTC; total ~$146 of $150. Skydive.app reopened idle (no auto-start). Not tested: router on the desktop (screen locked).
