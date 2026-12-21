@@ -30,7 +30,7 @@ from Foundation import NSURL, NSArray, NSBundle, NSObject
 from PIL import Image, ImageChops
 
 from .backend import (DRAG_HOLD_S, DRAG_STEP_S, DRAG_STEPS, RISKY_WORDS, DoublePress, Frame, NeedsOK, OnFrame, OnUserInput,
-                      described_risk, drag_risk, fold, icon_risk, named, nothing_there, unhint)
+                      described_risk, drag_risk, fold, icon_risk, named)
 from .marks import DRAWING_TITLE
 from .protocol import Command
 
@@ -168,7 +168,6 @@ def node_labels(node: dict) -> list[str]:
 RISKY_DESKTOP = RISKY_WORDS + r"|\b(quit|replace|don['’]t save)\b|終了|置き換え|保存しない|退出|替换|不保存"
 CLICKABLE = {"AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton", "AXMenuButton", "AXCheckBox",
              "AXRadioButton", "AXDisclosureTriangle"}
-BUTTONS = {"AXButton", "AXLink", "AXPopUpButton", "AXMenuButton"}
 # A chain walks up from an element only this far, and stops below these.
 CHAIN_DEPTH = 8
 CHAIN_TOP = {"AXWindow", "AXApplication", "AXWebArea"}
@@ -201,13 +200,9 @@ def drop_risk(chain: list[dict]) -> str | None:
 
 
 def is_search_field(chain: list[dict]) -> bool:
-    """Where Enter searches or opens a page: a search field, or a browser's address bar (a field in a toolbar named for
-    an address or a search: Chrome's "Address and search bar", which held every search for a yes, Roy 12-21)."""
     f = chain[0]
     return (f.get("role") == "AXSearchField" or f.get("subrole") == "AXSearchField"
-            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:]))
-            or (f.get("role") in EDITABLE and any(n.get("role") == "AXToolbar" for n in chain[1:])
-                and any(re.search(r"\b(address|search)\b", t, re.I) for t in node_labels(f))))
+            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:])))
 
 
 def _focus_label(chain: list[dict]) -> str:
@@ -225,17 +220,9 @@ def key_needs_focus(chord: str) -> bool:
         or _shortcut(chord)
 
 
-def pressed(chord: str, focus: list[dict] | None) -> dict | None:
-    """The focused button or link that chord presses as a click on it would: Space alone. Not Enter, which a Mac
-    window gives to its default button, whatever has focus."""
-    mods, key, _ = parse_chord(chord)
-    return focus[0] if focus and not mods and key == KEYCODES["space"] and focus[0].get("role") in BUTTONS else None
-
-
-def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -> str | None:
+def key_risk(chord: str, focus: list[dict] | None) -> str | None:
     """What pressing chord would set off. focus is the focused element and its ancestors, [] when
-    nothing has focus, None when accessibility could not tell. reading: what the executor's model reads the
-    focused button as, where it has no name."""
+    nothing has focus, None when accessibility could not tell."""
     mods, key, _ = parse_chord(chord)
     what, cmd = f"press {chord}", _CMD[0] in mods
     if cmd and key == KEYCODES["q"]:
@@ -253,12 +240,6 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
         return f'{what} in "{_focus_label(focus)}", which may submit, send or confirm it' if focus \
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
-        if button := pressed(chord, focus):  # asks when a click on it would
-            if risk := click_risk(focus):
-                return f"{what} to {risk}"
-            if not named(describe(button)["name"]) and (why := icon_risk(reading)):
-                return f"{what} to click the icon with no name, {why}"
-            return None
         return f'{what} on "{_focus_label(focus)}", which presses it' if focus and not text and clickable(focus[0]) else None
     if _shortcut(chord):
         return None if text else f'{what} {f"on \"{_focus_label(focus)}\"" if focus else "on the screen"}, which may run one of its keyboard shortcuts'
@@ -321,9 +302,8 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
         visible = bool(frame) and frame[2] > 0 and frame[3] > 0 and any(_contains(r, center(frame)) for r in visible_rects)
         if visible:
             seen.setdefault(_norm(texts[0]), texts[0])
-        # Each label also less a keyboard shortcut it shows ("N or R New Game"), and less the symbol, emoji, number or
-        # count in front of its words: "+Create", "(3) Notifications".
-        normed = [u for t in texts for n in (_norm(t), unhint(_norm(t))) for u in (n, re.sub(r"^(?:[\W_]+|\d+[)\s]+)+", "", n))]
+        # Each label also less the symbol, emoji, number or count in front of its words: "+Create", "(3) Notifications".
+        normed = [u for t in texts for u in (_norm(t), re.sub(r"^(?:[\W_]+|\d+[)\s]+)+", "", _norm(t)))]
         exact = want in normed
         # Short of an exact label, only one that starts with it: "Next" is "Next week", but "Day" was
         # "Today, Sunday" and "Month" was "Previous month" (12-20, Roy's Calendar).
@@ -889,20 +869,12 @@ class DesktopBackend:
 
     def _still_listed(self, cmd: Command, chain: list[dict] | None) -> None:
         """Raises when cmd names a listed element (#ID) that is no longer what its point hits."""
-        def same(node: dict) -> bool:
-            # A field is the same field by role, name and place: Chrome rebuilds its address bar's accessibility element,
-            # so its object never matched (Roy, 12-21 04:41: "Address and search bar" refused 5 times). A button or row
-            # keeps the object check: a re-rendered row's same-named button is another row's (verify7).
-            ok = {**describe(node), "node": node.get("el")} == cmd.expect or (
-                cmd.expect.get("role") == "field" and describe(node) == {k: cmd.expect.get(k) for k in ("role", "name")})
-            return ok and node.get("frame") and max(abs(a - b) for a, b in zip(
-                screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
-
-        if cmd.expect and not any(same(node) for node in chain or []):
-            here = describe(chain[0]) if chain else None
-            there = f'; there now: {here["role"] or "something"} "{here["name"]}"' if here else ""
+        if cmd.expect and not any(
+                {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
+                    screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
+                for node in chain or []):
             raise ValueError(f'nothing {"dragged" if cmd.verb == "drag" else "clicked"}: #{cmd.ref} ({cmd.expect["role"]} '
-                             f'"{cmd.expect["name"]}") is no longer there{there}; use the newest list')
+                             f'"{cmd.expect["name"]}") is no longer there; use the newest list')
 
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
@@ -1115,9 +1087,6 @@ class DesktopBackend:
                             icon = any(node.get("role") in LISTED or node.get("role") == "AXImage" for node in chain)
                             if n == 1 and icon:
                                 reading = await self.read_icon(*target[1], await self._shown())
-                                if nothing_there(reading):
-                                    raise ValueError(f'nothing clicked: what is there reads as "{reading}", the pointer or an '
-                                                     "empty spot, not a control; look again")
                             why = icon and icon_risk(reading)
                             risk = described_risk(cmd.desc) or (why and f"{key}, {why}")
                             key = risk and key
@@ -1145,10 +1114,7 @@ class DesktopBackend:
             case "press":
                 await self._confine()  # no question about a key that cannot go anywhere
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []
-                reading = None
-                if (button := pressed(cmd.text, focus)) and not named(describe(button)["name"]) and button.get("frame"):
-                    reading = await self.read_icon(*screen_to_frame(*center(button["frame"]), self.display, self.frame_size))
-                if (risk := key_risk(cmd.text, focus, reading)) and risk != allow:
+                if (risk := key_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"

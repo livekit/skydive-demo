@@ -283,7 +283,6 @@ class Computer:
         reply: dict = {}
         async with self.lock:
             self.backend.clicked_at = None
-            await self._clear_held()  # the next command answers or replaces the held step
             ok = self._approval(req.get("ok_id"), lines)
             start = time.time()
             status = "ok"
@@ -378,7 +377,6 @@ class Computer:
                                               "target": getattr(e, "target", None)}
                     if new["xy"]:
                         self._keep_spot(new)
-                        await self._mark_held(new["xy"])
                     reply = {"ok_id": ok_id, "ask": ask}
                     if approved:
                         results.append("nothing ran: " + getattr(
@@ -517,31 +515,6 @@ class Computer:
         for e in errors:
             self.log("mark_refused", error=e)
         return json.dumps({"shown": [marks.describe(m) for m in drawn], "cleared": gone, "errors": errors})
-
-    async def _mark_held(self, xy) -> None:
-        """An amber box where a held click would land, so the user sees what waits for their yes; the next command clears it."""
-        w, h = self.frame_size
-        x, y = 1000 * xy[0] / w, 1000 * xy[1] / h
-        await self._board([{"type": "rect", "id": "held", "box": [x - 30, y - 22, x + 30, y + 22], "color": "#f5a623", "width": 4},
-                           {"type": "text", "id": "held_label", "text": "Say yes to do this", "x": max(0, x - 30), "y": max(12, y - 40),
-                            "color": "#f5a623", "size": 18}], [])
-
-    async def _clear_held(self) -> None:
-        if "held" in self.board.items:
-            await self._board([], ["held", "held_label"])
-
-    async def _board(self, items: list, clear: list) -> None:
-        if self.backend.kind == "desktop" and self.overlay is None:
-            return
-        drawn, gone, _ = self.board.show(items, clear)
-        if self.backend.kind == "browser":
-            await self._paint()
-        else:
-            self.show("marks", items=list(self.board.items.values()))
-        for m in drawn:
-            self.log("mark_shown", **m)
-        for i in gone:
-            self.log("mark_cleared", id=i)
 
     async def _paint(self) -> None:
         """The board in the agent's page: Sky's drawings, and its line once the user had it restyled (the voice page

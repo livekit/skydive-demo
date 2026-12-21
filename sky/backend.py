@@ -111,34 +111,6 @@ DRAWN = (
     r")")
 
 
-# A keyboard shortcut a control shows in its name, at its start or end: "N or R New Game" (play2048, 12-21),
-# "Underline (⌘U)", "Send (⌘Enter)", "Ctrl+K Search". A label matches the name without it. A single key alone at
-# either end counts only in brackets or in a list of keys ("A Tale of Two Cities" keeps its "A"). Same syntax in
-# Python and JavaScript, to be used ignoring case.
-_MOD = r"(?:[⌘⌥⇧⌃]\s*|(?:cmd|command|ctrl|control|alt|option|opt|shift|meta|win|super|fn)\s*\+\s*)"
-_NAME = (r"(?:enter|return|esc|escape|tab|space|delete|del|backspace|home|end|page ?up|page ?down|up|down|left|right"
-         r"|f[1-9][0-9]?|[a-z0-9]|[^\sa-z0-9()\[\]])")
-_KEY = rf"{_MOD}*{_NAME}"
-_MORE = rf"(?:(?:\s+or\s+|\s*[,/]\s*){_KEY})*"
-_HINT = rf"(?:[(\[]\s*{_KEY}{_MORE}\s*[)\]]|{_MOD}+{_NAME}{_MORE}|{_KEY}(?:\s+or\s+{_KEY})+)"
-KEY_HINT = rf"^\s*{_HINT}\s+|\s+{_HINT}\s*$"
-
-
-def unhint(name: str) -> str:
-    return re.sub(KEY_HINT, "", name, flags=re.IGNORECASE) or name
-
-
-# What the executor's model reads where a click would land on nothing: the mouse pointer (the desktop's frames show
-# it, right where the click goes) or an empty spot. A click there is refused, so whoever decided it looks again.
-NOTHING = (r"((the|an?) )?(((mouse|arrow) )?(cursor|pointer)( arrow| icon)?"
-           r"|((blank|empty|plain|white|gr[ae]y|light|dark) )*(blank|empty|nothing|background|whitespace|white space"
-           r"|(blank|empty|white|gr[ae]y) (area|space|spot|region|screen|page)))")
-
-
-def nothing_there(reading: str | None) -> bool:
-    return bool(reading) and re.fullmatch(NOTHING, fold(reading).strip().lower()) is not None
-
-
 def named(name: str) -> bool:
     """A name a person reads as words: not an emoji, a symbol or an icon font's glyph alone ("🔥", "✕")."""
     return re.search(r"[^\W_]", name) is not None
