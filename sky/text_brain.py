@@ -738,6 +738,8 @@ class TextBrain:
             self.ctrl.pending = None
             self.log("ok_unasked", ok_id=p["ok_id"], ask=p["ask"])
             self.note(f'the computer held "{p["ask"]}", which the user did not ask for: left out')
+            # Never silently: Roy waited on a search whose Enter was held and dropped with nothing on the screen (12-21).
+            await self.say(f"Not done: {p['ask']}. Tell me if you want it.")
             return
         await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
 
