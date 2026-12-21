@@ -285,6 +285,18 @@ class Controller:
             self.log("ok_pending", ok_id=self.pending["ok_id"], ask=self.pending["ask"])
         return out
 
+    mic: rtc.Track | None = None
+    listener: asyncio.Task | None = None
+
+    def listen(self, track: rtc.Track | None) -> None:
+        if self.mic is track and self.listener and not self.listener.done():
+            return
+        self.log("mic_change", old=self.mic and self.mic.sid, new=track and track.sid)
+        if self.listener:
+            self.listener.cancel()
+        self.mic = track
+        self.listener = asyncio.create_task(_instant_stt(self, track)) if track else None
+
     def on_voice(self, loud: bool, at: float) -> None:
         """The user's mic went loud or quiet (by level, or by Silero on audio too noisy for that)."""
         if loud == self.talking:
@@ -898,6 +910,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     finally:
         task.cancel()
         vad_task.cancel()
+        await asyncio.gather(task, vad_task, return_exceptions=True)
+        await asyncio.gather(audio.aclose(), vad.aclose(), stream.aclose())
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -925,9 +939,14 @@ async def entrypoint(ctx: JobContext) -> None:
                 fast.points = p.attributes.get("backend") == "desktop"
             asyncio.create_task(_read_screen(track, pump, ctrl))
         if p.identity == voice_from and pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
-            asyncio.create_task(_instant_stt(ctrl, track))
+            ctrl.listen(track)
+
+    def on_unsubscribe(track, pub, p) -> None:
+        if track is ctrl.mic:
+            ctrl.listen(None)
 
     ctx.room.on("track_subscribed", on_track)
+    ctx.room.on("track_unsubscribed", on_unsubscribe)
 
     def on_data(pkt: rtc.DataPacket) -> None:
         if pkt.topic != TOPIC_EVENTS:
