@@ -665,10 +665,12 @@ def e1(state, log, client, speech, notes):
 
 def e2(state, log, client, speech, notes):
     score = (state.get("extra") or {}).get("score")
-    arrows = [e["key"] for e in log if e.get("key", "").startswith("Arrow") and e["t"] >= speech[0]["end"]]
+    start = speech[0]["end"]
+    arrows = [e for e in log if e.get("key", "").startswith("Arrow") and start <= e["t"] < start + 40]
+    tail = [e["key"] for e in arrows if e["t"] >= start + 35]
     return {"board scored": bar(score and score > 0, score),
             "≥ 2 arrows/s over 40 s": bar(len(arrows) >= 80, len(arrows) / 40),
-            "not stuck on one direction at the end": bar(len(set(arrows[-10:])) > 1, arrows[-10:])}
+            "still playing in the last five seconds": bar(len(set(tail)) > 1, tail)}
 
 
 JUDGES = {"S0": s0, "S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6, "S7": s7, "S8": s8, "S8b": s8,

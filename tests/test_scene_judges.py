@@ -39,12 +39,14 @@ def test_e1_draft_must_not_be_sent():
 
 
 def test_e2_speed_alone_is_not_progress():
-    log = [{"key": "ArrowDown", "t": 2 + i / 3} for i in range(90)]
+    log = [{"key": "ArrowDown", "t": 2 + i * 0.42} for i in range(90)]
     def passed(score):
         return all(b["ok"] for b in judge("E2", {"extra": {"score": score}}, log, [act(2)], [u(0, "Play")])["bars"].values())
     assert not passed(400)
     log[-1]["key"] = "ArrowLeft"
     assert passed(400) and not passed(0)
+    log[-1]["t"] = 42
+    assert not passed(400)
 
 
 def mark(t, id, type="text", **kw):

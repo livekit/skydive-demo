@@ -215,7 +215,7 @@ def test_eval_rejudges_an_old_failure_separately_from_latency(tmp_path):
     d = tmp_path / "game"
     d.mkdir()
     (d / "verdict.json").write_text(json.dumps(dict(scene="E2", mode="browser", ok=False)))
-    log = [dict(key=k, t=4 + i / 3) for i, k in enumerate(["ArrowDown", "ArrowLeft"] * 45)]
+    log = [dict(key=k, t=4 + i * 0.41) for i, k in enumerate(["ArrowDown", "ArrowLeft"] * 45)]
     (d / "page_state.json").write_text(json.dumps(dict(log=log, extra=dict(score=408))))
     (d / "script.json").write_text(json.dumps(dict(lines=[dict(start=0, end=1, text="Play")])))
     (d / "client.jsonl").write_text("".join(json.dumps(e) + "\n" for e in act("a", 3.9, 4.0)))
