@@ -359,6 +359,14 @@ class Computer:
                     self.log("action", cmd_id=cid, i=i, line=line, start=t0, end=time.time(), result=res,
                              allowed=allow, **spot)
                     results.append(res)
+                    rest = lines[i + 1:]
+                    if cmd.verb == "type" and rest and rest[0].strip().lower() != "press enter" and (
+                            field := await self.backend.suggests()):
+                        # The next line would land on its suggestions, not where it was meant (Roy's Gmail, 12-21: a Tab
+                        # took Neil's suggestion and left the cursor in To, so the subject was typed there).
+                        results.append(f'stopped here: "{field}" suggests as you type; look, pick one, then do the rest: '
+                                       + json.dumps(rest))
+                        break
                 except AskAgain as e:  # nothing ran, and the user's next yes to the same question still counts
                     status, now = "needs_ok", time.time()
                     ok.update(at=now, until=now + OK_TTL_S)

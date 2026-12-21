@@ -1282,6 +1282,11 @@ class DesktopBackend:
         """Raises NeedsOK where a click on node (an AX element) at frame point xy is a step held for the user's yes;
         the computer sets it."""
 
+    async def suggests(self) -> str | None:
+        """The focused field's name when it suggests as you type (Gmail's To is a combo box), else None."""
+        if (chain := await _ax_lookup(_focus_chain)) and chain[0]["role"] == "AXComboBox":
+            return _focus_label(chain)
+
     async def elements(self) -> list[dict]:
         out = []
         for e in await _ax_lookup(_elements) or []:
