@@ -838,7 +838,9 @@ def test_a_held_step_the_user_declined_is_left_out_not_asked(make):
         c.brain.generate_reply("The executor did part of the goal. " + c.ask_user())
         await asyncio.sleep(0.05)
     asyncio.run(main())
-    assert comp.lines == [] and c.pending is None and log.kinds("ok_unasked")
+    # Not run and not asked, but said: the user sees it stopped (Roy, 12-21), in a line that is no question.
+    assert c.pending is None and log.kinds("ok_unasked")
+    assert len(comp.lines) == 1 and comp.lines[0].startswith("Not done: ") and "?" not in comp.lines[0]
 
 
 def test_no_box_nobody_asked_for_and_spoken_emails_written(make):
