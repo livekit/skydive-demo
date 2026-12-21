@@ -805,7 +805,12 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
     stream = dg.stream()
     vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
-    eot = await asyncio.to_thread(TurnDetector) if ctrl.turn_detector else None
+    eot = None
+    if ctrl.turn_detector:
+        try:
+            eot = await asyncio.to_thread(TurnDetector)
+        except Exception as e:  # without it the fast path waits for keys only; the agent must still hear
+            ctrl.log("eot_failed", error=repr(e))
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."

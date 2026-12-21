@@ -94,6 +94,61 @@ def test_an_utterance_runs_once_from_its_interim_and_its_final(make):
     assert lines(comp) == [["press left"], ["press down"]] and flash_never_asked(model)
 
 
+def test_growing_interims_run_each_word_once(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        for text, final in [("Left.", False), ("Left. Left.", False), ("Left. Left. Down.", True)]:
+            await words(c, text, final)
+            await asyncio.sleep(0.02)
+    asyncio.run(main())
+    assert lines(comp) == [["press left"], ["press left"], ["press down"]]
+
+
+def test_an_instant_command_after_a_routed_key_still_runs(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def main():
+        await words(c, "Left.", False)
+        await asyncio.sleep(0.02)
+        await words(c, "Left. Scroll down.", True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert lines(comp) == [["press left"], ["scroll down 1"]]
+
+
+def test_flash_goes_on_with_the_request_it_was_on_when_a_key_comes(make):
+    def decide(heard, complete, prompt):
+        if heard.startswith("Open Wikipedia"):
+            return {"kind": "act", "lines": ["open wikipedia.org"]}
+        typed = "WebRTC" in str(comp.acts)
+        return {"kind": "act", "lines": ['type "WebRTC"', "press enter"]} if not heard and not typed else WAIT
+    c, comp, model, log = make(decide)
+    model.delay = lambda w: 0.2 if not w else 0.02
+
+    async def main():
+        await words(c, "Open Wikipedia and search for WebRTC.", True)
+        await asyncio.sleep(0.1)  # the next step's decision is in flight
+        await words(c, "Down.", True)
+        await asyncio.sleep(0.4)
+    asyncio.run(main())
+    assert lines(comp)[:3] == [["open wikipedia.org"], ["press down"], ['type "WebRTC"', "press enter"]]
+
+
+def test_a_failed_fast_step_is_in_the_timeline(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    async def gone(*a, **k):
+        raise RuntimeError("computer gone")
+    comp.perform_rpc = gone
+
+    async def main():
+        await words(c, "Left.", True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert log.kinds("brain_step_failed") and "failed: RuntimeError('computer gone')" in c.brain.timeline[-1][1]
+
+
 def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
     c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ['click "New Game"']})
     c.brain.router = Sure({"Click new game.": "HOLO"})

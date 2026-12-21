@@ -30,7 +30,9 @@ _AROUND = set("okay ok now please press hit the key arrow go move and then sky j
 
 
 def key(text: str) -> str | None:
-    """The one key the words name, with only fillers around it: "Left." -> left, "Hit enter." -> enter."""
+    """The one key the words name, with only fillers around it: "Left." -> left, "Hit enter." -> enter. "Right?" asks."""
+    if text.rstrip().endswith("?"):
+        return None
     return KEYS.get(" ".join(w for w in grammar.normalize(text).split() if w not in _AROUND))
 
 
