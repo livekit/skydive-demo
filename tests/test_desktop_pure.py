@@ -1189,3 +1189,12 @@ def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypa
     monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
     asyncio.run(quiet.execute(parse_line("click 100 100 'Delete the clip'")))
     assert clicked == [(100.0, 100.0, 1)]
+
+
+def test_enter_in_a_browsers_address_bar_searches_without_a_question():
+    bar = {"role": "AXTextField", "description": "Address and search bar"}
+    toolbar = {"role": "AXToolbar"}
+    assert d.key_risk("enter", [bar, toolbar, {"role": "AXWindow"}]) is None
+    # The same words outside a toolbar (a page's form field) still ask, as does a message box.
+    assert d.key_risk("enter", [bar, {"role": "AXWebArea"}]) is not None
+    assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, toolbar]) is not None
