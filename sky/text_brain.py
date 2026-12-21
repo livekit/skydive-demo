@@ -112,7 +112,7 @@ DRAG_LINES = """    double "Videos"      a double click: opens a file or folder
     drag #12 600 700     element 12 to a point
 """
 DESKTOP_LINES = DRAG_LINES + """    launch "QuickTime Player"  starts an app by its name or brings it to the front
-    press cmd+z          undo; on this Mac every shortcut is cmd, never ctrl
+    press cmd+z          undo; cmd+up / cmd+down: the cursor to the top / end of a text. On this Mac every shortcut is cmd, never ctrl
 """
 
 

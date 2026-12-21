@@ -77,7 +77,7 @@ RPC_SHOW = "computer.show"
 TOPIC_EVENTS = "computer.events"
 
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
-INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup"}
+INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup", "press cmd+z"}
 
 _MODS = {"cmd", "command", "meta", "ctrl", "control", "alt", "option", "opt", "shift"}
 VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait", "drag", "launch"}

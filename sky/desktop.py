@@ -259,6 +259,8 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
         return f"{what}, which quits the app"
     if cmd and key == KEYCODES["w"]:
         return f"{what}, which closes the window or tab"
+    if cmd and key == KEYCODES["z"] and mods == [_CMD[0]]:
+        return None  # undo: the user's way back, which redo takes back in turn
     if not key_needs_focus(chord):
         return None
     if focus is None:

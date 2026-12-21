@@ -1,5 +1,8 @@
+import pytest
+
 from sky import grammar
-from sky.protocol import parse_line
+from sky.grammar import match
+from sky.protocol import INSTANT_LINES, parse_line
 
 
 def test_instant_phrases():
@@ -73,3 +76,13 @@ def test_repeating_click_requests():
     assert not grammar.repeating_click("Don't click the button every time it appears")
     assert not grammar.repeating_click("Click on the search box as soon as the page loads")
     assert not grammar.repeating_click("Open Wikipedia and search for WebRTC.")
+
+
+@pytest.mark.parametrize("said", ["Undo.", "Undo your change. Okay?", "So, basically, undo your change.", "Undo that, please.", "撤销"])
+def test_undo_is_a_way_back_that_needs_no_model(said):
+    # Roy (12-21): five undos written by Flash failed while he kept saying "undo your change".
+    assert match(said) == ["press cmd+z"] and "press cmd+z" in INSTANT_LINES
+
+
+def test_undo_with_more_to_do_goes_to_the_model():
+    assert match("Undo the email and send it.") is None
