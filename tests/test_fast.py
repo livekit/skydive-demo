@@ -181,6 +181,17 @@ def test_animation_does_not_keep_the_model_busy(monkeypatch):
 
 
 
+def test_repeated_keys_use_the_first_repaint_and_keep_four_effects(monkeypatch):
+    def board(frame):
+        th = np.zeros((50, 80))
+        th[10, 10] = len(calls) * 30
+        return th
+
+    run(monkeypatch, ["press left"] * 5 + ["press down"], ["ok"] * 5 + ["nack"], True, thumb=board)
+    assert histories[-1] == ["press left → the screen changed"] * 4
+    assert calls[-1] - calls[0] < 0.3
+
+
 def test_repeating_goal_remembers_its_steps_and_their_effect_but_no_points(monkeypatch):
     # With its past clicks' points in view, it clicked them again on empty screens (T7s); with no memory at all, it
     # pressed down hundreds of times on a 2048 board that no longer moved (Roy, 12-21).

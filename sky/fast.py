@@ -459,12 +459,15 @@ class FastExecutor:
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
                 diff = np.abs(th - decided_on)
                 cells, near = _grow(diff > MOVED), _near(landed, th.shape)
-                if last:
-                    recent.append(f'{"a click" if last.startswith("click") else last} → '
-                                  + ("the screen changed" if cells.any() else "nothing changed"))
-                    last = None
+                key = last.startswith("press ")
+                if key and not cells.any() and ts < self._settled:
+                    after = ts
+                    continue
+                recent.append(f'{"a click" if last.startswith("click") else last} → '
+                              + ("the screen changed" if cells.any() else "nothing changed"))
+                last = None
                 own = ({"cells": cells & near, "near": near, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
-                       if cells.mean() <= 0.1 else None)  # else a new page
+                       if not key and cells.mean() <= 0.1 else None)
                 # A jump outside the click's footprint is already the next target (S8b).
                 if own and not (diff[~near] > CHANGED).any():
                     # What is new here is the click's own doing: asked about it, the model clicked its
@@ -590,6 +593,8 @@ class FastExecutor:
             settle = 1 / 60 if repeat and landed else SETTLE_S
             after = self._settled = (out.get("shown_ts")
                                      or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + settle)
+            if repeat and last.startswith("press ") and not out.get("shown_ts"):
+                after -= settle
         return f"gave up after {max_steps} commands: " + "; ".join(history)
 
     async def locate(self, what: str) -> tuple[float, float, str, float] | None:
