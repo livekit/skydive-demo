@@ -468,7 +468,7 @@ class TextBrain:
                 lines = [f"press {router.key(words)}"]
                 self.note(f"you (the fast path, at once): act {json.dumps(lines)} → {await c.act(lines)}")
             else:
-                out = await c.do(words, False)
+                out = await c.do(words, False, self._context(""))  # "Click it." (Roy, 12-21): what "it" is lies in what came before
                 self.note(f'you (the fast path, at once): do "{words}"' + ("" if out == agent.DO_STARTED else f" → {out}"))
         except Exception as e:  # a computer gone for a moment: Flash must still hear of it
             self.log("brain_step_failed", error=repr(e))
