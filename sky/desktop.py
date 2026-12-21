@@ -50,6 +50,9 @@ REFINE_S = 0.12
 # nothing focused): typing looks again for up to FOCUS_TRIES x FOCUS_WAIT_S before it gives up.
 FOCUS_TRIES = 6
 FOCUS_WAIT_S = 0.05
+# A popup that took the focus (Chrome's "Show notifications" bubble, Roy 12-21) is no reason to give up typing: the
+# field typed in or clicked this recently is clicked again, once, when it is still there.
+FIELD_BACK_S = 30.0
 APP_DIRS = ("/Applications", "/System/Applications", "~/Applications")
 FINDER = "/System/Library/CoreServices/Finder.app"
 LAUNCH_WAIT_S = 3.0
@@ -201,9 +204,27 @@ def drop_risk(chain: list[dict]) -> str | None:
 
 
 def is_search_field(chain: list[dict]) -> bool:
+    """Where Enter searches or opens a page: a search field, or a browser's address bar (a field in a toolbar named for
+    an address or a search: Chrome's "Address and search bar", which held every search for a yes, Roy 12-21)."""
     f = chain[0]
     return (f.get("role") == "AXSearchField" or f.get("subrole") == "AXSearchField"
-            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:])))
+            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:]))
+            or (f.get("role") in EDITABLE and any(n.get("role") == "AXToolbar" for n in chain[1:])
+                and any(re.search(r"\b(address|search)\b", t, re.I) for t in node_labels(f))))
+
+
+LISTS = {"AXList", "AXMenu", "AXOutline", "AXTable", "AXComboBox"}
+
+
+def on_choice(chain: list[dict]) -> bool:
+    """Where Enter picks what has focus: a suggestion in an autocomplete list (Gmail's To field: "Neil Dwyer
+    neil.dwyer@livekit.io", held as a submit, Roy 12-21; Chrome gives a list's option as text in it), a menu item, a
+    list's row, or a combobox with its list open."""
+    f = chain[0]
+    if f.get("role") == "AXComboBox":
+        return bool(f.get("expanded"))
+    return f.get("role") in ("AXMenuItem", "AXRow") or (
+        f.get("role") in ("AXStaticText", "AXGroup") and any(n.get("role") in LISTS for n in chain[1:3]))
 
 
 def _focus_label(chain: list[dict]) -> str:
@@ -246,6 +267,8 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
     if key == KEYCODES["enter"]:
         if text and is_search_field(focus):
             return None
+        if focus and not mods and on_choice(focus):
+            return (risk := click_risk(focus)) and f"{what} to {risk}"
         return f'{what} in "{_focus_label(focus)}", which may submit, send or confirm it' if focus \
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
@@ -621,7 +644,12 @@ def _focus_chain() -> list[dict]:
     app = _frontmost()[0]
     _web_ax_on(app)
     el = _ax(app, "AXFocusedUIElement")
-    return [] if el is None else _chain(el)[0]
+    if el is None:
+        return []
+    chain = _chain(el)[0]
+    if chain and chain[0]["role"] == "AXComboBox":
+        chain[0]["expanded"] = bool(_ax(el, "AXExpanded"))
+    return chain
 
 
 async def _ax_lookup(fn, *args):
@@ -679,6 +707,7 @@ class DesktopBackend:
         self._esc = DoublePress()
         self._last_move = self._moved_at = 0.0
         self._latest = None
+        self._field: tuple | None = None  # the last field typed in or clicked: (screen point, its role and name, when)
         self._capture_stopped = self._closing = False
         self._sample_at = time.time()  # the last sample of any status from ScreenCaptureKit
         self._stall_logged = False
@@ -885,12 +914,24 @@ class DesktopBackend:
 
     def _still_listed(self, cmd: Command, chain: list[dict] | None) -> None:
         """Raises when cmd names a listed element (#ID) that is no longer what its point hits."""
-        if cmd.expect and not any(
-                {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
-                    screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
-                for node in chain or []):
+        def same(node: dict) -> bool:
+            # A field is the same field by role, name and place: Chrome rebuilds its address bar's accessibility element,
+            # so its object never matched (Roy, 12-21 04:41: "Address and search bar" refused 5 times). A button or row
+            # keeps the object check: a re-rendered row's same-named button is another row's (verify7).
+            # Also any element alone of its role and name on the screen when listed: Chrome's tab strip and Slack rebuild
+            # theirs too ("LiveKit - Calendar" tab refused 12 times, Roy 12-21). Named twice or more (a "Move to trash"
+            # on each row), the object must be the same.
+            ok = {**describe(node), "node": node.get("el")} == {k: cmd.expect.get(k) for k in ("role", "name", "node")} or (
+                (cmd.expect.get("role") == "field" or cmd.expect.get("unique"))
+                and describe(node) == {k: cmd.expect.get(k) for k in ("role", "name")})
+            return ok and node.get("frame") and max(abs(a - b) for a, b in zip(
+                screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
+
+        if cmd.expect and not any(same(node) for node in chain or []):
+            here = describe(chain[0]) if chain else None
+            there = f'; there now: {here["role"] or "something"} "{here["name"]}"' if here else ""
             raise ValueError(f'nothing {"dragged" if cmd.verb == "drag" else "clicked"}: #{cmd.ref} ({cmd.expect["role"]} '
-                             f'"{cmd.expect["name"]}") is no longer there; use the newest list')
+                             f'"{cmd.expect["name"]}") is no longer there{there}; use the newest list')
 
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
@@ -937,6 +978,15 @@ class DesktopBackend:
                 self._key(0, True, text=seg)
                 self._key(0, False, text=seg)
             await asyncio.sleep(0.01)
+
+    async def _editable_focus(self) -> list[dict] | None:
+        """The focus chain once a text field has it, or as it is after FOCUS_TRIES looks."""
+        for _ in range(FOCUS_TRIES):
+            focus = await _ax_lookup(_focus_chain)
+            if focus and focus[0].get("role") in EDITABLE:
+                break
+            await asyncio.sleep(FOCUS_WAIT_S)
+        return focus
 
     async def _focus_dropdown(self, node: dict) -> str:
         # Opened, its menu is a window of its own that accessibility and the confinement can't see
@@ -1118,18 +1168,29 @@ class DesktopBackend:
                         return await self._focus_dropdown(chain[0])
                     self.clicked_at = target[1]
                     self._button(x, y, n)
+                if chain and chain[0].get("role") in EDITABLE:
+                    self._field = ((x, y), describe(chain[0]), time.time())
                 return f"{done} {what}"
             case "type":
                 await self._confine()
-                for _ in range(FOCUS_TRIES):
-                    focus = await _ax_lookup(_focus_chain)
-                    if focus and focus[0].get("role") in EDITABLE:
-                        break
-                    await asyncio.sleep(FOCUS_WAIT_S)
+                focus = await self._editable_focus()
+                back = ""
+                if not (focus and focus[0].get("role") in EDITABLE) and (field := self._field) \
+                        and time.time() - field[2] < FIELD_BACK_S:
+                    self._field = None
+                    (x, y), was = field[:2]
+                    await self._confine((x, y))
+                    chain = (await _ax_lookup(_chain_at, x, y) or (None,))[0]
+                    if chain and chain[0].get("role") in EDITABLE and describe(chain[0]) == was:
+                        await self._move(x, y)
+                        self._button(x, y, 1)
+                        focus, back = await self._editable_focus(), f'clicked back into {was["role"]} "{was["name"]}", '
                 if (risk := type_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
                 await self._type(cmd.text)
-                return f"typed {len(cmd.text)} chars"
+                if frame := focus[0].get("frame"):
+                    self._field = (center(frame), describe(focus[0]), time.time())
+                return f"{back}typed {len(cmd.text)} chars"
             case "press":
                 await self._confine()  # no question about a key that cannot go anywhere
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []

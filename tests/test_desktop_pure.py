@@ -751,6 +751,48 @@ def test_type_without_focused_field_fails(quiet, monkeypatch):
         asyncio.run(quiet.execute(parse_line('type "x"')))
 
 
+def test_a_type_whose_field_a_popup_took_the_focus_from_clicks_back_into_it_once(quiet, monkeypatch):
+    # Roy (12-21): Chrome's "Show notifications" bubble took the focus; the next type failed, "nothing editable".
+    body = {"role": "AXTextArea", "description": "Message Body", "frame": (90, 90, 20, 20)}
+    state = {"focus": [body], "at": [body], "refocus": True}
+
+    async def fake(fn, *args):
+        return (state["at"], None, True) if fn is d._chain_at else state["focus"]
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+    monkeypatch.setattr(d, "FOCUS_WAIT_S", 0)
+    typed, clicked = [], []
+
+    async def type_(text):
+        typed.append(text)
+    monkeypatch.setattr(quiet, "_type", type_)
+
+    def button(x, y, n):
+        clicked.append((x, y))
+        if state["refocus"]:
+            state["focus"] = [body]
+    monkeypatch.setattr(quiet, "_button", button)
+    bubble = [{**BUTTON, "title": "Block"}]
+
+    assert asyncio.run(quiet.execute(parse_line('type "Neil"'))) == "typed 4 chars"
+    state["focus"] = bubble
+    assert asyncio.run(quiet.execute(parse_line('type "hey"'))) == 'clicked back into field "Message Body", typed 3 chars'
+    assert clicked == [(100.0, 100.0)] and typed == ["Neil", "hey"]
+    # Once: a click that does not bring the focus back fails as before, and is not tried again.
+    state["focus"], state["refocus"] = bubble, False
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "x"')))
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "x"')))
+    assert len(clicked) == 2
+    # Something else now where the field was: no click.
+    state.update(focus=[body], at=[body], refocus=True)
+    asyncio.run(quiet.execute(parse_line('type "y"')))
+    state.update(focus=bubble, at=bubble)
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "z"')))
+    assert len(clicked) == 2
+
+
 def test_type_waits_for_a_clicks_focus_to_reach_accessibility(quiet, monkeypatch):
     seen = iter([[], [BUTTON], [FIELD]])
 
@@ -1087,6 +1129,20 @@ def test_a_field_rebuilt_in_its_place_is_still_that_field(quiet, monkeypatch):
     assert out.startswith("clicked #7"), out
 
 
+TAB = {"role": "AXRadioButton", "title": "LiveKit - Calendar", "frame": (90, 90, 20, 20)}
+
+
+def test_an_element_alone_of_its_name_rebuilt_in_its_place_is_still_it(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**TAB, "el": "a rebuilt tab"}])
+    monkeypatch.setattr(quiet, "_button", lambda *a: None)
+    out = asyncio.run(quiet.execute(by_id({"role": "radio", "name": "LiveKit - Calendar", "node": "listed", "unique": True})))
+    assert out.startswith("clicked #7"), out
+    # Not alone of its name when listed (a button on each row): the object must be the same one (verify7).
+    lookups(monkeypatch, at=[{**TAB, "el": "a rebuilt tab"}])
+    with pytest.raises(ValueError, match="no longer there"):
+        asyncio.run(quiet.execute(by_id({"role": "radio", "name": "LiveKit - Calendar", "node": "listed", "unique": False})))
+
+
 def test_a_refusal_says_what_is_there_now(quiet, monkeypatch):
     lookups(monkeypatch, at=[{**NEXT, "title": "Delete"}])
     with pytest.raises(ValueError, match='there now: button "Delete"'):
@@ -1189,6 +1245,23 @@ def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypa
     monkeypatch.setattr(quiet, "_button", lambda *a: clicked.append(a))
     asyncio.run(quiet.execute(parse_line("click 100 100 'Delete the clip'")))
     assert clicked == [(100.0, 100.0, 1)]
+
+
+def test_enter_on_a_focused_suggestion_picks_it_without_a_question():
+    # Roy (12-21): Gmail's To field, "Neil" typed, its suggestion focused; Enter was held as a submit and dropped.
+    option = {"role": "AXStaticText", "description": "Neil Dwyer neil.dwyer@livekit.io", "actions": ["AXPress"]}
+    assert d.key_risk("enter", [option, {"role": "AXList"}, {"role": "AXWebArea"}]) is None
+    assert d.key_risk("enter", [{"role": "AXMenuItem", "title": "Paste"}]) is None
+    assert d.key_risk("enter", [{"role": "AXRow"}, {"role": "AXTable"}]) is None
+    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": True}]) is None
+    # A menu item that deletes asks as a click on it does; cmd+enter is no pick (Gmail sends with it).
+    assert d.key_risk("enter", [{"role": "AXMenuItem", "title": "Move to Trash"}]) == 'press enter to click "Move to Trash"'
+    assert d.key_risk("cmd+enter", [option, {"role": "AXList"}]) is not None
+    # Message boxes, fields, buttons and text outside a list keep their question.
+    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": False}]) is not None
+    assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, {"role": "AXList"}]) is not None
+    assert d.key_risk("enter", [{**BUTTON, "title": "Next"}, {"role": "AXList"}]) is not None
+    assert d.key_risk("enter", [option, {"role": "AXWebArea"}]) is not None
 
 
 def test_enter_in_a_browsers_address_bar_searches_without_a_question():

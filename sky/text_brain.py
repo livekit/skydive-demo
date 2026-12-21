@@ -94,6 +94,7 @@ Rules:
 - The list cannot tell apart same-named buttons on different rows (a "Move to trash" on each email): name the row in a do ('Click "Move to trash" on the email from Mom'), or answer look.
 - Say only what a result or the screen shows: never that something was deleted, sent or done unless it shows.
 - After a step ran on the user's yes, check the screenshot: if it did not go through (an error, a field marked wrong, the form still unsent), say so in a few words.
+- A popup the user did not ask about: a site asking to show notifications or use the location, camera or microphone (Chrome's "... wants to" with Block and Allow), a banner offering desktop notifications, or a cookie banner: close it first with its close (X), "No thanks", "Block" or "Reject", never "Allow", "Accept" or an "OK" that turns something on, then go on with the request. Leave every other popup to the user.
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
@@ -344,6 +345,7 @@ class TextBrain:
         self.routed_seq = 0  # Flash's decisions on words up to this one are dropped: the fast path took the words
         self.told_stuck = 0.0  # when the goal Flash was told is stuck ended
         self.said_at = 0.0  # the user's last final transcript with words
+        self.failed: tuple | None = None  # (lines, times in a row, last at, result) of the last act that failed
 
     # --- what the Controller calls on its session
 
@@ -393,7 +395,7 @@ class TextBrain:
             if final:  # the instant route ran it
                 self._close(self._upto(), "the user (an instant command, run by itself)")
             return
-        if self._route():
+        if self._route(final):
             return
         if final:
             self._start("final")
@@ -407,16 +409,18 @@ class TextBrain:
         if not (c.paused or (p := c.pending) and c.speech_onset > p["asked"] > 0 or grammar.match(self._words())):
             self._route()
 
-    def _route(self) -> bool:
+    def _route(self, final: bool = False) -> bool:
         """The fast path: words the router is sure of start at once, and Flash never decides them. A key runs on
-        its words alone; anything else once the end-of-turn model says the user is done and those words are in."""
+        its words alone; anything else once the user is done and those words are in: by the end-of-turn model, or
+        without it (SKY_EOT off) at Deepgram's final transcript."""
         c = self.ctrl
         words = self._words()
         if not words or self.early or self.interim and not self.interim.rstrip().endswith((".", "!", "?")):
             return False  # a sentence still being said, or one whose first step Flash started
         t0 = time.perf_counter()
         kind, p, sure = self.router(words)
-        ended = c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) and not c.talking
+        ended = not c.talking and (c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) if c.turn_detector
+                                   else final)
         # "The first one." answers "Which Andrew?": the executor would get the words without the question.
         last = self.timeline[-1][1] if self.timeline else ""
         answer = last.startswith("you wrote:") and last.endswith('?"')
@@ -690,6 +694,15 @@ class TextBrain:
             return
         if kind == "do" and self._stuck_again(d["goal"]):
             return
+        if kind == "act" and (f := self.failed) and f[0] == d["lines"] and f[1] >= 2 and self.said_at < f[2]:
+            # Roy (12-21): the same refused click sent 12 times in 13 s while he repeated himself.
+            self.log("brain_failed_repeat", lines=d["lines"])
+            self.note(f"you: act {json.dumps(d['lines'])} → not sent again: it failed twice ({f[3]}). Do it another way "
+                      "(a label, the newest list, open URL) or say in a few words what is in the way.")
+            self.failed = (f[0], f[1] + 1, f[2], f[3])
+            if f[1] == 2 and not self.queued and self.seq == snap.seq:  # one more decision on it, not one per repeat
+                self._start("result")
+            return
         self.step, c.decided_on = self._what(kind, d), snap.frame_ts
         if kind == "do":
             out = await c.do(d["goal"], bool(d.get("until_stopped")))
@@ -699,6 +712,10 @@ class TextBrain:
             self.note(f"you: act {self.step} → {out}")
             if out.startswith("ok"):
                 self.ran = (d["lines"], time.time(), snap.closed)
+                self.failed = None
+            elif out.startswith(("error", "Not run:")):
+                f = self.failed
+                self.failed = (d["lines"], (f[1] + 1 if f and f[0] == d["lines"] else 1), time.time(), out[:200])
         if c.pending and not c.pending["asked"]:
             await self.ask()
         # A broken line ("Not run, bad") is not retried; "Not run: #3 is an icon with no name" says how to go on (verify8).
@@ -738,6 +755,8 @@ class TextBrain:
             self.ctrl.pending = None
             self.log("ok_unasked", ok_id=p["ok_id"], ask=p["ask"])
             self.note(f'the computer held "{p["ask"]}", which the user did not ask for: left out')
+            # Never silently: Roy waited on a search whose Enter was held and dropped with nothing on the screen (12-21).
+            await self.say(f"Not done: {p['ask']}. Tell me if you want it.")
             return
         await self.say(("It did not run yet. " if again else "") + f"Should I {p['ask']}?")
 

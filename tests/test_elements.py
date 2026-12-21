@@ -97,6 +97,22 @@ def test_a_list_on_a_big_page_is_cut(h):
     assert len(listed(h)) == 60
 
 
+def test_an_element_alone_of_its_role_and_name_is_marked_unique(h):
+    """The desktop knows such an element again by role, name and place when its app rebuilt it (Chrome's tabs, Roy
+    12-21); a "Move to trash" on each row is not (verify7)."""
+    h.load("rows", "<button>Alpha</button><button>Move to trash</button><button>Move to trash</button><button></button>")
+    assert [(e["name"], e["unique"]) for e in listed(h)] == [
+        ("Alpha", True), ("Move to trash", False), ("Move to trash", False), ("", False)]
+    alpha = next(e for e in listed(h) if e["name"] == "Alpha")
+    sent = []
+    h.pc.backend.execute, real = (lambda cmd, allow=None: sent.append(cmd.expect) or real(cmd, allow)), h.pc.backend.execute
+    try:
+        h.act([f"click #{alpha['id']}"])
+    finally:
+        h.pc.backend.execute = real
+    assert sent[0]["unique"] is True
+
+
 def test_click_by_id_clicks_that_element(h):
     h.load("page", PAGE)
     r = h.act([f"click #{ids(h)['Alpha']}"])

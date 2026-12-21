@@ -283,6 +283,28 @@ def test_an_act_that_did_not_run_may_be_tried_again(make):
     assert len(tries) == 2 and not log.kinds("brain_repeat")
 
 
+def test_an_act_that_failed_twice_is_not_sent_again_until_the_user_speaks(make):
+    """Roy (12-21): the same refused click sent 12 times in 13 s."""
+    async def refused(**kw):
+        if kw["method"] != "computer.act":
+            return "[]"
+        comp.acts.append(json.loads(kw["payload"]))
+        return json.dumps({"status": "error", "results": ['nothing clicked: #5 is no longer there'], "timing": {}})
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["click #5"]}, executor=False)
+    comp.perform_rpc = refused
+
+    async def main():
+        await words(c, "Open the calendar tab.", True)
+        await asyncio.sleep(0.4)
+        before = len(comp.acts)
+        await breath(c, ["Open the calendar tab."])  # the user speaks again: it may be tried once more
+        await asyncio.sleep(0.4)
+        return before
+    assert asyncio.run(main()) == 2 and len(comp.acts) == 3
+    assert any("not sent again: it failed twice" in what for _, what in c.brain.timeline)
+    assert len(model.asked) < 8  # told once, not asked again after each refusal
+
+
 def test_after_hold_on_a_step_from_before_waits_for_more_words(make):
     old, new = "Search Wikipedia for WebRTC", "Search Wikipedia for Raspberry Pi"
 
@@ -909,6 +931,7 @@ def test_an_icon_refused_by_number_is_clicked_by_its_look_next(make):
             return {"kind": "act", "lines": ['click "the scissors icon"']}
         return {"kind": "act", "lines": ["click #3"]} if heard else WAIT
     c, comp, model, log = make(decide)
+    c.brain.router = lambda text: ("BRAIN", 1.0, False)  # Flash's path, not the fast path's executor
     comp.listed = '#1 button 28,100\n#3 button 116,100\n#13 clickable "intro.mp4" 327,696'
 
     async def main():
@@ -922,6 +945,14 @@ def test_the_prompt_teaches_rows_icons_and_saying_only_what_shows():
     """t9reuse picked Bank's then Boss's row; "Deleted." was said when nothing was deleted (verify8 addendum)."""
     for rule in ('click "the scissors icon"', 'name the row in a do', "Say only what a result or the screen shows"):
         assert rule in text_brain.SYSTEM
+
+
+def test_the_prompt_closes_unasked_permission_notification_and_cookie_popups():
+    """Roy (12-21): Gmail's notifications banner got an OK, Chrome's "Show notifications" bubble took the focus."""
+    rule = next(line for line in text_brain.SYSTEM.splitlines() if line.startswith("- A popup the user did not ask about"))
+    for words in ("notifications", "location, camera or microphone", "cookie banner", '"Block"', '"Reject"',
+                  'never "Allow", "Accept"', "Leave every other popup to the user"):
+        assert words in rule
 
 
 def test_a_line_restyled_on_request_and_cleared(make):
