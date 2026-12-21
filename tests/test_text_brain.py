@@ -1090,3 +1090,31 @@ def test_every_decision_sees_a_small_screenshot(make, monkeypatch):
         await asyncio.sleep(0.15)
     asyncio.run(main())
     assert model.calls and all(image == b"jpeg" and "The screenshot:" in prompt for prompt, image in model.calls)
+
+
+def test_a_held_step_turned_down_is_not_asked_again_until_the_user_names_it(make):
+    # Roy (12-21): he said no to "Send now"; the next four steps that landed on it each asked or said so again.
+    c, comp, model, log = make(lambda *a: WAIT)
+
+    def held():
+        c.pending = {"ok_id": "x", "lines": [SUBMIT], "ask": ASK, "source": "model", "frame_ts": 0, "at": time.time(),
+                     "asked": 0.0, "heard": "", "tries": 0}
+
+    async def main():
+        await words(c, "Fill in the form.", True)
+        await asyncio.sleep(0.1)
+        held()
+        await c.brain.ask()  # not asked for: left out, and said once
+        await words(c, "Remove everything.", True)
+        await asyncio.sleep(0.1)
+        held()
+        await c.brain.ask()  # again: left out without a word
+        once = list(comp.lines)
+        await words(c, "Now submit the registration.", True)
+        await asyncio.sleep(0.1)
+        held()
+        await c.brain.ask()  # named: asked
+        return once
+    once = asyncio.run(main())
+    assert len(once) == 1 and once[0].startswith("Not done: ")
+    assert comp.lines[-1].startswith("Should I ") and log.kinds("ok_dropped")[0]["why"] == "turned down before"

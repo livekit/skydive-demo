@@ -690,3 +690,8 @@ def test_a_field_shows_what_it_holds_and_a_password_does_not(h):
         request_id="r", caller_identity="agent-test", payload="", response_timeout=5, method=RPC_ELEMENTS)))
     assert re.search(r'"Subject" \d+,\d+ holds "good morning"$', text, re.M) and 'holds "Hi there / --"' in text
     assert "hunter2" not in text
+
+
+def test_a_label_matches_across_curly_and_straight_quotes_in_the_browser(h):
+    h.load("quotes", FIRE + "<button onclick=\"F('hit')\">I’m in Japan</button>")
+    assert h.act(["click \"I'm in Japan\""])["status"] == "ok" and h.fired() == ["hit"]
