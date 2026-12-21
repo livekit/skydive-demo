@@ -64,7 +64,18 @@ See REPORT.md (scene table, evidence table). Raw: out/repro/runs (42+ runs, each
 - The auto captions call the product "Skyvern" and "Skydio" in places; it is Skydive.
 
 
-# #53 Sky 提速：小路由 + turn detector + 修 2048: done (desktop router run pending an unlocked Mac)
+# #53 Sky 提速：小路由 + turn detector + 修 2048: waiting on you (Roy's desktop test of the context fix)
+Now: context fix merged (ctx-handoff, 6e61e1a..), agent on it (text brain, 07:15). GPU down, budget used.
+Next for you: in Skydive.app click Stop, then Start (Desktop): the client takes the new code and the app starts a GPU (~$4/h, over the $150). Then try the Gmail email again.
+
+## Context fix (Roy's go 12-21 06:31, after the 06:13 Gmail failure)
+- List: dialog groups (in dialog "New Message":, kept first in the cut), focused element marked; desktop and browser.
+- Flash: act with #ids when fields are listed; a one-field do runs as an act; forms by #id, not Tab.
+- Holo: goal carries the user's words and Sky's last 3 steps; desktop prompt says Mac screen, front window.
+- An act stops after typing into a field that suggests and says how to go on; browser Enter picks a suggestion with no yes.
+- E1 round 5 (browser, Flash only, 5 runs): one new message 5/5, Neil 5/5, subject 4/5, body 3/5, stray text in To 2/5 (out/repro/runs-ctx).
+- Not tested: Holo path (GPU down); Chrome exposing Gmail's compose as a dialog and To as a combo box on the desktop.
+
 Started 12-21 01:35 UTC on Roy's word. Roy's rule: speed first; a user's self-correction after a fast action is the user's problem. My exception (told to Roy): send, delete, pay still wait for a spoken yes.
 
 ## Pass bars (set 01:40 UTC, before any result)
