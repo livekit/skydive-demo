@@ -557,7 +557,9 @@ class TextBrain:
                 await self.say("Sorry, that did not get through. Please say it again.")
             return
         self.log("brain_decision", seq=seq, why=why, ms=round(1000 * (time.time() - t0)), heard=snap.heard,
-                 complete=snap.complete, frame_ts=snap.frame_ts, decision=d)
+                 complete=snap.complete, frame_ts=snap.frame_ts, decision=d,
+                 # The list a step's #ids came from: without it, Roy's Gmail failure (12-21) could not be traced.
+                 **({"listed": snap.listed} if d.get("kind") in ("act", "do") else {}))
         if seq <= self.applied or snap.heard and seq <= self.routed_seq:
             return  # a newer decision ran, or the fast path took these words
         self.applied, self.judged = seq, max(self.judged, snap.upto)
