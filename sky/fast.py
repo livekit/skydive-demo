@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -439,6 +440,10 @@ class FastExecutor:
         acted, own, decided_on, landed = time.time(), None, None, None
         newer = None  # a frame that showed a change while the model looked at an older one
         failed: dict[str, list] = {}  # since a command last ran: line -> [times sent and failed or asked for since, why]
+        # A repeating goal's memory: its last steps and whether the screen changed after each, clicks without their
+        # points (with them it clicked old targets' points again, T7s). With none, it pressed down hundreds of times on
+        # a 2048 board that no longer moved (Roy, 12-21): the same screen got the same answer.
+        recent, last = deque(maxlen=4), None
         while len(history) < max_steps:  # waiting on a loading page costs no step
             await self._go.wait()
             if time.time() - acted > IDLE_S:
@@ -453,6 +458,10 @@ class FastExecutor:
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
                 cells, near = _grow(np.abs(th - decided_on) > MOVED), _near(landed, th.shape)
+                if last:
+                    recent.append(f'{"a click" if last.startswith("click") else last} → '
+                                  + ("the screen changed" if cells.any() else "nothing changed"))
+                    last = None
                 own = ({"cells": cells & near, "near": near, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
                        if cells.mean() <= 0.1 else None)  # else a new page
                 if own:
@@ -470,10 +479,8 @@ class FastExecutor:
                 jpeg, marks = await asyncio.gather(asyncio.to_thread(to_jpeg, frame), self.marks())
             else:
                 jpeg, marks = await asyncio.to_thread(to_jpeg, frame), ""
-            # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
-            # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
             system = MARKS if marks else POINTS if repeat and self.points else SYSTEM
-            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model,
+            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, list(recent) if repeat else history, self.model,
                                             system=system.replace(BROWSER_SCREEN, DESKTOP_SCREEN) if self.points else system,
                                             marks=marks, context=self.context))
             if repeat and not dropped:
@@ -564,7 +571,7 @@ class FastExecutor:
                 seen = {"th": th, "quiet": self._moved < ts - ANIM_S, "fresh": False, "own": own}
                 after, recheck = ts, ts + RECHECK_S
                 continue
-            acted, seen, decided_on, landed = time.time(), None, th, out.get("at")
+            acted, seen, decided_on, landed, last = time.time(), None, th, out.get("at"), s.line
             history.append(f"{s.line.replace(chr(10), '; ')} → {out['results'][-1][:120]}")
             # By any id: a list that draws its buttons anew gives them new ids each time (verify7: tcal's "1" four times).
             if not repeat and len(history) >= REPEATS and len({re.sub(r"#\d+", "#", h) for h in history[-REPEATS:]}) == 1:

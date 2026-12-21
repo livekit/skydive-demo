@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 import numpy as np
@@ -180,16 +181,18 @@ def test_animation_does_not_keep_the_model_busy(monkeypatch):
 
 
 
-def test_repeating_goal_shows_the_model_no_history(monkeypatch):
-    # With its past clicks in view, the model clicked their points again on empty screens (T7s).
+def test_repeating_goal_remembers_its_steps_and_their_effect_but_no_points(monkeypatch):
+    # With its past clicks' points in view, it clicked them again on empty screens (T7s); with no memory at all, it
+    # pressed down hundreds of times on a 2048 board that no longer moved (Roy, 12-21).
     t0 = time.time()
 
     def thumb(frame):
         th = np.zeros((10, 10))
         th.flat[int((time.time() - t0) / 0.55) % 100] = 100.0
         return th
-    out, sent = run(monkeypatch, ["click 1 1", "click 2 2"], [], repeat=True, thumb=thumb)
-    assert len(sent) == 2 and len(histories) > 2 and not any(histories)
+    out, sent = run(monkeypatch, ["click 1 1", "press down", "click 2 2"], [], repeat=True, thumb=thumb)
+    seen = [h for hs in histories for h in hs]
+    assert len(sent) == 3 and seen and all(re.fullmatch(r"(a click|press down) → (the screen changed|nothing changed)", h) for h in seen)
 
 
 @pytest.mark.parametrize("repeat,points,prompt", [(True, True, fast.POINTS), (True, False, fast.SYSTEM),
