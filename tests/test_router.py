@@ -151,6 +151,7 @@ def test_a_failed_fast_step_is_in_the_timeline(make):
 
 def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
     c, comp, model, log = make(lambda *a: {"kind": "act", "lines": ['click "New Game"']})
+    c.turn_detector = True
     c.brain.router = Sure({"Click new game.": "HOLO"})
     model.delay = 0.2
 
@@ -167,6 +168,7 @@ def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
 
 def test_holo_runs_from_the_final_that_comes_after_the_verdict(make):
     c, comp, model, log = make(lambda *a: WAIT)
+    c.turn_detector = True
     c.brain.router = Sure({"Close the window.": "HOLO"})
 
     async def main():
@@ -181,6 +183,7 @@ def test_holo_runs_from_the_final_that_comes_after_the_verdict(make):
 
 def test_a_verdict_from_before_the_last_words_does_not_count(make):
     c, comp, model, log = make(lambda *a: WAIT)
+    c.turn_detector = True
     c.brain.router = Sure({"Close the window.": "HOLO"})
 
     async def main():
@@ -190,6 +193,35 @@ def test_a_verdict_from_before_the_last_words_does_not_count(make):
         await asyncio.sleep(0.05)
     asyncio.run(main())
     assert c.fast.goals == [] and model.asked[0] == ("Close the window.", True)
+
+
+def test_without_the_end_of_turn_model_holo_runs_from_its_final_once(make):
+    """SKY_EOT off (12-21): no verdict ever came, so no one-step command took the fast path."""
+    c, comp, model, log = make(lambda heard, *a: {"kind": "act", "lines": ['click "New Game"']} if heard else WAIT)
+    c.turn_detector = False
+    c.brain.router = Sure({"Click new game.": "HOLO"})
+
+    async def main():
+        await words(c, "Click new game.", False)  # its interim: the user may say more
+        await asyncio.sleep(0.05)
+        assert c.fast.goals == []
+        await words(c, "Click new game.", True)
+        await asyncio.sleep(0.1)
+    asyncio.run(main())
+    assert c.fast.goals == ["Click new game."] and lines(comp) == []  # Flash's decision on the interim is dropped
+
+
+def test_without_the_end_of_turn_model_an_answer_to_skys_question_goes_to_flash(make):
+    c, comp, model, log = make(lambda *a: WAIT)
+    c.turn_detector = False
+    c.brain.router = Sure({"The first one.": "HOLO"})
+
+    async def main():
+        await c.brain.say("Which Andrew?")
+        await words(c, "The first one.", True)
+        await asyncio.sleep(0.05)
+    asyncio.run(main())
+    assert c.fast.goals == [] and model.asked[0] == ("The first one.", True)
 
 
 def test_holo_without_the_executor_goes_to_flash(make):

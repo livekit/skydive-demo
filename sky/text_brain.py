@@ -394,7 +394,7 @@ class TextBrain:
             if final:  # the instant route ran it
                 self._close(self._upto(), "the user (an instant command, run by itself)")
             return
-        if self._route():
+        if self._route(final):
             return
         if final:
             self._start("final")
@@ -408,16 +408,18 @@ class TextBrain:
         if not (c.paused or (p := c.pending) and c.speech_onset > p["asked"] > 0 or grammar.match(self._words())):
             self._route()
 
-    def _route(self) -> bool:
+    def _route(self, final: bool = False) -> bool:
         """The fast path: words the router is sure of start at once, and Flash never decides them. A key runs on
-        its words alone; anything else once the end-of-turn model says the user is done and those words are in."""
+        its words alone; anything else once the user is done and those words are in: by the end-of-turn model, or
+        without it (SKY_EOT off) at Deepgram's final transcript."""
         c = self.ctrl
         words = self._words()
         if not words or self.early or self.interim and not self.interim.rstrip().endswith((".", "!", "?")):
             return False  # a sentence still being said, or one whose first step Flash started
         t0 = time.perf_counter()
         kind, p, sure = self.router(words)
-        ended = c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) and not c.talking
+        ended = not c.talking and (c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) if c.turn_detector
+                                   else final)
         # "The first one." answers "Which Andrew?": the executor would get the words without the question.
         last = self.timeline[-1][1] if self.timeline else ""
         answer = last.startswith("you wrote:") and last.endswith('?"')

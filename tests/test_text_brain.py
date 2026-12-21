@@ -931,6 +931,7 @@ def test_an_icon_refused_by_number_is_clicked_by_its_look_next(make):
             return {"kind": "act", "lines": ['click "the scissors icon"']}
         return {"kind": "act", "lines": ["click #3"]} if heard else WAIT
     c, comp, model, log = make(decide)
+    c.brain.router = lambda text: ("BRAIN", 1.0, False)  # Flash's path, not the fast path's executor
     comp.listed = '#1 button 28,100\n#3 button 116,100\n#13 clickable "intro.mp4" 327,696'
 
     async def main():
