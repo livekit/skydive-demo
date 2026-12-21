@@ -6,11 +6,33 @@ understands them, and the clicks and key presses come back to your Mac.
 
 ## How it works
 
-A sentence goes through up to four steps. Deepgram turns your voice into text. A tiny router runs simple
-commands right away (arrow keys, stop). Anything else goes to the brain, which looks at your words, a screenshot
-and the list of buttons and fields, then clicks or types itself, or hands a step that must watch the screen to
-the executor, which looks at every new frame. Every command goes back through the room to the Mac.
+```mermaid
+flowchart TB
+  subgraph mac["Your Mac"]
+    mic["Microphone<br/>voice page"]
+    screen["Screen<br/>~30 fps"]
+    client["Computer client<br/>clicks, keys, safety check"]
+  end
+  room(["LiveKit room<br/>WebRTC: audio, video, commands (RPC)"])
+  subgraph agent["Agent (LiveKit Agents)"]
+    stt["Speech to text<br/>Deepgram"]
+    router["Router<br/>simple commands, no model"]
+    brain["Brain<br/>Gemini Flash: words + screenshot + element list"]
+    holo["Executor<br/>Holo on a GPU, looks at every frame"]
+  end
+  mic --> room
+  screen --> room
+  room --> stt --> router --> brain --> holo
+  router -. keys, stop .-> room
+  brain -. clicks, typing .-> room
+  holo -. one step per frame .-> room
+  room --> client
+```
 
+A sentence goes through up to four steps. Deepgram turns your voice into text. The router runs simple commands
+right away (arrow keys, stop). Anything else goes to the brain, which reads your words, a screenshot and the list
+of buttons and fields, then clicks or types itself, or hands a step that must watch the screen to the executor.
+Every command goes back through the room to the computer client on the Mac, which runs it.
 
 | Part | What it does | Code |
 |---|---|---|
@@ -22,14 +44,36 @@ the executor, which looks at every new frame. Every command goes back through th
 
 ## How fast
 
-| | Sky | OpenAI Skydive |
-|---|---|---|
-| Screen change → click | 176 ms | 178 ms (Fastest) / 276 ms (Default) |
-| Simple command, speech end → action | 0.36 s | not published |
-| General request, speech end → first action | ≈1.0 s | not published |
-| Moving target, clicks per minute | 171–183 | 210 / 322 |
+| | Sky | OpenAI Skydive | Open-source clones |
+|---|---|---|---|
+| Screen change → click | 176 ms | 178 ms Fastest / 276 ms Default | OpenSkydive 112–150 ms per step |
+| Simple command, speech end → action | 0.36 s | not published | Opensky 0.27 s, opendive 0.36 s |
+| General request, speech end → first action | ≈1.0 s | not published | Freefall 1.23–1.68 s, Opensky 1.16–1.31 s |
+| Moving target, clicks per minute | 171–183 | 210 Default / 322 Fastest | not published |
+| Transport | WebRTC (LiveKit) | WebRTC | WebSocket or HTTP (almost all of ~20 read) |
 
-Sources and the open-source comparison: [`repro/COMPARE.md`](repro/COMPARE.md).
+Ours are our own measurements (12-20 and 12-21). OpenAI's come secondhand from its launch video; the clones'
+are what their READMEs say. Of the 176 ms, LiveKit carries the frame in 33 ms; the rest is the model (110 ms)
+and the click (30 ms). Nobody publishes accuracy; in a 12-minute live demo, 94% of Sky's 176 actions ran.
+Sources and details: [`repro/COMPARE.md`](repro/COMPARE.md).
+
+## Limits: no full-duplex model
+
+OpenAI's Skydive model hears, watches and acts at the same time. Sky has no such model, so it chains separate
+parts (speech to text, a text brain, a vision executor) and adds rules where one model would simply learn:
+
+- **It waits for your words.** The brain decides on a transcript, so a general request starts about 1 s after you
+  stop talking. It starts on partial words when it is safe, but it cannot act while you are mid-thought.
+- **Talking and acting are taken turns, by rule.** While it works, your first word holds the screen until your
+  words are in, then a rule decides: stop, carry on, or a new request. A full-duplex model would listen and act
+  at once.
+- **It only hears text.** Tone, hesitation and who you are talking to are lost; mishearings ("riding" for
+  "writing") go straight into the request, and "not you, I'm talking to Sam" is a guess from words alone.
+- **It sees snapshots, not video.** The brain looks at one screenshot per decision; only the executor watches
+  frames, and it can only act, not reason about the whole task.
+- **It does not talk back.** Sky answers with a short caption on the screen, not a voice.
+- **Rules where a model would learn.** The router, the hold, dropping a turned-down step, the list of buttons:
+  each fixes one failure we saw, and new apps will find new ones.
 
 ## Run it
 
