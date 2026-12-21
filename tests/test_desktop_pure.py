@@ -583,6 +583,38 @@ def test_key_risk(chord, focus, risky):
     assert bool(d.key_risk(chord, focus)) == risky
 
 
+PLAY = {**BUTTON, "title": "Play Tutorial"}
+
+
+@pytest.mark.parametrize("focus", [[PLAY], [{**BUTTON, "title": "Delete all"}], [{"role": "AXLink", "title": "Sign out"}],
+                                   [{"role": "AXLink", "title": "About"}], [{**BUTTON, "title": "Send (⌘Enter)"}],
+                                   [{"role": "AXPopUpButton", "title": "Sort by"}]])
+def test_space_on_a_focused_button_asks_exactly_when_a_click_on_it_would(focus):
+    # play2048 (12-21): "Should I press space on "Play Tutorial", which presses it?", where a click on it runs.
+    assert bool(d.key_risk("space", focus)) == bool(d.click_risk(focus))
+
+
+@pytest.mark.parametrize("reading,asks", [("bold", False), ("trash can", True), (None, True)])
+def test_space_on_a_focused_icon_asks_as_a_click_on_it_would(reading, asks):
+    assert bool(d.key_risk("space", [BUTTON], reading)) == asks
+
+
+def test_other_keys_on_a_button_keep_their_question():
+    # Enter goes to a Mac window's default button, whatever has focus; a checkbox and a chord are not a click.
+    assert d.key_risk("enter", [PLAY]) and d.key_risk("shift+space", [PLAY])
+    assert d.key_risk("space", [{"role": "AXCheckBox", "title": "Keep me posted", "actions": ["AXPress"]}])
+    assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}])  # Roy's Slack message, held
+
+
+def test_space_on_a_focused_icon_reads_it_where_it_is(quiet, monkeypatch):
+    read_at = reads(quiet, "bold")
+    lookups(monkeypatch, focus=[{**BUTTON, "frame": (90, 90, 20, 20)}])
+    pressed = []
+    monkeypatch.setattr(quiet, "_press", pressed.append)
+    asyncio.run(quiet.execute(parse_line("press space")))
+    assert read_at == [(100, 100)] and pressed == ["space"]
+
+
 def test_key_needs_focus_only_for_gated_keys():
     assert [c for c in ("enter", "cmd+enter", "space", "cmd+backspace", "delete", "tab", "cmd+l", "a", "cmd+q")
             if d.key_needs_focus(c)] == ["enter", "cmd+enter", "space", "cmd+backspace", "delete", "a"]
@@ -938,6 +970,20 @@ def test_a_label_matches_exactly_or_at_the_start(label, found):
         assert d.match_element(nodes, label, [[0, 0, 1000, 800]])["title"] == found
 
 
+@pytest.mark.parametrize("label, found", [("New Game", "N or R New Game"), ("Underline", "Underline (⌘U)"),
+                                          ("Send", "Send (⌘Enter)"), ("Search", "Ctrl+K Search"), ("Game", None), ("R", None),
+                                          ("Month", None)])
+def test_a_label_matches_a_name_less_the_keyboard_shortcut_it_shows(label, found):
+    # play2048 (12-21): 'click "New Game"' failed 60 times on a button named "N or R New Game".
+    nodes = [{"role": "AXButton", "title": t, "frame": [10 + 30 * i, 10, 20, 20], "children": []}
+             for i, t in enumerate(["N or R New Game", "Underline (⌘U)", "Send (⌘Enter)", "Ctrl+K Search", "Previous month"])]
+    if found is None:
+        with pytest.raises(ValueError, match="no element labeled"):
+            d.match_element(nodes, label, [[0, 0, 1000, 800]])
+    else:
+        assert d.match_element(nodes, label, [[0, 0, 1000, 800]])["title"] == found
+
+
 @pytest.mark.parametrize("closing", [False, True])
 def test_capture_restarts_after_the_system_stops_it(monkeypatch, closing):
     b = d.DesktopBackend()
@@ -1084,6 +1130,15 @@ def test_an_unnamed_icon_asks_unless_read_as_harmless(quiet, monkeypatch, readin
     except NeedsOK:
         pass
     assert clicked == ([] if asks else [(100.0, 100.0, 1)])
+
+
+@pytest.mark.parametrize("reading", ["cursor", "mouse pointer", "blank area", "empty space", "white background"])
+def test_a_click_read_as_the_pointer_or_nothing_is_refused_without_asking(quiet, monkeypatch, reading):
+    # play2048 (12-21): "Should I click the icon with no name, which looks like "cursor"?" three times.
+    reads(quiet, reading)
+    lookups(monkeypatch, at=[{"role": "AXImage"}, BUTTON])
+    with pytest.raises(ValueError, match=f'nothing clicked: what is there reads as "{reading}"'):
+        asyncio.run(quiet.execute(parse_line("click 100 100")))
 
 
 def test_an_emoji_alone_is_no_name(quiet, monkeypatch):

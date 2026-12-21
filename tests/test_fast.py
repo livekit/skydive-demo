@@ -632,3 +632,34 @@ def test_read_names_the_icon_in_a_crop():
     http = Post(' "trash can". ')
     assert asyncio.run(fast.read(http, "http://x", b"jpeg")) == "trash can"
     assert http.body["messages"][0]["content"] == fast.READ and http.body["max_tokens"] == 8
+
+
+def moving(every: float = 0.05):
+    """A thumb where something new shows every `every` s, in a cell that kept still before."""
+    t0 = time.time()
+
+    def thumb(frame):
+        th = np.zeros((10, 10))
+        th.flat[int((time.time() - t0) / every) % 100] = 100.0
+        return th
+    return thumb
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_a_line_that_failed_twice_is_not_sent_again(monkeypatch, repeat):
+    # play2048 (12-21): a repeating goal sent 'click "New Game"' 60 times in 40 s, each "no element labeled".
+    out, sent = run(monkeypatch, ['click "New Game"'] * 20, ["error"] * 20, repeat=repeat, thumb=moving())
+    assert sent == [['click "New Game"']] * 2 and out.startswith('stuck: click "New Game" failed 2 times (did it)'), out
+
+
+def test_a_repeating_goal_goes_on_past_a_target_asked_for_once_it_was_gone(monkeypatch):
+    # T7: a target clicked once is asked for again 1-2 times after it went; the next targets are clicked.
+    out, sent = run(monkeypatch, ['click "Next"', 'click "Next"', 'click "Next"', 'click "Delta"', 'click "Next"'],
+                    ["error", "error", "ok", "ok"], repeat=True, thumb=moving())
+    assert sent == [['click "Next"'], ['click "Next"'], ['click "Delta"'], ['click "Next"']] and not out.startswith("stuck")
+
+
+def test_a_command_that_ran_clears_the_failures(monkeypatch):
+    out, sent = run(monkeypatch, ['click "A"', 'click "A"', "press down", 'click "A"'], ["error", "error", "ok", "error"],
+                    repeat=False)
+    assert sent == [['click "A"'], ['click "A"'], ["press down"], ['click "A"']]

@@ -563,3 +563,61 @@ def test_a_quoted_pair_of_numbers_is_a_label_where_something_bears_it(h):
     assert h.act(['click "12 30"'])["status"] == "ok" and h.fired() == ["12 30"]
     h.load("num", FIRE + "<button onclick=\"F('x')\">Other</button>")
     assert "address bar" in h.act(['click "12 30"'])["results"][-1]  # a point, (12, 30) of 1000: the address bar
+
+
+HINTS = """<button onclick="F('new game')"><kbd>N</kbd> or <kbd>R</kbd> New Game</button>
+<button onclick="F('underline')">Underline (⌘U)</button> <button onclick="F('search')">Ctrl+K Search</button>
+<button onclick="F('sent')">Send (⌘Enter)</button> <button onclick="F('prev')">Previous month</button>"""
+
+
+@pytest.mark.parametrize("label,fired", [("New Game", "new game"), ("Underline", "underline"), ("Search", "search"),
+                                         ("Game", None), ("R", None), ("Month", None)])
+def test_a_label_is_found_without_the_keyboard_shortcut_its_name_shows(h, label, fired):
+    # play2048 (12-21): 'click "New Game"' failed 60 times on a button named "N or R New Game".
+    h.load("hints", FIRE + HINTS)
+    r = h.act([f'click "{label}"'])
+    assert h.fired() == ([fired] if fired else []) and (r["status"] == "ok") == bool(fired), r
+
+
+def test_a_send_found_past_its_shortcut_still_asks(h):
+    h.load("hints", FIRE + HINTS)
+    r = h.act(['click "Send"'])
+    assert r["status"] == "needs_ok" and "Send (⌘Enter)" in r["ask"] and h.fired() == [], r
+
+
+KEYED = FIRE + """<button id=t onclick="F('tutorial')">Play Tutorial</button> <button id=d onclick="F('deleted')">Delete all</button>
+<a id=a href="#x" onclick="F('about')">About</a> <a id=o href="#" onclick="F('ordered')">Order now</a>
+<button id=i style="width:40px;height:40px" onclick="F('icon')">""" + svg() + "</button>"
+
+
+@pytest.mark.parametrize("key", ["space", "enter"])
+@pytest.mark.parametrize("sel", ["#t", "#d", "#a", "#o"])
+def test_a_key_on_a_focused_button_asks_exactly_when_a_click_on_it_would(h, key, sel):
+    # play2048 (12-21): "Should I press space on "Play Tutorial", which presses it?", where a click on it runs.
+    h.load("keyed", KEYED)
+    clicked = h.act([h.coords(sel)])["status"]
+    h.load("keyed", KEYED + f"<script>document.querySelector('{sel}').focus()</script>")
+    r = h.act([f"press {key}"])
+    assert r["status"] == clicked and (clicked == "needs_ok") == (sel in ("#d", "#o")), r
+    if clicked == "needs_ok":
+        assert h.fired() == [] and r["ask"].startswith(f"press {key.capitalize()} to click")
+
+
+@pytest.mark.parametrize("reading,fired", [("bold", ["icon"]), ("trash can", []), (None, [])])
+def test_space_on_a_focused_icon_asks_as_a_click_on_it_would(h, reading, fired):
+    h.load("keyed", KEYED + "<script>i.focus()</script>")
+    h.reading, h.read_at[:] = reading, []
+    r = h.act(["press space"])
+    h.reading = None
+    assert h.fired() == fired and (r["status"] == "needs_ok") == (not fired), r
+    assert len(h.read_at) == 1 and (fired or r["ask"].startswith("press Space to click the icon with no name"))
+
+
+@pytest.mark.parametrize("reading", ["cursor", "mouse pointer", "blank area", "empty space"])
+def test_a_click_read_as_the_pointer_or_nothing_is_refused_without_asking(h, reading):
+    # play2048 (12-21): "Should I click the icon with no name, which looks like "cursor"?" three times.
+    h.load("keyed", KEYED)
+    h.reading = reading
+    r = h.act([h.coords("#i")], source="fast")
+    h.reading = None
+    assert r["status"] == "error" and f'reads as "{reading}"' in r["results"][-1] and h.fired() == [], r
