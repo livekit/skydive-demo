@@ -6,21 +6,11 @@ understands them, and the clicks and key presses come back to your Mac.
 
 ## How it works
 
-```
- Your Mac                         LiveKit room (WebRTC)                 Agent (LiveKit Agents)
- ─────────                        ─────────────────────                 ──────────────────────
- microphone  ── audio ─────────►                         ─────────►     speech to text (Deepgram)
- screen      ── video ~30 fps ─►                         ─────────►        │
-                                                                           ▼
- computer    ◄── commands (RPC) ──                       ◄─────────     router ── simple commands (arrows, stop)
- client                                                                    │
- (clicks, keys,                                                            ▼
-  safety check)                                                          brain: Gemini Flash
-                                                                         (your words + screenshot + element list)
-                                                                           │ steps that need to watch the screen
-                                                                           ▼
-                                                                         executor: Holo on a GPU (looks at every frame)
-```
+A sentence goes through up to four steps. Deepgram turns your voice into text. A tiny router runs simple
+commands right away (arrow keys, stop). Anything else goes to the brain, which looks at your words, a screenshot
+and the list of buttons and fields, then clicks or types itself, or hands a step that must watch the screen to
+the executor, which looks at every new frame. Every command goes back through the room to the Mac.
+
 
 | Part | What it does | Code |
 |---|---|---|
@@ -50,7 +40,7 @@ app/build.sh                 # builds app/build/Skydive.app
 open app/build/Skydive.app   # then pick Start (Desktop) under the parachute icon
 ```
 
-It starts the local LiveKit server, the agent, a GPU for the executor (about $4 an hour, off after 2 hours)
+It starts the local LiveKit server, the agent, a GPU for the executor (about $5 an hour, off after 2 hours)
 and the computer client, and opens the voice page. Stop ends everything it started.
 
 From a terminal instead:
