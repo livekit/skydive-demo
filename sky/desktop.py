@@ -885,12 +885,20 @@ class DesktopBackend:
 
     def _still_listed(self, cmd: Command, chain: list[dict] | None) -> None:
         """Raises when cmd names a listed element (#ID) that is no longer what its point hits."""
-        if cmd.expect and not any(
-                {**describe(node), "node": node.get("el")} == cmd.expect and node.get("frame") and max(abs(a - b) for a, b in zip(
-                    screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
-                for node in chain or []):
+        def same(node: dict) -> bool:
+            # A field is the same field by role, name and place: Chrome rebuilds its address bar's accessibility element,
+            # so its object never matched (Roy, 12-21 04:41: "Address and search bar" refused 5 times). A button or row
+            # keeps the object check: a re-rendered row's same-named button is another row's (verify7).
+            ok = {**describe(node), "node": node.get("el")} == cmd.expect or (
+                cmd.expect.get("role") == "field" and describe(node) == {k: cmd.expect.get(k) for k in ("role", "name")})
+            return ok and node.get("frame") and max(abs(a - b) for a, b in zip(
+                screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
+
+        if cmd.expect and not any(same(node) for node in chain or []):
+            here = describe(chain[0]) if chain else None
+            there = f'; there now: {here["role"] or "something"} "{here["name"]}"' if here else ""
             raise ValueError(f'nothing {"dragged" if cmd.verb == "drag" else "clicked"}: #{cmd.ref} ({cmd.expect["role"]} '
-                             f'"{cmd.expect["name"]}") is no longer there; use the newest list')
+                             f'"{cmd.expect["name"]}") is no longer there{there}; use the newest list')
 
     async def _move(self, x: float, y: float) -> None:
         # One jump: a glide of 8 steps took 90 ms of every click, and hover effects need only the last.
