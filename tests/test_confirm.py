@@ -192,20 +192,17 @@ def test_a_yes_the_computer_refuses_is_said_and_asked_again(ctrl, quick):
     assert ctrl.session.replies[-1].startswith("The user said yes, so this ran") and ctrl.pending is None
 
 
-def test_a_hedge_leaves_room_for_one_more_answer(ctrl, quick):
+def test_a_hedge_drops_the_held_step(ctrl, quick):
+    """Roy (12-21): anything but a plain yes drops the held step at once and is a new request; a later yes runs nothing."""
     comp = wire(ctrl)
 
     async def main():
         await asked_then_heard(ctrl, [(["Okay, hold on."], False)])
-        held = ctrl.pending is not None
-        ctrl.on_state("listening")
-        ctrl.on_state("speaking")  # Gemini asks once more
-        await real_sleep(0.01)
+        dropped = ctrl.pending is None
         await say(ctrl, ["Yes."])
         await real_sleep(QUIET + 0.1)
-        return held
-    assert asyncio.run(main()) and len(resent(comp)) == 1
-    assert not any("once more" in r for r in ctrl.session.replies)  # Gemini heard them; told too, it asked twice
+        return dropped
+    assert asyncio.run(main()) and resent(comp) == []
 
 
 def test_a_second_hedge_drops_it(ctrl, quick):
@@ -284,8 +281,8 @@ def test_gemini_acting_on_the_yes_does_not_run_it_twice(ctrl, quick):
     assert "runs by itself" in during and after.startswith("Already done") and len(comp.payloads) == 2
 
 
-def test_an_answer_not_taken_is_said_and_asked_again(ctrl, quick):
-    # verify5: Gemini said only "Okay." to "Yes, thanks." and went quiet, 7 of 7.
+def test_an_answer_not_taken_is_dropped_not_asked_again(ctrl, quick):
+    # Was (verify5): asked again. Roy (12-21): it then would not do what he said next; now the step is dropped.
     comp = wire(ctrl)
 
     async def main():
@@ -296,8 +293,8 @@ def test_an_answer_not_taken_is_said_and_asked_again(ctrl, quick):
         ctrl.state_at -= 0.6
         await real_sleep(0.2)
     asyncio.run(main())
-    assert not resent(comp) and ctrl.pending and ctrl.pending["asked"] == 0.0
-    assert 'nothing ran' in ctrl.session.replies[-1] and 'Should I click "Submit registration"' in ctrl.session.replies[-1]
+    assert not resent(comp) and ctrl.pending is None
+    assert not any('Should I click "Submit registration"' in r for r in ctrl.session.replies)
 
 
 def test_gemini_asking_again_by_itself_is_not_doubled(ctrl, quick):

@@ -269,6 +269,8 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
             return None
         if focus and not mods and on_choice(focus):
             return (risk := click_risk(focus)) and f"{what} to {risk}"
+        if text and not cmd and not message_box(focus):  # picks a suggestion, searches, moves on (Roy, 12-21)
+            return None
         return f'{what} in "{_focus_label(focus)}", which may submit, send or confirm it' if focus \
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
@@ -284,13 +286,21 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
     return None if text else f"{what}, which may delete the selection or move it to the Trash"
 
 
+def message_box(focus: list[dict]) -> bool:
+    """Where Enter sends what was typed to someone: a chat or reply box ("Message to neil", "Reply", "Write a
+    comment"). Roy (12-21): every other Enter in a field (a To field's suggestion, a subject, a search, a form's
+    next field) runs without a question; the gate's job is what goes out or is gone, not every keystroke."""
+    return bool(focus) and any(re.search(r"\b(message to|reply|chat|comment|post|tweet|send a message|write a message)\b",
+                                         t, re.I) for n in focus[:3] for t in node_labels(n))
+
+
 def type_risk(text: str, focus: list[dict] | None) -> str | None:
     """Raises when no text field has focus; else what a line break in text would set off."""
     if focus is None:
         raise ValueError("accessibility cannot tell what has focus; click the field first")
     if not focus or focus[0].get("role") not in EDITABLE:
         raise ValueError("nothing editable has focus; click the field first")
-    if (breaks := text.count("\n")) and not is_search_field(focus):
+    if (breaks := text.count("\n")) and message_box(focus):
         what = f"type {breaks} line breaks" if breaks > 1 else "type a line break"
         return f'{what} in "{_focus_label(focus)}", which may submit or send it'
     return None

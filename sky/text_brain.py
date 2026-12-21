@@ -86,7 +86,7 @@ Rules:
 - Write what was spoken as it is written: "ada at example dot com" is ada@example.com, "example dot com" is example.com.
 - The transcript comes from speech recognition and may spell a name or a product as common words: use what the user most likely meant.
 - "Scroll down/up", "go back/forward", "page down/up" and "stop" said alone run by themselves: wait.
-- The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; if the answer was neither, answer it in a few words and end with the same question.
+- The computer holds any submit, send, buy, pay or delete step until the user says yes, and Sky asks them itself. Never ask permission yourself: include the step when they asked for it. Never act on their yes or no to that question; anything else they say is a new request: the held step is dropped, so do what they now ask.
 - The list's first line, page "...", is the page's title: it says where the page is (for a calendar, the dates shown).
 - A date, page or item several steps away: take the direct way (the site's date picker or search, or its address: Google Calendar's week of November 1, 2026 is calendar.google.com/calendar/r/week/2026/11/1), not one "previous" at a time.
 - After a step: if the request is not done, give the next step; once the page line or the screen shows what was asked, wait.

@@ -529,14 +529,10 @@ class Controller:
         said = p["heard"]
         heard = grammar.normalize(said)
         if "?" in said or not plain_yes(heard, p["ask"]):
-            # Gemini heard them too and answers by its rules; told as well, it answered twice (asked twice).
-            if NO.search(heard) or p.get("tries"):
-                self.pending = None
-                self.log("ok_dropped", ok_id=p["ok_id"], heard=said)
-            else:  # one more answer may still be a plain yes
-                self.log("ok_unclear", ok_id=p["ok_id"], heard=said)
-                p.update(heard="", tries=1, asked=time.time() if self.state == "speaking" else 0.0)
-                asyncio.create_task(self._ask_again_if_quiet(p, self.speech_onset, said))
+            # Anything but a plain yes drops the held step and is a new request (Roy, 12-21: once held, Sky kept
+            # asking the same question and would not do what he said next). Nothing held ever runs without a yes.
+            self.pending = None
+            self.log("ok_dropped", ok_id=p["ok_id"], heard=said)
             return
         self.pending, p["ran"] = None, True
         self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])

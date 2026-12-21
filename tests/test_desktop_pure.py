@@ -550,10 +550,13 @@ LANDMARK = {"role": "AXGroup", "subrole": "AXLandmarkSearch"}
     ("enter", [SEARCH], False),
     ("return", [{"role": "AXComboBox", "description": "Search"}, {"role": "AXGroup"}, LANDMARK], False),
     ("enter", [{"role": "AXSearchField"}], False),
-    ("enter", [FIELD], True),
+    # Roy (12-21): Enter in a field picks, searches or moves on; only a message box or cmd+Enter sends.
+    ("enter", [FIELD], False),
     ("cmd+enter", [{"role": "AXTextArea", "description": "Message"}], True),
-    ("shift+enter", [FIELD], True),
-    ("enter", [{"role": "AXComboBox", "description": "To"}], True),  # a combobox outside a search landmark
+    ("shift+enter", [FIELD], False),
+    ("enter", [{"role": "AXComboBox", "description": "To"}], False),
+    ("enter", [{"role": "AXTextArea", "description": "Message to neil"}], True),
+    ("enter", [{"role": "AXTextArea", "description": "Reply"}], True),
     ("enter", [], True),  # nothing focused: Enter may confirm a dialog
     ("enter", None, True),  # accessibility could not tell
     ("space", [BUTTON], True),
@@ -628,8 +631,10 @@ def test_type_needs_a_focused_text_field_and_asks_before_a_line_break():
     with pytest.raises(ValueError, match="nothing editable"):
         d.type_risk("hi", [])
     assert d.type_risk("hi", [FIELD]) is None
-    assert "a line break" in d.type_risk("hi\n", [FIELD])
-    assert "3 line breaks" in d.type_risk("a\nb\nc\nd", [FIELD])  # the yes is for all three
+    assert d.type_risk("hi\n", [FIELD]) is None  # a line break sends only from a message box (Roy, 12-21)
+    box = {"role": "AXTextArea", "description": "Message to neil"}
+    assert "a line break" in d.type_risk("hi\n", [box])
+    assert "3 line breaks" in d.type_risk("a\nb\nc\nd", [box])  # the yes is for all three
     assert d.type_risk("webrtc\n", [SEARCH]) is None
 
 
@@ -733,11 +738,11 @@ def test_chain_says_where_it_stopped(monkeypatch):
 
 
 @pytest.mark.parametrize("line,focus", [
-    ("press enter", [FIELD]),
+    ("press enter", [{"role": "AXTextArea", "description": "Message to neil"}]),
     ("press cmd+q", []),
     ("press space", [BUTTON]),
     ("press enter", None),
-    ('type "hello\\n"', [FIELD]),
+    ('type "hello\\n"', [{"role": "AXTextArea", "description": "Message to neil"}]),
 ])
 def test_keys_need_ok(quiet, monkeypatch, line, focus):
     lookups(monkeypatch, focus=focus)
@@ -1258,7 +1263,7 @@ def test_enter_on_a_focused_suggestion_picks_it_without_a_question():
     assert d.key_risk("enter", [{"role": "AXMenuItem", "title": "Move to Trash"}]) == 'press enter to click "Move to Trash"'
     assert d.key_risk("cmd+enter", [option, {"role": "AXList"}]) is not None
     # Message boxes, fields, buttons and text outside a list keep their question.
-    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": False}]) is not None
+    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": False}]) is None  # a field (Roy, 12-21)
     assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, {"role": "AXList"}]) is not None
     assert d.key_risk("enter", [{**BUTTON, "title": "Next"}, {"role": "AXList"}]) is not None
     assert d.key_risk("enter", [option, {"role": "AXWebArea"}]) is not None
@@ -1268,6 +1273,5 @@ def test_enter_in_a_browsers_address_bar_searches_without_a_question():
     bar = {"role": "AXTextField", "description": "Address and search bar"}
     toolbar = {"role": "AXToolbar"}
     assert d.key_risk("enter", [bar, toolbar, {"role": "AXWindow"}]) is None
-    # The same words outside a toolbar (a page's form field) still ask, as does a message box.
-    assert d.key_risk("enter", [bar, {"role": "AXWebArea"}]) is not None
+    # A message box still asks.
     assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, toolbar]) is not None
