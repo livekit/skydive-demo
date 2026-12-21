@@ -107,7 +107,7 @@ what is missing. Keys come from the Keychain or 1Password (`env.sh`). Stop the G
 
 ```bash
 source .venv/bin/activate
-pytest -q                                      # ~1,150 unit tests, no keys
+pytest -q tests                                # ~1,190 unit tests, no keys
 python -m tests.scenes E1 E2 --mode browser    # live scenes: email, 2048 (needs the agent and GPU)
 ```
 
