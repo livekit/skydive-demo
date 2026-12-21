@@ -210,6 +210,20 @@ def is_search_field(chain: list[dict]) -> bool:
                 and any(re.search(r"\b(address|search)\b", t, re.I) for t in node_labels(f))))
 
 
+LISTS = {"AXList", "AXMenu", "AXOutline", "AXTable", "AXComboBox"}
+
+
+def on_choice(chain: list[dict]) -> bool:
+    """Where Enter picks what has focus: a suggestion in an autocomplete list (Gmail's To field: "Neil Dwyer
+    neil.dwyer@livekit.io", held as a submit, Roy 12-21; Chrome gives a list's option as text in it), a menu item, a
+    list's row, or a combobox with its list open."""
+    f = chain[0]
+    if f.get("role") == "AXComboBox":
+        return bool(f.get("expanded"))
+    return f.get("role") in ("AXMenuItem", "AXRow") or (
+        f.get("role") in ("AXStaticText", "AXGroup") and any(n.get("role") in LISTS for n in chain[1:3]))
+
+
 def _focus_label(chain: list[dict]) -> str:
     return " ".join(next(iter(node_labels(chain[0])), chain[0].get("role") or "").split())[:80]
 
@@ -250,6 +264,8 @@ def key_risk(chord: str, focus: list[dict] | None, reading: str | None = None) -
     if key == KEYCODES["enter"]:
         if text and is_search_field(focus):
             return None
+        if focus and not mods and on_choice(focus):
+            return (risk := click_risk(focus)) and f"{what} to {risk}"
         return f'{what} in "{_focus_label(focus)}", which may submit, send or confirm it' if focus \
             else f"{what}, which may confirm whatever dialog is open"
     if key == KEYCODES["space"]:
@@ -625,7 +641,12 @@ def _focus_chain() -> list[dict]:
     app = _frontmost()[0]
     _web_ax_on(app)
     el = _ax(app, "AXFocusedUIElement")
-    return [] if el is None else _chain(el)[0]
+    if el is None:
+        return []
+    chain = _chain(el)[0]
+    if chain and chain[0]["role"] == "AXComboBox":
+        chain[0]["expanded"] = bool(_ax(el, "AXExpanded"))
+    return chain
 
 
 async def _ax_lookup(fn, *args):

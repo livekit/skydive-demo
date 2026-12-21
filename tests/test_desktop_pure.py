@@ -1205,6 +1205,23 @@ def test_a_description_counts_only_where_the_element_has_no_name(quiet, monkeypa
     assert clicked == [(100.0, 100.0, 1)]
 
 
+def test_enter_on_a_focused_suggestion_picks_it_without_a_question():
+    # Roy (12-21): Gmail's To field, "Neil" typed, its suggestion focused; Enter was held as a submit and dropped.
+    option = {"role": "AXStaticText", "description": "Neil Dwyer neil.dwyer@livekit.io", "actions": ["AXPress"]}
+    assert d.key_risk("enter", [option, {"role": "AXList"}, {"role": "AXWebArea"}]) is None
+    assert d.key_risk("enter", [{"role": "AXMenuItem", "title": "Paste"}]) is None
+    assert d.key_risk("enter", [{"role": "AXRow"}, {"role": "AXTable"}]) is None
+    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": True}]) is None
+    # A menu item that deletes asks as a click on it does; cmd+enter is no pick (Gmail sends with it).
+    assert d.key_risk("enter", [{"role": "AXMenuItem", "title": "Move to Trash"}]) == 'press enter to click "Move to Trash"'
+    assert d.key_risk("cmd+enter", [option, {"role": "AXList"}]) is not None
+    # Message boxes, fields, buttons and text outside a list keep their question.
+    assert d.key_risk("enter", [{"role": "AXComboBox", "description": "To", "expanded": False}]) is not None
+    assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, {"role": "AXList"}]) is not None
+    assert d.key_risk("enter", [{**BUTTON, "title": "Next"}, {"role": "AXList"}]) is not None
+    assert d.key_risk("enter", [option, {"role": "AXWebArea"}]) is not None
+
+
 def test_enter_in_a_browsers_address_bar_searches_without_a_question():
     bar = {"role": "AXTextField", "description": "Address and search bar"}
     toolbar = {"role": "AXToolbar"}
