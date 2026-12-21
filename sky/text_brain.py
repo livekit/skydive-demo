@@ -287,7 +287,8 @@ class TextController(agent.Controller):
     """The Controller with the text brain in place of the Live session."""
     brain: TextBrain | None = None
     decided_on = 0.0  # capture time of the frame the brain's act was decided on
-    turn_detector = True
+    # SKY_EOT=0 leaves LiveKit's end-of-turn model out (Roy, 12-21: transcripts got worse with it; keys still route).
+    turn_detector = os.environ.get("SKY_EOT", "1") != "0"
 
     async def send(self, lines, source, frame_ts=None, ok_id=None) -> dict:
         if source == "model" and frame_ts is None:
