@@ -683,6 +683,7 @@ def test_the_ignore_task_fails_on_any_action_or_line_before_the_real_request(mon
 
 
 def test_the_list_goes_in_and_a_screenshot_only_when_the_model_asks(make, monkeypatch):
+    monkeypatch.setattr(text_brain, "IMAGE", "look")
     monkeypatch.setattr(text_brain.images, "encode", lambda frame, opts: b"jpeg")
 
     def decide(heard, complete, prompt):
@@ -1076,3 +1077,16 @@ def test_a_one_field_goal_is_an_act_and_the_executor_hears_the_words_and_steps_b
     assert lines(comp)[0] == ['type "Good morning" into "Subject"'] and log.kinds("brain_do_as_act")
     assert c.fast.goals == ["Pick Neil from the suggestions"]
     assert "Write Neil an email" in c.fast.context and 'Sky just did: act ["type \\"Good morning\\"' in c.fast.context
+
+
+def test_every_decision_sees_a_small_screenshot(make, monkeypatch):
+    # Roy (12-21): understanding comes from the screen, not from rules that make the list hold more.
+    monkeypatch.setattr(text_brain.images, "encode", lambda frame, opts: b"jpeg")
+    c, comp, model, log = make(lambda *a: WAIT, executor=False)
+    c.pump.latest, c.pump.latest_capture = object(), 1.0
+
+    async def main():
+        await words(c, "Message Neil.", True)
+        await asyncio.sleep(0.15)
+    asyncio.run(main())
+    assert model.calls and all(image == b"jpeg" and "The screenshot:" in prompt for prompt, image in model.calls)
