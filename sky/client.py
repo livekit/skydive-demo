@@ -364,7 +364,8 @@ class Computer:
                             field := await self.backend.suggests()):
                         # The next line would land on its suggestions, not where it was meant (Roy's Gmail, 12-21: a Tab
                         # took Neil's suggestion and left the cursor in To, so the subject was typed there).
-                        results.append(f'stopped here: "{field}" suggests as you type; look, pick one, then do the rest: '
+                        results.append(f'stopped here: "{field}" suggests as you type. Press enter to take the first suggestion '
+                                       'or click one by its #id (the cursor stays in this field), then do the rest by #id: '
                                        + json.dumps(rest))
                         break
                 except AskAgain as e:  # nothing ran, and the user's next yes to the same question still counts
