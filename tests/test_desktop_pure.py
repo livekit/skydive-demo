@@ -751,6 +751,48 @@ def test_type_without_focused_field_fails(quiet, monkeypatch):
         asyncio.run(quiet.execute(parse_line('type "x"')))
 
 
+def test_a_type_whose_field_a_popup_took_the_focus_from_clicks_back_into_it_once(quiet, monkeypatch):
+    # Roy (12-21): Chrome's "Show notifications" bubble took the focus; the next type failed, "nothing editable".
+    body = {"role": "AXTextArea", "description": "Message Body", "frame": (90, 90, 20, 20)}
+    state = {"focus": [body], "at": [body], "refocus": True}
+
+    async def fake(fn, *args):
+        return (state["at"], None, True) if fn is d._chain_at else state["focus"]
+    monkeypatch.setattr(d, "_ax_lookup", fake)
+    monkeypatch.setattr(d, "FOCUS_WAIT_S", 0)
+    typed, clicked = [], []
+
+    async def type_(text):
+        typed.append(text)
+    monkeypatch.setattr(quiet, "_type", type_)
+
+    def button(x, y, n):
+        clicked.append((x, y))
+        if state["refocus"]:
+            state["focus"] = [body]
+    monkeypatch.setattr(quiet, "_button", button)
+    bubble = [{**BUTTON, "title": "Block"}]
+
+    assert asyncio.run(quiet.execute(parse_line('type "Neil"'))) == "typed 4 chars"
+    state["focus"] = bubble
+    assert asyncio.run(quiet.execute(parse_line('type "hey"'))) == 'clicked back into field "Message Body", typed 3 chars'
+    assert clicked == [(100.0, 100.0)] and typed == ["Neil", "hey"]
+    # Once: a click that does not bring the focus back fails as before, and is not tried again.
+    state["focus"], state["refocus"] = bubble, False
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "x"')))
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "x"')))
+    assert len(clicked) == 2
+    # Something else now where the field was: no click.
+    state.update(focus=[body], at=[body], refocus=True)
+    asyncio.run(quiet.execute(parse_line('type "y"')))
+    state.update(focus=bubble, at=bubble)
+    with pytest.raises(ValueError, match="nothing editable"):
+        asyncio.run(quiet.execute(parse_line('type "z"')))
+    assert len(clicked) == 2
+
+
 def test_type_waits_for_a_clicks_focus_to_reach_accessibility(quiet, monkeypatch):
     seen = iter([[], [BUTTON], [FIELD]])
 

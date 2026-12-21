@@ -50,6 +50,9 @@ REFINE_S = 0.12
 # nothing focused): typing looks again for up to FOCUS_TRIES x FOCUS_WAIT_S before it gives up.
 FOCUS_TRIES = 6
 FOCUS_WAIT_S = 0.05
+# A popup that took the focus (Chrome's "Show notifications" bubble, Roy 12-21) is no reason to give up typing: the
+# field typed in or clicked this recently is clicked again, once, when it is still there.
+FIELD_BACK_S = 30.0
 APP_DIRS = ("/Applications", "/System/Applications", "~/Applications")
 FINDER = "/System/Library/CoreServices/Finder.app"
 LAUNCH_WAIT_S = 3.0
@@ -704,6 +707,7 @@ class DesktopBackend:
         self._esc = DoublePress()
         self._last_move = self._moved_at = 0.0
         self._latest = None
+        self._field: tuple | None = None  # the last field typed in or clicked: (screen point, its role and name, when)
         self._capture_stopped = self._closing = False
         self._sample_at = time.time()  # the last sample of any status from ScreenCaptureKit
         self._stall_logged = False
@@ -975,6 +979,15 @@ class DesktopBackend:
                 self._key(0, False, text=seg)
             await asyncio.sleep(0.01)
 
+    async def _editable_focus(self) -> list[dict] | None:
+        """The focus chain once a text field has it, or as it is after FOCUS_TRIES looks."""
+        for _ in range(FOCUS_TRIES):
+            focus = await _ax_lookup(_focus_chain)
+            if focus and focus[0].get("role") in EDITABLE:
+                break
+            await asyncio.sleep(FOCUS_WAIT_S)
+        return focus
+
     async def _focus_dropdown(self, node: dict) -> str:
         # Opened, its menu is a window of its own that accessibility and the confinement can't see
         # into (t2: the page's labels went, clicks on the menu were refused, by label and by point).
@@ -1155,18 +1168,29 @@ class DesktopBackend:
                         return await self._focus_dropdown(chain[0])
                     self.clicked_at = target[1]
                     self._button(x, y, n)
+                if chain and chain[0].get("role") in EDITABLE:
+                    self._field = ((x, y), describe(chain[0]), time.time())
                 return f"{done} {what}"
             case "type":
                 await self._confine()
-                for _ in range(FOCUS_TRIES):
-                    focus = await _ax_lookup(_focus_chain)
-                    if focus and focus[0].get("role") in EDITABLE:
-                        break
-                    await asyncio.sleep(FOCUS_WAIT_S)
+                focus = await self._editable_focus()
+                back = ""
+                if not (focus and focus[0].get("role") in EDITABLE) and (field := self._field) \
+                        and time.time() - field[2] < FIELD_BACK_S:
+                    self._field = None
+                    (x, y), was = field[:2]
+                    await self._confine((x, y))
+                    chain = (await _ax_lookup(_chain_at, x, y) or (None,))[0]
+                    if chain and chain[0].get("role") in EDITABLE and describe(chain[0]) == was:
+                        await self._move(x, y)
+                        self._button(x, y, 1)
+                        focus, back = await self._editable_focus(), f'clicked back into {was["role"]} "{was["name"]}", '
                 if (risk := type_risk(cmd.text, focus)) and risk != allow:
                     raise NeedsOK(risk)
                 await self._type(cmd.text)
-                return f"typed {len(cmd.text)} chars"
+                if frame := focus[0].get("frame"):
+                    self._field = (center(frame), describe(focus[0]), time.time())
+                return f"{back}typed {len(cmd.text)} chars"
             case "press":
                 await self._confine()  # no question about a key that cannot go anywhere
                 focus = await _ax_lookup(_focus_chain) if key_needs_focus(cmd.text) else []

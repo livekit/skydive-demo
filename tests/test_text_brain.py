@@ -947,6 +947,14 @@ def test_the_prompt_teaches_rows_icons_and_saying_only_what_shows():
         assert rule in text_brain.SYSTEM
 
 
+def test_the_prompt_closes_unasked_permission_notification_and_cookie_popups():
+    """Roy (12-21): Gmail's notifications banner got an OK, Chrome's "Show notifications" bubble took the focus."""
+    rule = next(line for line in text_brain.SYSTEM.splitlines() if line.startswith("- A popup the user did not ask about"))
+    for words in ("notifications", "location, camera or microphone", "cookie banner", '"Block"', '"Reject"',
+                  'never "Allow", "Accept"', "Leave every other popup to the user"):
+        assert words in rule
+
+
 def test_a_line_restyled_on_request_and_cleared(make):
     """OpenAI's first scene: "can you hear me?", "write that in red", "make it way bigger", "get rid of that"."""
     answers = {"Can you hear me?": {"kind": "say", "text": "Yes, I can hear you"},
