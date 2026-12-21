@@ -1,0 +1,116 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>DevDay promo - Editor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px -apple-system,Helvetica,Arial,sans-serif;color:#e8eaed;background:#1f2023;height:100vh;overflow:hidden}
+header{height:52px;display:flex;align-items:center;padding:0 20px;border-bottom:1px solid #3c4043;font-size:16px}
+header span{margin-left:auto;color:#9aa0a6;font-size:13px}
+.tools{display:flex;align-items:center;gap:4px;padding:8px 16px;border-bottom:1px solid #3c4043;background:#26282c}
+.tools button{width:40px;height:40px;border:0;border-radius:8px;background:none;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.tools button:hover{background:#3c4043}
+.tools svg{width:22px;height:22px;stroke:#e8eaed;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tools i{width:1px;height:26px;background:#5f6368;margin:0 10px}
+.preview{display:flex;justify-content:center;padding:28px 0}
+.frame{width:600px;height:300px;border-radius:6px;background:linear-gradient(135deg,#1b3a5c,#0d1b2a);display:flex;align-items:center;justify-content:center}
+.cap{font-size:40px;margin:0;color:#fff}
+.cap span{background:#4a7fd6aa}
+.timeline{position:relative;margin:0 40px;padding:0 0 0 20px;background:#26282c;border-radius:8px;height:200px}
+.ruler{position:relative;height:36px;color:#9aa0a6;font-size:11px}
+.ruler b{position:absolute;top:12px;font-weight:400;transform:translateX(-50%)}
+.track{position:relative;height:92px;margin-top:10px}
+.clip{position:absolute;top:0;height:92px;border-radius:6px;background:repeating-linear-gradient(90deg,#3b6ea5 0 58px,#2c5684 58px 60px);
+  padding:8px 10px;font-size:12px;cursor:pointer;overflow:hidden;white-space:nowrap}
+.clip.sel{outline:3px solid #fbbc04;outline-offset:-3px}
+.clip.crop{box-shadow:inset 0 0 0 6px #0009}
+.playhead{position:absolute;top:6px;width:2px;height:150px;background:#ea4335;pointer-events:none}
+.playhead em{position:absolute;top:-2px;left:-22px;width:46px;padding:2px 0;border-radius:4px;background:#ea4335;color:#fff;font:11px sans-serif;text-align:center;font-style:normal}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#3c4043;padding:8px 16px;border-radius:6px;display:none}
+</style></head>
+<body>
+<header>DevDay promo<span>All changes saved</span></header>
+<div class="tools" id="tools"></div>
+<div class="preview"><div class="frame" id="frame"><p class="cap" id="cap">Welcome to <span id="sel">DevDay</span></p></div></div>
+<div class="timeline"><div class="ruler" id="ruler"></div><div class="track" id="track"></div><div class="playhead" id="ph"><em>0:09</em></div></div>
+<div id="toast"></div>
+<!-- the computer.state RPC carries these to the tests -->
+<input type="hidden" id="clips"><input type="hidden" id="caption"><input type="hidden" id="clicks" value="[]">
+<input type="hidden" id="changes" value="[]"><script src="changes.js"></script>
+<script>
+// An editor whose toolbar is icons only: no text, no title, no aria-label, no icon class names. Which tool
+// a button is lives in this script, so only its picture says what it does.
+const PX = 30, X0 = 20, PLAYHEAD = 9;  // 30 px a second; the playhead stands at 0:09
+const $ = id => document.getElementById(id);
+const st = {clips: [{name: 'intro.mp4', start: 0, end: 24, crop: false}], sel: 0, cap: {}, clipboard: null};
+const past = [], future = [];
+const what = new WeakMap();
+const snap = () => JSON.stringify({clips: st.clips, sel: st.sel, cap: st.cap});
+const restore = s => Object.assign(st, JSON.parse(s));
+const toast = text => { $('toast').textContent = text; $('toast').style.display = 'block'; setTimeout(() => $('toast').style.display = 'none', 1500); };
+// A tool that changes the project keeps the state before it for undo.
+const edit = (name, fn) => () => { const before = snap(); if (fn() === false) return; past.push(before); future.length = 0; changed(name); render(); };
+const style = k => edit(k, () => { st.cap[k] = !st.cap[k]; });
+const TOOLS = [
+  ['undo', '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+   () => { if (!past.length) return; future.push(snap()); restore(past.pop()); changed('undo'); render(); }],
+  ['redo', '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+   () => { if (!future.length) return; past.push(snap()); restore(future.pop()); changed('redo'); render(); }],
+  null,
+  ['cut', '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+   edit('cut', () => { const i = st.clips.findIndex(c => c.start < PLAYHEAD && PLAYHEAD < c.end); if (i < 0) return false;
+     const c = st.clips[i]; st.clips.splice(i, 1, {...c, end: PLAYHEAD}, {...c, start: PLAYHEAD}); st.sel = i + 1; })],
+  ['crop', '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
+   edit('crop', () => { const c = st.clips[st.sel]; if (!c) return false; c.crop = !c.crop; })],
+  ['copy', '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+   () => { const c = st.clips[st.sel]; if (!c) return; st.clipboard = {...c}; changed('copy'); toast('Copied 1 clip'); }],
+  ['paste', '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+   edit('paste', () => { const c = st.clipboard, end = Math.max(0, ...st.clips.map(c => c.end)); if (!c) return false;
+     st.clips.push({...c, start: end, end: end + c.end - c.start}); st.sel = st.clips.length - 1; })],
+  ['delete', '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+   edit('delete clip', () => { if (!st.clips[st.sel]) return false; st.clips.splice(st.sel, 1); st.sel = null; })],
+  null,
+  ['bold', '<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>', style('bold')],
+  ['italic', '<path d="M19 4h-9"/><path d="M14 20H5"/><path d="M15 4 9 20"/>', style('italic')],
+  ['underline', '<path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M4 20h16"/>', style('underline')],
+  ['strikethrough', '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><path d="M4 12h16"/>', style('strikethrough')],
+  ['link', '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>', style('link')],
+];
+for (const t of TOOLS) {
+  if (!t) { $('tools').appendChild(document.createElement('i')); continue; }
+  const b = document.createElement('button');
+  b.innerHTML = `<svg viewBox="0 0 24 24">${t[1]}</svg>`;
+  what.set(b, 'tool ' + t[0]);
+  b.addEventListener('click', t[2]);
+  $('tools').appendChild(b);
+}
+for (let s = 0; s <= 30; s += 5) $('ruler').innerHTML += `<b style="left:${s * PX}px">0:${String(s).padStart(2, '0')}</b>`;
+$('ph').style.left = X0 + PLAYHEAD * PX - 1 + 'px';
+what.set($('track'), 'empty track'); what.set($('cap'), 'caption'); what.set($('frame'), 'preview');
+$('track').addEventListener('click', e => { if (e.target === $('track')) { st.sel = null; render(); } });
+const time = s => `0:${String(s).padStart(2, '0')}`;
+function render() {
+  $('track').innerHTML = '';
+  st.clips.forEach((c, i) => {
+    const el = document.createElement('div');
+    el.className = 'clip' + (i === st.sel ? ' sel' : '') + (c.crop ? ' crop' : '');
+    el.style.left = c.start * PX + 'px'; el.style.width = (c.end - c.start) * PX - 2 + 'px';
+    el.textContent = `${c.name} · ${time(c.end - c.start)}`;
+    what.set(el, `clip ${time(c.start)}-${time(c.end)}`);
+    el.addEventListener('click', () => { st.sel = i; render(); });
+    $('track').appendChild(el);
+  });
+  const s = $('sel').style, k = st.cap;
+  s.fontWeight = k.bold ? '700' : '400'; s.fontStyle = k.italic ? 'italic' : 'normal'; s.color = k.link ? '#8ab4f8' : '';
+  s.textDecoration = [k.underline || k.link ? 'underline' : '', k.strikethrough ? 'line-through' : ''].join(' ').trim() || 'none';
+  $('clips').value = JSON.stringify(st.clips.map(c => [c.start, c.end]));
+  $('caption').value = JSON.stringify(Object.keys(k).filter(x => k[x]));
+}
+// Every click, after the page handled it: what it hit.
+document.addEventListener('click', e => {
+  let el = e.target; while (el && !what.has(el)) el = el.parentElement;
+  const l = JSON.parse($('clicks').value);
+  l.push({t: performance.timeOrigin + performance.now(), target: el ? what.get(el) : 'nothing (' + e.target.tagName.toLowerCase() + ')'});
+  $('clicks').value = JSON.stringify(l);
+});
+render();
+</script>
+</body></html>

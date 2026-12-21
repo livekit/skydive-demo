@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Small targets</title>
+<style>
+body{margin:0;font:18px -apple-system,Helvetica,sans-serif;background:#f6f7f9;height:100vh;overflow:hidden;color:#555}
+#n{position:fixed;left:16px;top:12px}
+a.l{position:absolute;color:#1a0dab;text-decoration:underline;font:14px -apple-system,Helvetica,sans-serif;cursor:pointer}
+label.c{position:absolute;font:14px -apple-system,Helvetica,sans-serif;color:#333}
+label.c input{width:13px;height:13px;margin:0 4px 0 0;vertical-align:-2px}
+.toast{position:fixed;bottom:24px;padding:10px 14px;border-radius:8px;background:#222;color:#eee;font:14px -apple-system,Helvetica,sans-serif}
+.toast a{color:#8ab4f8;margin-left:12px;text-decoration:underline;cursor:pointer}
+#s{position:absolute;width:40px;height:40px;margin:-26px 0 0 -26px;border:6px solid #ddd;border-top-color:#888;border-radius:50%;animation:r .7s linear infinite;display:none}
+@keyframes r{to{transform:rotate(360deg)}}
+</style></head>
+<body><div id="n">shown 0 · clicked 0 · missed clicks 0</div><div id="s"></div>
+<!-- the computer.state RPC carries these to the tests -->
+<input type="hidden" id="shown" value="0"><input type="hidden" id="hits" value="0"><input type="hidden" id="misses" value="0">
+<input type="hidden" id="after" value="0"><input type="hidden" id="marks" value="[]">
+<script>
+// T7s: in turn a 14 px link, a 13 px checkbox with its label, or a toast's Undo link.
+let kind = 0;
+function target(word, x, y) {
+  const at = el => { el.style.left = x + 'px'; el.style.top = y + 'px'; document.body.appendChild(el); return el; };
+  switch (kind++ % 3) {
+    case 0: { const a = document.createElement('a'); a.className = 'l'; a.textContent = word; return [at(a), a]; }
+    case 1: { const c = document.createElement('label'); c.className = 'c';
+              c.innerHTML = '<input type="checkbox">' + word; return [at(c), c]; }
+    default: { const t = document.createElement('div'); t.className = 'toast'; t.textContent = word + ' saved';
+               t.style[Math.random() < 0.5 ? 'left' : 'right'] = '24px';
+               const u = document.createElement('a'); u.textContent = 'Undo'; t.appendChild(u);
+               document.body.appendChild(t); return [t, u]; }
+  }
+}
+</script>
+<script src="reaction.js"></script>
+<script>
+// ?anim: a spinner and a blinking caret that never stop; ?anim=bar adds a sweeping progress bar
+// (tests/bench_fast.py --task anim / anim-bar measure how often the executor calls its model).
+const anim = new URLSearchParams(location.search).get('anim');
+if (anim !== null) {
+  document.body.insertAdjacentHTML('beforeend',
+    '<div style="position:fixed;right:60px;top:60px;width:40px;height:40px;border:6px solid #ddd;border-top-color:#888;border-radius:50%;animation:r .7s linear infinite"></div>' +
+    '<input id="caret" style="position:fixed;left:16px;bottom:16px;font:14px sans-serif" value="typing here">' +
+    (anim === 'bar' ? '<div style="position:fixed;top:44px;height:3px;width:30%;background:#2563eb;animation:p 1.5s linear infinite"></div>' +
+                      '<style>@keyframes p{from{left:-30%}to{left:100%}}</style>' : ''));
+  document.getElementById('caret').focus();
+}
+</script>
+</body></html>

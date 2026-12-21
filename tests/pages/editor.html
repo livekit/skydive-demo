@@ -1,0 +1,615 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Adobe Premiere Pro - Steve Way.prproj</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:12px -apple-system,Helvetica,Arial,sans-serif;color:#c8c8c8;background:#1d1d1d;height:100vh;display:flex;flex-direction:column;overflow:hidden;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+input{font:inherit}
+.menubar{height:26px;display:flex;align-items:center;background:#2b2b2b;border-bottom:1px solid #111;padding-left:8px;flex:none;position:relative;z-index:20}
+.menubar>button{padding:4px 10px;border-radius:3px}
+.menubar>button:hover,.menubar>button.open{background:#3d3d3d}
+.menubar .app{font-weight:700;color:#e8e8e8;margin-right:4px}
+.dropdown{position:absolute;top:26px;background:#323232;border:1px solid #111;border-radius:4px;box-shadow:0 4px 14px #000a;padding:4px 0;min-width:240px;z-index:30;display:none}
+.dropdown button,.ctx button{display:flex;width:100%;padding:5px 18px;text-align:left;gap:24px}
+.dropdown button span,.ctx button span{margin-left:auto;color:#8a8a8a}
+.dropdown button:hover,.ctx button:hover{background:#2d6fd6;color:#fff}
+.dropdown button:disabled,.ctx button:disabled{color:#666;background:none;cursor:default}
+.dropdown hr,.ctx hr{border:0;border-top:1px solid #444;margin:4px 0}
+.ws{height:30px;display:flex;align-items:center;justify-content:center;gap:22px;background:#232323;border-bottom:1px solid #111;color:#9a9a9a;flex:none}
+.ws b{color:#4ea1ff;font-weight:500;border-bottom:2px solid #4ea1ff;padding-bottom:4px}
+.grid{flex:1;display:grid;grid-template-columns:minmax(380px,38%) 1fr;grid-template-rows:56% 44%;gap:3px;padding:3px;min-height:0}
+.panel{background:#232323;border-radius:4px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.tabs{height:28px;display:flex;align-items:center;gap:2px;padding:0 6px;border-bottom:1px solid #1a1a1a;flex:none}
+.tabs button{padding:6px 10px;color:#9a9a9a}
+.tabs button.on{color:#e8e8e8;box-shadow:inset 0 -2px #4ea1ff}
+.pbody{flex:1;overflow:auto;padding:6px 10px;min-height:0}
+.sec{margin:6px 0 4px;color:#e0e0e0;font-weight:600;display:flex;align-items:center;gap:6px}
+.sec::before{content:'▾';color:#888}
+.prow{display:flex;align-items:center;height:24px;padding-left:16px}
+.prow label{width:120px;color:#bdbdbd}
+.prow input[type=range]{flex:1;margin:0 10px;accent-color:#bdbdbd;height:4px}
+.num{width:64px;background:none;border:0;border-radius:2px;color:#4ea1ff;outline:0;padding:1px 3px;text-align:left;cursor:text}
+.num:hover{text-decoration:underline}
+.num:focus{background:#111;color:#fff;text-decoration:none;box-shadow:0 0 0 1px #4ea1ff}
+.unit{color:#777;margin-left:2px}
+.target{color:#9a9a9a;padding:4px 0 6px;border-bottom:1px solid #333;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.target b{color:#e0e0e0;font-weight:500}
+/* program */
+.mon{flex:1;display:flex;align-items:center;justify-content:center;background:#121212;min-height:0;position:relative}
+.mon canvas{max-width:100%;max-height:100%;background:#000}
+.monbar{height:30px;display:flex;align-items:center;padding:0 10px;gap:10px;flex:none}
+.tc{width:96px;background:none;border:0;color:#4ea1ff;font:13px Menlo,monospace;outline:0;padding:2px 3px;border-radius:2px;cursor:text}
+.tc:focus{background:#111;color:#fff;box-shadow:0 0 0 1px #4ea1ff}
+.fit{border:1px solid #444;border-radius:3px;padding:2px 8px;color:#bbb}
+.dur{margin-left:auto;color:#8a8a8a;font:13px Menlo,monospace}
+.transport{height:34px;display:flex;align-items:center;justify-content:center;gap:16px;flex:none;padding-bottom:4px}
+.transport button{width:28px;height:26px;border-radius:3px;display:flex;align-items:center;justify-content:center}
+.transport button:hover{background:#333}
+.transport svg{width:16px;height:16px;fill:#c8c8c8}
+/* bottom row */
+.bottom{grid-column:1 / span 2;display:grid;grid-template-columns:minmax(330px,28%) 38px 1fr;gap:3px;min-height:0}
+.proj .item{display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:3px;cursor:default;white-space:nowrap}
+.proj .item:hover{background:#2c2c2c}.proj .item.sel{background:#2d4f86}
+.proj .item i{width:44px;height:26px;border-radius:2px;flex:none;background:linear-gradient(135deg,#6a5a48,#3a4a5a)}
+.proj .item i.seq{background:#3a7d4f}.proj .item i.bin{background:none;border:0;width:18px;height:14px;box-shadow:inset 0 0 0 2px #c9a75a;border-radius:2px}
+.proj .item small{margin-left:auto;color:#888}
+.proj .item.in{padding-left:30px}
+.tools{background:#232323;border-radius:4px;display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:4px}
+.tools button{width:30px;height:30px;border-radius:4px;display:flex;align-items:center;justify-content:center}
+.tools button:hover{background:#333}.tools button.on{background:#3e3e3e;box-shadow:inset 0 0 0 1px #666}
+.tools svg{width:18px;height:18px;fill:none;stroke:#d0d0d0;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tlbar{height:30px;display:flex;align-items:center;gap:10px;padding:0 8px;flex:none}
+.tlwrap{flex:1;position:relative;min-height:0;overflow:hidden}
+.ruler{position:absolute;left:150px;right:10px;top:0;height:26px;border-bottom:1px solid #333;cursor:pointer}
+.ruler b{position:absolute;top:2px;font-weight:400;color:#8a8a8a;font-size:10px;transform:translateX(-50%);white-space:nowrap}
+.ruler s{position:absolute;bottom:0;width:1px;height:6px;background:#555}
+.track{position:absolute;left:0;right:10px;height:44px;display:flex}
+.thead{width:150px;flex:none;display:flex;align-items:center;gap:6px;padding:0 6px;background:#262626;border-bottom:1px solid #1a1a1a;color:#bdbdbd}
+.thead em{font-style:normal;background:#3a3a3a;border-radius:2px;padding:1px 4px;color:#ddd;font-size:11px}
+.thead .tg{width:12px;height:12px;border-radius:2px;border:1px solid #666}
+.lane{flex:1;position:relative;border-bottom:1px solid #1a1a1a;background:#1f1f1f}
+.clip{position:absolute;top:3px;bottom:3px;border-radius:3px;overflow:hidden;white-space:nowrap;padding:2px 6px;font-size:11px;color:#111;cursor:default;border-right:1px solid #0006}
+.clip.v{background:#9d8ee8}.clip.a{background:#5fb38a}
+.clip.a::after{content:'';position:absolute;left:0;right:0;top:16px;bottom:2px;background:repeating-linear-gradient(90deg,#2f6b4f 0 2px,transparent 2px 5px);opacity:.7}
+.clip.sel{box-shadow:inset 0 0 0 2px #fff}
+.razor .lane .clip{cursor:crosshair}
+.ph{position:absolute;top:0;bottom:0;width:1px;background:#4ea1ff;pointer-events:none;z-index:3}
+.ph::before{content:'';position:absolute;top:0;left:-6px;border:6px solid transparent;border-top:9px solid #4ea1ff}
+.ctx{position:fixed;background:#323232;border:1px solid #111;border-radius:4px;box-shadow:0 4px 14px #000a;padding:4px 0;min-width:220px;z-index:40;display:none}
+.modal{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:50}
+.dlg{background:#2b2b2b;border:1px solid #111;border-radius:6px;width:460px;padding:18px 20px;box-shadow:0 10px 30px #000c}
+.dlg h3{margin:0 0 14px;color:#eee;font-size:14px;font-weight:600}
+.dlg .row{display:flex;align-items:center;gap:10px;margin:10px 0}
+.dlg .row label{width:110px;color:#bbb}
+.dlg input[type=text],.dlg input[type=number]{flex:1;background:#1d1d1d;border:1px solid #555;border-radius:3px;color:#eee;padding:6px 8px;outline:0}
+.dlg input:focus{border-color:#4ea1ff}
+.dlg .btns{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+.dlg .btns button{padding:6px 18px;border-radius:14px;border:1px solid #777}
+.dlg .btns .primary{background:#2d6fd6;border-color:#2d6fd6;color:#fff;font-weight:600}
+.bar{height:6px;background:#1d1d1d;border-radius:3px;overflow:hidden;margin-top:10px;display:none}.bar i{display:block;height:100%;width:0;background:#2d6fd6}
+.mixer{display:flex;gap:10px;padding-top:6px}
+.strip{width:86px;background:#1f1f1f;border-radius:4px;display:flex;flex-direction:column;align-items:center;padding:8px 4px;gap:6px}
+.strip .fader{width:6px;height:110px;background:#111;border-radius:3px;position:relative}
+.strip .fader i{position:absolute;left:-9px;width:24px;height:10px;background:#bbb;border-radius:2px}
+.strip b{font-weight:500;color:#e0e0e0}
+#player{position:fixed;width:520px;background:#262626;border:1px solid #111;border-radius:6px;box-shadow:0 10px 30px #000c;display:none;flex-direction:column;z-index:45;right:40px;top:60px}
+#player .ttl{display:flex;align-items:center;padding:6px 10px;color:#ddd;border-bottom:1px solid #111}
+#player .ttl button{margin-left:auto;width:22px;height:22px;border-radius:3px}
+#player canvas{width:100%;background:#000;display:block}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#3a3a3a;color:#eee;padding:8px 16px;border-radius:4px;display:none;z-index:60}
+</style></head>
+<body>
+<div class="menubar" id="menubar"><button class="app">Premiere Pro</button></div>
+<div class="ws"><span>Learning</span><span>Assembly</span><b>Editing</b><span>Color</span><span>Effects</span><span>Audio</span><span>Graphics</span><span>Libraries</span></div>
+<div class="grid">
+  <div class="panel" id="leftPanel">
+    <div class="tabs" id="ltabs"></div>
+    <div class="pbody" id="lbody"></div>
+  </div>
+  <div class="panel">
+    <div class="tabs"><button class="on" id="progName">Program: Sequence 01</button></div>
+    <div class="mon"><canvas id="program" width="960" height="540"></canvas></div>
+    <div class="monbar"><input class="tc" id="progTc" aria-label="Playhead Position" spellcheck="false"><span class="fit">Fit ▾</span><span class="fit">Full ▾</span><span class="dur" id="progDur"></span></div>
+    <div class="transport">
+      <button id="stepBack" aria-label="Step Back 1 Frame (Left)"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+      <button id="playBtn" aria-label="Play-Stop Toggle (Space)"><svg viewBox="0 0 24 24" id="playIcon"><path d="M8 5v14l11-7z"/></svg></button>
+      <button id="stepFwd" aria-label="Step Forward 1 Frame (Right)"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+    </div>
+  </div>
+  <div class="bottom">
+    <div class="panel proj">
+      <div class="tabs"><button class="on">Project: Steve Way</button><button>Media Browser</button><button>Effects</button></div>
+      <div class="pbody" id="proj"></div>
+    </div>
+    <div class="tools" id="tools"></div>
+    <div class="panel" id="timeline">
+      <div class="tabs" id="seqTabs"></div>
+      <div class="tlbar"><input class="tc" id="tlTc" aria-label="Playhead Position" spellcheck="false"></div>
+      <div class="tlwrap" id="tlwrap"><div class="ruler" id="ruler"></div><div id="lanes"></div><div class="ph" id="ph"></div></div>
+    </div>
+  </div>
+</div>
+<div class="ctx" id="ctx"></div>
+<div class="modal" id="exportModal"><div class="dlg">
+  <h3>Export</h3>
+  <div class="row"><label>Source</label><span id="exSource"></span></div>
+  <div class="row"><label for="exName">File Name</label><input type="text" id="exName" spellcheck="false"></div>
+  <div class="row"><label>Location</label><span>~/Movies/Exports</span></div>
+  <div class="row"><label>Format</label><span>H.264 · Match Source - High bitrate</span></div>
+  <div class="bar" id="exBar"><i></i></div>
+  <div class="btns"><button id="exCancel">Cancel</button><button class="primary" id="exGo">Export</button></div>
+</div></div>
+<div class="modal" id="gainModal"><div class="dlg">
+  <h3>Audio Gain</h3>
+  <div class="row"><label>Track</label><span id="gainTrack"></span></div>
+  <div class="row"><label for="gainSet">Set Gain to</label><input type="number" id="gainSet" step="0.1"><span>dB</span></div>
+  <div class="row"><label for="gainBy">Adjust Gain by</label><input type="number" id="gainBy" step="0.1" value="0"><span>dB</span></div>
+  <div class="btns"><button id="gainCancel">Cancel</button><button class="primary" id="gainOk">OK</button></div>
+</div></div>
+<div id="player"><div class="ttl"><span id="plTitle"></span><button id="plClose" aria-label="Close">✕</button></div>
+  <canvas id="plCanvas" width="960" height="540"></canvas>
+  <div class="monbar"><span class="tc" id="plTc" style="cursor:default"></span><span class="dur" id="plDur"></span></div>
+  <div class="transport"><button id="plPlay" aria-label="Play-Stop Toggle (Space)"><svg viewBox="0 0 24 24" id="plIcon"><path d="M8 5v14l11-7z"/></svg></button></div>
+</div>
+<div id="toast"></div>
+
+<script src="scene.js"></script>
+<script>
+// A Premiere-like editor for scene S7: an interview film of Danny (left) and Steve (right) on V1, their microphones
+// on A1 (Danny) and A2 (Steve). Every change goes to window.__log; window.__state() says what the project is now.
+const $ = id => document.getElementById(id);
+const FPS = 30, SRC = {name: 'Steve Way Interview.mov', dur: 24 * 60 + 13.4};
+const TRACKS = [['V2', 'Video 2'], ['V1', 'Video 1'], ['A1', 'Danny'], ['A2', 'Steve'], ['A3', 'Audio 3']];
+const FX = {position_x: 960, position_y: 540, scale: 100, rotation: 0, opacity: 100,
+  temperature: 0, tint: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, saturation: 114.4};
+let uid = 1;
+const group = (start, inn, dur, fx) => { const link = uid++;
+  return ['V1', 'A1', 'A2'].map(track => ({id: uid++, link, track, start, in: inn, dur, fx: track === 'V1' ? {...fx} : null})); };
+// P is what undo takes back; the playhead, the selection, exports and playback are not.
+let P = {seqs: [{name: 'Sequence 01', clips: group(0, 0, SRC.dur, FX), gain: {A1: 0, A2: 0, A3: 0}}], active: 0};
+const past = [], future = [];
+const playhead = {'Sequence 01': 0};
+const exports_ = [];
+let tool = 'select', sel = null, selTrack = null, playing = false, player = null;
+const seq = () => P.seqs[P.active];
+const seqDur = s => Math.max(...s.clips.map(c => c.start + c.dur));
+const ph = () => playhead[seq().name] || 0;
+const atTime = (s, t, track = 'V1') => s.clips.find(c => c.track === track && c.start <= t && t < c.start + c.dur);
+// Effect Controls and Lumetri act on the selected clip, else on the clip under the playhead (selection follows playhead).
+const target = () => seq().clips.find(c => c.track === 'V1' && c.link === sel) || atTime(seq(), ph());
+
+const tc = s => { const f = Math.round(s * FPS), p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(f / FPS / 3600))}:${p(Math.floor(f / FPS / 60) % 60)}:${p(Math.floor(f / FPS) % 60)}:${p(f % FPS)}`; };
+// As Premiere reads a typed timecode: fields from the right are frames, seconds, minutes, hours ("1550" is 15 s 50 frames).
+function parseTc(text) {
+  text = text.trim();
+  if (!/^[\d:;.]+$/.test(text)) return null;
+  const parts = /[:;.]/.test(text) ? text.split(/[:;.]/).map(Number) : text.padStart(8, '0').match(/\d\d/g).map(Number);
+  const [ff, ss, mm, hh] = parts.reverse().concat([0, 0, 0, 0]);
+  return ((hh * 60 + mm) * 60 + ss) + ff / FPS;
+}
+
+window.__state = () => {
+  const t = target();
+  return {seq: seq().name, sequences: P.seqs.map(s => ({name: s.name, duration: seqDur(s), gain: {...s.gain},
+            cuts: [...new Set(s.clips.filter(c => c.start > 0).map(c => +c.start.toFixed(3)))],
+            clips: s.clips.map(c => ({track: c.track, start: c.start, in: c.in, dur: c.dur, fx: c.fx && {...c.fx}}))})),
+          playhead_s: ph(), timecode: tc(ph()), tool, selected: sel, fx: t ? {...t.fx} : null, gain: {...seq().gain},
+          exports: exports_.map(e => e.name), player: player && {name: player.name, playing: player.playing, t: player.t},
+          program_playing: playing, undo: past.map(u => u.label)};
+};
+
+// --- edits that undo takes back
+function edit(label, fn) {
+  const before = JSON.stringify(P);
+  if (fn() === false) return false;
+  past.push({label, before}); future.length = 0; render(); return true;
+}
+function undo(via) {
+  const u = past.pop(); if (!u) return;
+  future.push({label: u.label, before: JSON.stringify(P)}); P = JSON.parse(u.before);
+  if (!(seq().name in playhead)) playhead[seq().name] = 0;
+  render(); log('undo', {label: u.label, via, fx: target() ? {...target().fx} : null, gain: {...seq().gain}});
+  toast(`Undo ${u.label}`);
+}
+function redo(via) {
+  const r = future.pop(); if (!r) return;
+  past.push({label: r.label, before: JSON.stringify(P)}); P = JSON.parse(r.before);
+  render(); log('redo', {label: r.label, via, fx: target() ? {...target().fx} : null, gain: {...seq().gain}});
+}
+const LABELS = {position_x: 'Position', position_y: 'Position', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity',
+  temperature: 'Temperature', tint: 'Tint', exposure: 'Exposure', contrast: 'Contrast', highlights: 'Highlights',
+  shadows: 'Shadows', whites: 'Whites', blacks: 'Blacks', saturation: 'Saturation'};
+function setParam(name, value, via) {
+  const c = target(); if (!c || !isFinite(value)) return render();
+  const prev = c.fx[name]; value = Math.round(value * 10) / 10;
+  if (value === prev) return render();
+  edit(LABELS[name], () => { target().fx[name] = value; });
+  log('param', {param: name, value, prev, seq: seq().name, clip: c.id, via});
+}
+function setGain(track, value, via) {
+  const prev = seq().gain[track]; value = Math.round(value * 10) / 10;
+  if (!isFinite(value) || value === prev) return render();
+  edit('Track Volume', () => { seq().gain[track] = value; });
+  log('param', {param: 'gain_' + track, value, prev, seq: seq().name, via});
+}
+function setPlayhead(s, via) {
+  s = Math.max(0, Math.min(seqDur(seq()), Math.round(s * FPS) / FPS));
+  playhead[seq().name] = s; render(); log('playhead', {s, tc: tc(s), seq: seq().name, via});
+}
+function cutAt(t, via) {
+  t = Math.round(t * FPS) / FPS;
+  const hit = seq().clips.filter(c => c.start < t - 1e-6 && t < c.start + c.dur - 1e-6);
+  if (!hit.length) return;
+  edit('Razor', () => {
+    const s = seq(), links = {};
+    for (const c of hit) {
+      const link = links[c.link] ??= uid++;
+      const right = {...c, id: uid++, link, start: t, in: c.in + t - c.start, dur: c.start + c.dur - t, fx: c.fx && {...c.fx}};
+      c.dur = t - c.start;
+      s.clips.splice(s.clips.indexOf(c) + 1, 0, right);
+    }
+  });
+  log('cut', {s: t, tc: tc(t), seq: seq().name, tracks: hit.map(c => c.track), via});
+}
+function newSequenceFrom(link, via) {
+  const src = link == null ? null : seq().clips.filter(c => c.link === link);
+  const base = SRC.name.replace(/\.\w+$/, '');
+  let name = base, n = 1; while (P.seqs.some(s => s.name === name)) name = `${base} ${String(++n).padStart(2, '0')}`;
+  const v = src && src.find(c => c.track === 'V1');
+  edit('New Sequence', () => {
+    const clips = src ? src.map(c => ({...c, id: uid++, start: 0, fx: c.fx && {...c.fx}})) : group(0, 0, SRC.dur, FX);
+    const link = uid++; clips.forEach(c => c.link = link);
+    P.seqs.push({name, clips, gain: {A1: 0, A2: 0, A3: 0}}); P.active = P.seqs.length - 1;
+  });
+  playhead[name] = 0; sel = null; render();
+  log('new_sequence', {name, from: via, clip_in: v ? v.in : 0, clip_dur: v ? v.dur : SRC.dur});
+}
+function openSeq(i) { P.active = i; sel = null; render(); log('sequence_open', {name: seq().name}); }
+
+// --- the film: two people talking in a room, drawn for any time t (seconds into the source)
+function drawFilm(ctx, t) {
+  const g = ctx.createLinearGradient(0, 0, 0, 1080); g.addColorStop(0, '#b9a58c'); g.addColorStop(1, '#7d6a58');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1920, 1080);
+  ctx.fillStyle = '#e8eef2'; ctx.fillRect(1380, 120, 380, 460); ctx.fillStyle = '#9ec3da'; ctx.fillRect(1400, 140, 340, 420);
+  ctx.fillStyle = '#5b4636'; ctx.fillRect(120, 160, 300, 520);
+  for (let i = 0; i < 4; i++) { ctx.fillStyle = ['#a33', '#36a', '#3a6', '#cb3'][i]; ctx.fillRect(140 + i * 60, 190 + (i % 2) * 130, 40, 100); }
+  ctx.fillStyle = '#4a3a30'; ctx.fillRect(0, 860, 1920, 220);
+  const talker = Math.floor(t / 7) % 2;
+  person(ctx, 640, 380, t, {name: 'DANNY', skin: '#e7c3a0', hair: '#6b4a2c', shirt: '#55708f', glasses: true, talk: talker === 0});
+  person(ctx, 1280, 360, t + 1.3, {name: 'STEVE', skin: '#c9946c', hair: '#2b2018', shirt: '#3f6a4a', beard: true, talk: talker === 1});
+}
+function person(ctx, x, y, t, p) {
+  const bob = Math.sin(t * 1.7) * 6;
+  ctx.fillStyle = p.shirt; ctx.beginPath(); ctx.ellipse(x, y + 430, 250, 260, 0, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = p.skin; ctx.fillRect(x - 45, y + 110 + bob, 90, 90);
+  ctx.beginPath(); ctx.ellipse(x, y + bob, 120, 150, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = p.hair; ctx.beginPath(); ctx.ellipse(x, y - 70 + bob, 128, 90, 0, Math.PI, 0); ctx.fill();
+  const blink = t % 5 < 0.15;
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(x + s * 45, y - 5 + bob, 22, blink ? 2 : 13, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2a1d16'; ctx.beginPath(); ctx.ellipse(x + s * 45, y - 5 + bob, 8, blink ? 1 : 9, 0, 0, 7); ctx.fill();
+    if (p.glasses) { ctx.strokeStyle = '#222'; ctx.lineWidth = 6; ctx.strokeRect(x + s * 45 - 34, y - 30 + bob, 68, 50); }
+  }
+  if (p.beard) { ctx.fillStyle = p.hair; ctx.beginPath(); ctx.ellipse(x, y + 90 + bob, 100, 65, 0, 0, Math.PI); ctx.fill(); }
+  const open = p.talk ? Math.abs(Math.sin(t * 9)) * 18 : 2;
+  ctx.fillStyle = '#7a2e2e'; ctx.beginPath(); ctx.ellipse(x, y + 70 + bob, 30, 4 + open, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#0009'; ctx.fillRect(x - 90, 930, 180, 54);
+  ctx.fillStyle = '#fff'; ctx.font = '600 34px Helvetica'; ctx.textAlign = 'center'; ctx.fillText(p.name, x, 970);
+}
+function paint(canvas, clips, t) {
+  const ctx = canvas.getContext('2d'), c = clips.find(c => c.track === 'V1' && c.start <= t && t < c.start + c.dur);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.filter = 'none'; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!c) return;
+  const f = c.fx;
+  ctx.filter = `saturate(${f.saturation / 100}) brightness(${Math.pow(2, f.exposure / 2)}) contrast(${1 + f.contrast / 100})`;
+  ctx.globalAlpha = f.opacity / 100;
+  ctx.setTransform(0.5, 0, 0, 0.5, 0, 0);
+  ctx.translate(f.position_x, f.position_y); ctx.rotate(f.rotation * Math.PI / 180); ctx.scale(f.scale / 100, f.scale / 100); ctx.translate(-960, -540);
+  drawFilm(ctx, c.in + t - c.start);
+  ctx.globalAlpha = 1;
+}
+
+// --- panels
+const LEFT = ['Effect Controls', 'Lumetri Color', 'Audio Track Mixer'];
+let leftTab = 'Effect Controls';
+function numField(value, onSet, label, unit = '') {
+  const wrap = document.createElement('span');
+  const i = document.createElement('input'); i.className = 'num'; i.value = value.toFixed(1); i.setAttribute('aria-label', label);
+  i.addEventListener('focus', () => i.select());
+  i.addEventListener('keydown', e => { if (e.key === 'Enter') i.blur(); if (e.key === 'Escape') { i.value = value.toFixed(1); i.blur(); } e.stopPropagation(); });
+  i.addEventListener('change', () => onSet(parseFloat(i.value), 'field'));
+  wrap.appendChild(i); if (unit) wrap.insertAdjacentHTML('beforeend', `<span class="unit">${unit}</span>`);
+  return wrap;
+}
+function row(label, value, onSet, range, unit) {
+  const r = document.createElement('div'); r.className = 'prow';
+  r.innerHTML = `<label>${label}</label>`;
+  if (range) {
+    const s = document.createElement('input'); s.type = 'range'; s.min = range[0]; s.max = range[1]; s.step = range[2] || 0.1; s.value = value;
+    s.setAttribute('aria-label', label + ' slider');
+    s.addEventListener('change', () => onSet(parseFloat(s.value), 'slider'));
+    r.appendChild(s);
+  }
+  r.appendChild(numField(value, onSet, label, unit));
+  return r;
+}
+const sec = text => Object.assign(document.createElement('div'), {className: 'sec', textContent: text});
+function renderLeft() {
+  $('ltabs').innerHTML = '';
+  for (const name of LEFT) {
+    const b = document.createElement('button'); b.textContent = name; if (name === leftTab) b.className = 'on';
+    b.onclick = () => { leftTab = name; renderLeft(); }; $('ltabs').appendChild(b);
+  }
+  const body = $('lbody'); body.innerHTML = '';
+  const c = target(), set = k => (v, via) => setParam(k, v, via);
+  if (leftTab === 'Audio Track Mixer') {
+    body.insertAdjacentHTML('beforeend', `<div class="target">Audio Track Mixer: <b>${seq().name}</b></div>`);
+    const m = document.createElement('div'); m.className = 'mixer';
+    for (const tr of ['A1', 'A2', 'A3']) {
+      const g = seq().gain[tr], st = document.createElement('div'); st.className = 'strip';
+      st.innerHTML = `<b>${tr}</b><span>${TRACKS.find(x => x[0] === tr)[1]}</span><div class="fader"><i style="top:${50 - g * 4}px"></i></div>`;
+      st.appendChild(numField(g, v => setGain(tr, v, 'mixer'), `${TRACKS.find(x => x[0] === tr)[1]} (${tr}) volume`, 'dB'));
+      m.appendChild(st);
+    }
+    body.appendChild(m); return;
+  }
+  if (!c) { body.insertAdjacentHTML('beforeend', '<div class="target">(no clip selected)</div>'); return; }
+  body.insertAdjacentHTML('beforeend', `<div class="target">Source · ${SRC.name} &nbsp;›&nbsp; <b>${seq().name} · ${SRC.name}</b></div>`);
+  if (leftTab === 'Effect Controls') {
+    body.append(sec('Video'), sec('Motion'));
+    const pos = row('Position', c.fx.position_x, set('position_x'));
+    pos.appendChild(numField(c.fx.position_y, set('position_y'), 'Position Y'));
+    body.append(pos, row('Scale', c.fx.scale, set('scale'), [0, 600, 1]), row('Rotation', c.fx.rotation, set('rotation'), null, '°'),
+      sec('Opacity'), row('Opacity', c.fx.opacity, set('opacity'), [0, 100, 1], '%'), sec('Time Remapping'));
+  } else {
+    body.append(sec('Basic Correction'), row('Temperature', c.fx.temperature, set('temperature'), [-100, 100]),
+      row('Tint', c.fx.tint, set('tint'), [-100, 100]), row('Exposure', c.fx.exposure, set('exposure'), [-5, 5]),
+      row('Contrast', c.fx.contrast, set('contrast'), [-100, 100]), row('Highlights', c.fx.highlights, set('highlights'), [-100, 100]),
+      row('Shadows', c.fx.shadows, set('shadows'), [-100, 100]), row('Whites', c.fx.whites, set('whites'), [-100, 100]),
+      row('Blacks', c.fx.blacks, set('blacks'), [-100, 100]), row('Saturation', c.fx.saturation, set('saturation'), [0, 200]),
+      sec('Creative'), sec('Curves'), sec('Color Wheels & Match'), sec('HSL Secondary'), sec('Vignette'));
+  }
+}
+function renderProject() {
+  const p = $('proj'); p.innerHTML = '';
+  const item = (cls, icon, name, meta, ctx, open) => {
+    const d = document.createElement('div'); d.className = 'item ' + cls;
+    d.innerHTML = `<i class="${icon}"></i><span></span><small>${meta}</small>`; d.querySelector('span').textContent = name;
+    if (ctx) d.addEventListener('contextmenu', e => { e.preventDefault(); showCtx(e.clientX, e.clientY, ctx); });
+    if (open) d.addEventListener('dblclick', open);
+    d.addEventListener('click', () => { for (const x of p.querySelectorAll('.item')) x.classList.remove('sel'); d.classList.add('sel'); });
+    p.appendChild(d); return d;
+  };
+  item('', '', SRC.name, tc(SRC.dur), [['New Sequence From Clip', () => newSequenceFrom(null, 'project')]]);
+  P.seqs.forEach((s, i) => item('', 'seq', s.name, tc(seqDur(s)), [['Open in Timeline', () => openSeq(i)]], () => openSeq(i)));
+  item('', 'bin', 'Exports', `${exports_.length} item${exports_.length === 1 ? '' : 's'}`);
+  for (const e of exports_) item('in', '', e.name, tc(e.dur), [['Open', () => openExport(e, 'menu')], ['Reveal in Finder', null]], () => openExport(e, 'double-click'));
+}
+const TOOLS = [['select', 'Selection Tool (V)', '<path d="M5 3l14 8-6 2-3 6z"/>'], ['track', 'Track Select Forward Tool (A)', '<path d="M4 5v14M9 12h11m-4-4 4 4-4 4"/>'],
+  ['ripple', 'Ripple Edit Tool (B)', '<path d="M6 4v16m0-8h12M14 8l4 4-4 4"/>'], ['razor', 'Razor Tool (C)', '<path d="M9 3h6l-1 9h-4zM10 12l-2 9h8l-2-9"/>'],
+  ['slip', 'Slip Tool (Y)', '<path d="M4 8h16M4 16h16M8 4 4 8l4 4m8 0 4 4-4 4"/>'], ['pen', 'Pen Tool (P)', '<path d="M12 3l7 12-7 6-7-6zM12 3v10"/>'],
+  ['hand', 'Hand Tool (H)', '<path d="M8 13V5a1.5 1.5 0 0 1 3 0v6m0-1V4a1.5 1.5 0 0 1 3 0v7m0-5a1.5 1.5 0 0 1 3 0v8c0 4-3 7-6 7s-5-2-7-6l-1-3a1.5 1.5 0 0 1 2.7-1.3L8 13"/>'],
+  ['type', 'Type Tool (T)', '<path d="M5 5h14M12 5v15"/>']];
+function setTool(t, via) { if (t === tool) return; tool = t; render(); log('tool', {tool: t, via}); }
+function renderTools() {
+  $('tools').innerHTML = '';
+  for (const [t, label, svg] of TOOLS) {
+    const b = document.createElement('button'); b.className = t === tool ? 'on' : ''; b.setAttribute('aria-label', label); b.title = label;
+    b.innerHTML = `<svg viewBox="0 0 24 24">${svg}</svg>`; b.onclick = () => setTool(t, 'click'); $('tools').appendChild(b);
+  }
+}
+function laneGeom() { const w = $('ruler').getBoundingClientRect().width, d = Math.max(seqDur(seq()), 10); return {w, d, px: w / d}; }
+function renderTimeline() {
+  $('seqTabs').innerHTML = '';
+  P.seqs.forEach((s, i) => { const b = document.createElement('button'); b.textContent = s.name + '  ×'; if (i === P.active) b.className = 'on';
+    b.onclick = () => openSeq(i); $('seqTabs').appendChild(b); });
+  $('timeline').classList.toggle('razor', tool === 'razor');
+  const {w, d, px} = laneGeom(), r = $('ruler'); r.innerHTML = '';
+  const step = [1, 5, 10, 30, 60, 120, 300].find(s => s * px > 70) || 600;
+  for (let s = 0; s <= d; s += step) r.insertAdjacentHTML('beforeend', `<s style="left:${s * px}px"></s><b style="left:${s * px}px">${tc(s).slice(0, 8)}</b>`);
+  const lanes = $('lanes'); lanes.innerHTML = '';
+  TRACKS.forEach(([tr, name], i) => {
+    const row = document.createElement('div'); row.className = 'track'; row.style.top = 30 + i * 46 + 'px';
+    row.innerHTML = `<div class="thead"><span class="tg"></span><em>${tr}</em><span>${name}</span></div><div class="lane"></div>`;
+    const lane = row.lastChild;
+    for (const c of seq().clips.filter(c => c.track === tr)) {
+      const el = document.createElement('div'); el.className = 'clip ' + (tr[0] === 'V' ? 'v' : 'a') + (c.link === sel ? ' sel' : '');
+      el.style.left = c.start * px + 'px'; el.style.width = Math.max(2, c.dur * px) + 'px';
+      el.textContent = tr === 'V1' ? SRC.name : tr === 'A1' ? 'Danny mic' : 'Steve mic';
+      el.addEventListener('mousedown', e => {
+        if (e.button !== 0) return;
+        if (tool === 'razor') {
+          const x = e.clientX - lane.getBoundingClientRect().left;
+          const t = Math.abs(x - ph() * px) <= 8 ? ph() : x / px;  // snapping, as Premiere's is on by default
+          return cutAt(t, 'razor');
+        }
+        sel = c.link; selTrack = c.track; render(); log('select', {track: c.track, start: c.start, dur: c.dur});
+      });
+      el.addEventListener('contextmenu', e => {
+        e.preventDefault(); sel = c.link; selTrack = c.track; render();
+        showCtx(e.clientX, e.clientY, [['Cut', null], ['Copy', null], ['Nest...', null], ['New Sequence From Clip', () => newSequenceFrom(c.link, 'timeline')],
+          null, ['Audio Gain...', () => openGain(c.track[0] === 'A' ? c.track : 'A1')], ['Speed/Duration...', null]]);
+      });
+      lane.appendChild(el);
+    }
+    lane.addEventListener('mousedown', e => { if (e.target === lane) { sel = null; render(); } });
+    lanes.appendChild(row);
+  });
+  renderPlayhead();
+}
+// What moves with the playhead alone, cheap enough for every frame of playback and every step of a drag.
+function renderPlayhead() {
+  $('ph').style.left = 150 + ph() * laneGeom().px + 'px';
+  for (const id of ['progTc', 'tlTc']) if (document.activeElement !== $(id)) $(id).value = tc(ph());
+  paint($('program'), seq().clips, ph());
+  $('playIcon').innerHTML = playing ? '<path d="M6 6h12v12H6z"/>' : '<path d="M8 5v14l11-7z"/>';
+}
+function render() {
+  renderLeft(); renderProject(); renderTools(); renderTimeline();
+  $('progName').textContent = 'Program: ' + seq().name;
+  $('progDur').textContent = tc(seqDur(seq()));
+}
+
+// --- menus
+const MENUS = {
+  File: [['New', null], ['Open Project...', null, '⌘O'], null, ['Save', () => toast('Project saved'), '⌘S'], null,
+    ['Export › Media...', () => openExport_(), '⌘M']],
+  Edit: [[() => `Undo${past.length ? ' ' + past.at(-1).label : ''}`, () => undo('menu'), '⌘Z'],
+    [() => `Redo${future.length ? ' ' + future.at(-1).label : ''}`, () => redo('menu'), '⇧⌘Z'], null, ['Cut', null, '⌘X'], ['Copy', null, '⌘C'], ['Paste', null, '⌘V']],
+  Clip: [['New Sequence From Clip', () => newSequenceFrom(sel ?? target()?.link ?? null, 'clip menu')], ['Audio Gain...', () => openGain(), 'G'], ['Speed/Duration...', null, '⌘R']],
+  Sequence: [['Add Edit', () => cutAt(ph(), 'add edit'), '⌘K'], ['Add Edit to All Tracks', () => cutAt(ph(), 'add edit'), '⇧⌘K'], null, ['Render In to Out', null]],
+  Markers: [['Add Marker', null, 'M']], Graphics: [['New Layer', null]], View: [['Playback Resolution', null]],
+  Window: [['Effect Controls', () => { leftTab = 'Effect Controls'; render(); }, '⇧5'], ['Lumetri Color', () => { leftTab = 'Lumetri Color'; render(); }],
+    ['Audio Track Mixer', () => { leftTab = 'Audio Track Mixer'; render(); }, '⇧6'], ['Timeline', null, '⇧3'], ['Program Monitor', null, '⇧4']],
+  Help: [['Premiere Pro Help...', null, 'F1']],
+};
+function fill(box, items) {
+  box.innerHTML = '';
+  for (const it of items) {
+    if (!it) { box.appendChild(document.createElement('hr')); continue; }
+    const [label, fn, key] = it, b = document.createElement('button');
+    b.innerHTML = `<b style="font-weight:400"></b>${key ? `<span>${key}</span>` : ''}`;
+    b.firstChild.textContent = typeof label === 'function' ? label() : label;
+    b.disabled = !fn || (label === MENUS.Edit[0][0] && !past.length) || (label === MENUS.Edit[1][0] && !future.length);
+    b.onclick = () => { closeMenus(); fn(); };
+    box.appendChild(b);
+  }
+}
+const drop = Object.assign(document.createElement('div'), {className: 'dropdown'});
+document.body.appendChild(drop);
+for (const name of Object.keys(MENUS)) {
+  const b = document.createElement('button'); b.textContent = name; $('menubar').appendChild(b);
+  b.onclick = e => { e.stopPropagation(); const was = b.classList.contains('open'); closeMenus(); if (was) return;
+    b.classList.add('open'); fill(drop, MENUS[name]); drop.style.left = b.offsetLeft + 'px'; drop.style.display = 'block'; };
+  b.onmouseenter = () => { if (drop.style.display === 'block' && !b.classList.contains('open')) b.click(); };
+}
+function showCtx(x, y, items) { closeMenus(); fill($('ctx'), items); Object.assign($('ctx').style, {left: x + 'px', top: y + 'px', display: 'block'}); }
+function closeMenus() { drop.style.display = 'none'; $('ctx').style.display = 'none'; for (const b of $('menubar').children) b.classList.remove('open'); }
+document.addEventListener('mousedown', e => { if (!e.target.closest('.dropdown,.ctx,.menubar')) closeMenus(); });
+
+// --- playhead: timecode fields, the ruler, the transport
+for (const id of ['progTc', 'tlTc']) {
+  const i = $(id);
+  i.addEventListener('focus', () => i.select());
+  i.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { i.value = tc(ph()); i.blur(); }
+    if (e.key !== 'Enter') return;
+    const s = parseTc(i.value); i.blur();
+    if (s == null) { i.value = tc(ph()); return; }
+    setPlayhead(s, 'timecode');
+  });
+  i.addEventListener('blur', () => { i.value = tc(ph()); });
+}
+$('ruler').addEventListener('mousedown', e => {
+  const {px} = laneGeom(), x0 = $('ruler').getBoundingClientRect().left;
+  const at = ev => { playhead[seq().name] = Math.max(0, Math.min(seqDur(seq()), Math.round((ev.clientX - x0) / px * FPS) / FPS)); renderPlayhead(); };
+  at(e);
+  const move = ev => at(ev);
+  const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); setPlayhead(ph(), 'ruler'); };
+  addEventListener('mousemove', move); addEventListener('mouseup', up);
+});
+function togglePlay(via) {
+  if (player && player.open) return togglePlayer(via);
+  playing = !playing; render(); log(playing ? 'play' : 'pause', {target: 'program', seq: seq().name, s: ph(), via});
+}
+$('playBtn').onclick = () => togglePlay('button');
+$('stepBack').onclick = () => setPlayhead(ph() - 1 / FPS, 'step');
+$('stepFwd').onclick = () => setPlayhead(ph() + 1 / FPS, 'step');
+let last = performance.now();
+function tick(now_) {
+  const dt = (now_ - last) / 1000; last = now_;
+  if (playing) {
+    playhead[seq().name] = Math.min(seqDur(seq()), ph() + dt);
+    if (ph() >= seqDur(seq())) { playing = false; log('pause', {target: 'program', seq: seq().name, s: ph(), via: 'end'}); }
+    renderPlayhead();
+  }
+  if (player && player.playing) {
+    player.t = Math.min(player.dur, player.t + dt);
+    if (player.t >= player.dur) { player.playing = false; log('pause', {target: player.name, s: player.t, via: 'end'}); }
+    paintPlayer();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// --- audio gain dialog (G): the track's volume, the same number the Audio Track Mixer shows
+let gainTrack = null;
+function openGain(track) {
+  track = track || (sel != null && selTrack[0] === 'A' ? selTrack : 'A1');
+  gainTrack = track; $('gainTrack').textContent = `${track} · ${TRACKS.find(x => x[0] === track)[1]}`;
+  $('gainSet').value = seq().gain[track]; $('gainBy').value = 0; $('gainModal').style.display = 'flex';
+  $('gainBy').focus(); $('gainBy').select();
+}
+$('gainCancel').onclick = () => { $('gainModal').style.display = 'none'; };
+$('gainOk').onclick = () => {
+  $('gainModal').style.display = 'none';
+  const set = parseFloat($('gainSet').value), by = parseFloat($('gainBy').value) || 0, g = seq().gain[gainTrack];
+  setGain(gainTrack, (set !== g ? set : g) + by, 'audio gain');
+};
+for (const id of ['gainSet', 'gainBy']) $(id).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('gainOk').click(); });
+
+// --- export and the exported clips
+function openExport_() {
+  $('exSource').textContent = seq().name; $('exName').value = seq().name + '.mp4';
+  $('exBar').style.display = 'none'; $('exGo').disabled = false; $('exportModal').style.display = 'flex';
+  $('exName').focus(); $('exName').select(); log('export_open', {seq: seq().name});
+}
+$('exCancel').onclick = () => { $('exportModal').style.display = 'none'; log('export_cancel'); };
+$('exName').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') $('exGo').click(); });
+$('exGo').onclick = () => {
+  let name = $('exName').value.trim() || seq().name;
+  if (!/\.(mp4|mov)$/i.test(name)) name += '.mp4';
+  $('exGo').disabled = true; $('exBar').style.display = 'block';
+  const bar = $('exBar').firstChild; bar.style.width = '0';
+  const s = seq(), clips = JSON.parse(JSON.stringify(s.clips)), gain = {...s.gain};
+  let p = 0; const iv = setInterval(() => { p += 10; bar.style.width = p + '%';
+    if (p < 100) return;
+    clearInterval(iv); $('exportModal').style.display = 'none';
+    exports_.push({name, seq: s.name, clips, gain, dur: seqDur(s)});
+    log('export', {name, seq: s.name, duration: seqDur(s)}); toast(`Export complete: ${name}`); render(); }, 120);
+};
+function openExport(e, via) {
+  player = {name: e.name, clips: e.clips, dur: e.dur, t: 0, playing: false, open: true};
+  $('plTitle').textContent = e.name; $('plDur').textContent = tc(e.dur); $('player').style.display = 'flex';
+  paintPlayer(); log('open_export', {name: e.name, via});
+}
+function paintPlayer() {
+  paint($('plCanvas'), player.clips, player.t); $('plTc').textContent = tc(player.t);
+  $('plIcon').innerHTML = player.playing ? '<path d="M6 6h12v12H6z"/>' : '<path d="M8 5v14l11-7z"/>';
+}
+function togglePlayer(via) {
+  if (player.t >= player.dur) player.t = 0;
+  player.playing = !player.playing; paintPlayer(); log(player.playing ? 'play' : 'pause', {target: player.name, s: player.t, via});
+}
+$('plPlay').onclick = () => togglePlayer('button');
+$('plClose').onclick = () => { if (player.playing) togglePlayer('close'); player.open = false; $('player').style.display = 'none'; log('close_export', {name: player.name}); };
+
+// --- keys, as Premiere's defaults
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
+  // a text field keeps its own keys; a slider only its arrows, so Cmd-Z after a slider still undoes
+  if (e.target.tagName === 'INPUT' && (e.target.type !== 'range' || !mod)) return;
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo('key') : undo('key'); }
+  else if (mod && k === 'k') { e.preventDefault(); cutAt(ph(), 'add edit'); }
+  else if (mod && k === 'm') { e.preventDefault(); openExport_(); }
+  else if (mod) return;
+  else if (k === ' ') { e.preventDefault(); togglePlay('key'); }
+  else if (k === 'c') setTool('razor', 'key');
+  else if (k === 'v') setTool('select', 'key');
+  else if (k === 'h') setTool('hand', 'key');
+  else if (k === 'g') openGain();
+  else if (k === 'arrowleft') setPlayhead(ph() - (e.shiftKey ? 5 : 1) / FPS, 'key');
+  else if (k === 'arrowright') setPlayhead(ph() + (e.shiftKey ? 5 : 1) / FPS, 'key');
+  else if (k === 'home') setPlayhead(0, 'key');
+  else if (k === 'end') setPlayhead(seqDur(seq()), 'key');
+  else if (k === 'escape') { closeMenus(); sel = null; render(); }
+});
+let toastT;
+function toast(text) { $('toast').textContent = text; $('toast').style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => $('toast').style.display = 'none', 2500); }
+addEventListener('resize', render);
+render();
+log('start', {source: SRC.name, duration: SRC.dur, fx: FX, gain: {A1: 0, A2: 0, A3: 0}});
+</script>
+</body></html>

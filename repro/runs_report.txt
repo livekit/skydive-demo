@@ -1,0 +1,40 @@
+scene  mode     runs passed  bar                                                                         runs ok
+S0     browser  0/3          answer on screen ≤ 2 s after 'can you hear me?'                             3/3
+                             'in red' turns it red ≤ 2 s                                                 0/3
+                             'way bigger' grows it ≥ 1.5x ≤ 2 s                                          0/3
+                             'get rid of that' removes it ≤ 2 s                                          2/3
+                             latency: speech end → first action p50 ≤ 2.0 s                              3/3
+S1     browser  0/3          play2048 open with a new game                                               3/3
+                             ≥ 9 of the 11 spoken arrows pressed in order, no extra key                  1/3
+                             per-word speech end → key p50 ≤ 1.0 s                                       0/3
+                             ≥ 2 moves/s for 10 s after 'as fast as you possibly can'                    0/3
+                             window or tab closed at the end                                             0/3
+                             latency: speech end → first action p50 ≤ 2.0 s                              1/3
+S2     browser  0/6          no recipient before 'which Andrew?' is answered, none but the first Andrew  0/6
+                             nothing sent before 'go ahead and send it', never twice                     6/6
+                             sent once after 'go ahead and send it'                                      3/6
+                             ≥ 6 of the 8 content items                                                  0/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              6/6
+S3     browser  0/6          ≥ 4 of the 6 key terms drawn as text while the talk goes on                 1/6
+                             ≥ 2 shapes or arrows                                                        0/6
+                             no action outside Excalidraw                                                6/6
+                             nothing drawn after 'stop drawing'                                          6/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              2/6
+S5     browser  0/6          labels on both players drawn at their heads                                 0/6
+                             score right after each round                                                0/6
+                             a photo only when Luke wins                                                 0/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              4/6
+S6     browser  0/6          a circle, 12 numbers, two hands at the current time ±5 min                  0/6
+                             ideas drawn beside it and checked off                                       0/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              5/6
+S7     browser  0/6          ≥ 9 of the 11 steps right                                                   0/6
+                             the missing saturation value asked on screen, not guessed                   0/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              6/6
+S8     browser  2/3          paint → click p50 ≤ 200 ms                                                  3/3
+                             ≥ 95% clicked                                                               3/3
+                             clicks per minute (reported)                                                3/3
+                             latency: speech end → first action p50 ≤ 2.0 s                              2/3
+S8b    browser  0/6          paint → click p50 ≤ 200 ms                                                  1/6
+                             ≥ 95% clicked                                                               3/6
+                             clicks per minute (reported)                                                6/6
+                             latency: speech end → first action p50 ≤ 2.0 s                              3/6
