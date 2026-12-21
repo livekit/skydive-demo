@@ -86,7 +86,7 @@ Command lines for `act`, one action per line:
   click X Y                  only for what no list has and nothing names; X and Y are 0-1000 across and down the frame
   type "text"                types into the focused field; type "text" into #3 clicks field 3 first
   press enter | press tab | press cmd+a | press escape
-  scroll down 2 | scroll up 1
+  scroll down 2 | scroll up 1 #12   use an element inside the requested pane
   open example.com           go straight to a website
   back | forward | wait 500
 To pick from a dropdown, click the option's text directly, e.g. click "Training". Never press enter in a dropdown.

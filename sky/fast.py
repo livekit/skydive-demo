@@ -78,7 +78,8 @@ MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The com
                        "Under the screenshot is a list of the elements on it, one per line: #id, role, name (none for an icon), "
                        "and its middle X,Y; focused marks the one with the cursor. A line such as in dialog \"New Message\": "
                        "starts the elements inside that dialog.\nReply with exactly one command and nothing else. The commands, with examples:\n"
-                       "click #12            click element 12 of the list: the best way to click anything listed\n"
+                        "click #12            click element 12 of the list: the best way to click anything listed\n"
+                        "scroll down 1 #12    scroll over an element inside the requested pane\n"
                        'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
 READ = ("You name what is in the middle of a small piece of a computer screen: the button or icon there, in one to "
@@ -131,7 +132,7 @@ _REF = re.compile(r'(click|double)\s+(?:on\s+)?(?:element\s+)?#(\d+)(?:\s+"([^"]
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
-_WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)', re.IGNORECASE)
+_WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)(?:\s+(\d+(?:\.\d+)?))?(?:\s+(#\d+))?', re.IGNORECASE)
 _CLICK = re.compile(r"(click|double)[\s(:]*(?:at\s+)?\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?"
                     r"(\d+(?:\.\d+)?)", re.IGNORECASE)
 

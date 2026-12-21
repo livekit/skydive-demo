@@ -24,6 +24,7 @@ listings: list[str] = []  # the element list each model call was shown
     ('type "Ada" into "Full name"', 'click "Full name"\ntype "Ada"'),
     ("click 0.5, 0.3", "click 500 300"),
     ("click #12", "click #12"),
+    ("scroll up 2 #12", "scroll up 2 #12"),
     ('click on #7 "trash can" to delete it', 'click #7 "trash can"'),
     ('type "Ada" into #3', 'click #3\ntype "Ada"'),
 ])

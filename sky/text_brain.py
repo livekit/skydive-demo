@@ -68,7 +68,7 @@ Answer with one JSON decision:
     click "label"        a button, link or field by its text
     type "text"          into the focused field; type "text" into #3 clicks field 3 first. In a form, type into each field by its #id: a tab can take a suggestion instead of moving on
     press enter | press tab | press escape
-    scroll down 2 | scroll up 1
+    scroll down 2 | scroll up 1 #12   for a named pane use an element inside it
     open example.com     a website, in the current tab
     back | forward
 {desktop}  Pick a dropdown option by clicking its text. An element listed with no name is an icon: click it by what it looks like, e.g. click "the scissors icon" (the computer finds it by sight), never by its number.
