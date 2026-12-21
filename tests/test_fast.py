@@ -400,7 +400,7 @@ def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch
 
         async def send(lines, frame_ts):
             sent.append((time.time() - t0, lines))
-            asyncio.get_running_loop().call_later(0.08, lambda: ex.offer("B", time.time()))
+            asyncio.get_running_loop().call_later(0.035, lambda: ex.offer("B", time.time()))
             return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0},
                     "at": [100, 100]}
         ex.send, ex.http = send, object()
@@ -410,7 +410,7 @@ def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch
         ex.stop()
         await task
     asyncio.run(main())
-    assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.3, sent
+    assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.13, sent
 
 
 def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):

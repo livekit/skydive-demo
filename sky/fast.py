@@ -457,14 +457,16 @@ class FastExecutor:
                     return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
-                cells, near = _grow(np.abs(th - decided_on) > MOVED), _near(landed, th.shape)
+                diff = np.abs(th - decided_on)
+                cells, near = _grow(diff > MOVED), _near(landed, th.shape)
                 if last:
                     recent.append(f'{"a click" if last.startswith("click") else last} → '
                                   + ("the screen changed" if cells.any() else "nothing changed"))
                     last = None
                 own = ({"cells": cells & near, "near": near, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
                        if cells.mean() <= 0.1 else None)  # else a new page
-                if own:
+                # A jump outside the click's footprint is already the next target (S8b).
+                if own and not (diff[~near] > CHANGED).any():
                     # What is new here is the click's own doing: asked about it, the model clicked its
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
                     # the next change is measured from; a missed target gets a look at the next frame, or at
@@ -585,8 +587,9 @@ class FastExecutor:
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.
             # A command that loaded a page says when the new page went on screen.
+            settle = 1 / 60 if repeat and landed else SETTLE_S
             after = self._settled = (out.get("shown_ts")
-                                     or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
+                                     or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + settle)
         return f"gave up after {max_steps} commands: " + "; ".join(history)
 
     async def locate(self, what: str) -> tuple[float, float, str, float] | None:
