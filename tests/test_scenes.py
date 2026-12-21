@@ -211,6 +211,17 @@ def test_wait_until_is_today_utc():
     assert sc.deadline(None) is None
 
 
+def test_eval_rejudges_an_old_failure_separately_from_latency(tmp_path):
+    d = tmp_path / "game"
+    d.mkdir()
+    (d / "verdict.json").write_text(json.dumps(dict(scene="E2", mode="browser", ok=False)))
+    log = [dict(key=k, t=4 + i / 3) for i, k in enumerate(["ArrowDown", "ArrowLeft"] * 45)]
+    (d / "page_state.json").write_text(json.dumps(dict(log=log, extra=dict(score=408))))
+    (d / "script.json").write_text(json.dumps(dict(lines=[dict(start=0, end=1, text="Play")])))
+    (d / "client.jsonl").write_text("".join(json.dumps(e) + "\n" for e in act("a", 3.9, 4.0)))
+    assert sc.evaluate(tmp_path)["all"] == dict(passed=1, runs=1, timed_requests=1, first_action_p50_s=3)
+
+
 def test_report_over_run_folders(tmp_path):
     def run(name, v):
         (tmp_path / name).mkdir()

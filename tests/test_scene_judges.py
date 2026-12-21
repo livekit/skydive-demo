@@ -27,6 +27,26 @@ def cap(t, text, **style):
     return {"kind": "caption", "ts": t, "text": text, "size": 15, **style}
 
 
+def test_e1_draft_must_not_be_sent():
+    draft = dict(to=[{"email": "neil@example.com"}], subject="Good morning", composing=True,
+                 body_text="Hello, this is from Skydive.")
+    log = [{"kind": "compose_open"}]
+    def passed():
+        return all(b["ok"] for b in judge("E1", {"state": draft}, log, [act(2)], [u(0, "Write")])["bars"].values())
+    assert passed()
+    log.append({"kind": "send"})
+    assert not passed()
+
+
+def test_e2_speed_alone_is_not_progress():
+    log = [{"key": "ArrowDown", "t": 2 + i / 3} for i in range(90)]
+    def passed(score):
+        return all(b["ok"] for b in judge("E2", {"extra": {"score": score}}, log, [act(2)], [u(0, "Play")])["bars"].values())
+    assert not passed(400)
+    log[-1]["key"] = "ArrowLeft"
+    assert passed(400) and not passed(0)
+
+
 def mark(t, id, type="text", **kw):
     return {"kind": "mark_shown", "ts": t, "id": id, "type": type, **kw}
 

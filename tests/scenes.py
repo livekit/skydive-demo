@@ -773,6 +773,36 @@ def dry(plan: list[tuple[Scene, str]], out: Path, port: int) -> None:
             print(f"   assumed: {a}")
 
 
+def evaluate(root: Path) -> dict:
+    """Rejudge saved runs, separating task success from the common first-action budget."""
+    from tests.scene_judges import LATENCY
+
+    groups = {"all": []}
+    for path in sorted(root.glob("*/verdict.json")):
+        v = json.loads(path.read_text())
+        scene = v["scene"]
+        if scene not in SCENES:
+            continue
+        d = path.parent
+        ok, times = False, []
+        if not v.get("error"):
+            state = json.loads((d / "page_state.json").read_text())
+            speech = json.loads((d / "script.json").read_text())["lines"]
+            bars = judge(scene, {**state, "mode": v["mode"]}, state.get("log") or [], load(d / "client.jsonl"), speech)["bars"]
+            latency = bars.pop(LATENCY, None)
+            if latency:
+                times = [r["s"] for r in latency["value"]["requests"] if r["s"] is not None]
+            ok = bool(bars) and all(b["ok"] for b in bars.values())
+        groups.setdefault(f'{scene}/{v["mode"]}', []).append((ok, times))
+        groups["all"].append((ok, times))
+    result = {}
+    for name, runs in groups.items():
+        times = [t for _, ts in runs for t in ts]
+        result[name] = {"passed": sum(ok for ok, _ in runs), "runs": len(runs), "timed_requests": len(times),
+                        "first_action_p50_s": statistics.median(times) if times else None}
+    return result
+
+
 def report(root: Path) -> str:
     runs: dict[tuple[str, str], list[dict]] = {}
     for p in sorted(root.glob("*/verdict.json")):
@@ -807,7 +837,11 @@ async def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=8796, help="the voice page's port")
     ap.add_argument("--dry", action="store_true", help="build every scene's WAV and print what a run would start")
     ap.add_argument("--report", metavar="DIR")
+    ap.add_argument("--eval", metavar="DIR", help="score saved task outcomes and first-action latency offline")
     args = ap.parse_args(argv)
+    if args.eval:
+        print(json.dumps(evaluate(ROOT / args.eval), indent=2))
+        return
     if args.report:
         print(report(ROOT / args.report))
         return
