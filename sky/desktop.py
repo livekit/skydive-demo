@@ -416,7 +416,9 @@ def list_elements(nodes, window: tuple) -> list[dict]:
         frame = node.get("frame")
         if not listed(node) or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
             continue
-        it = {**describe(node), "box": frame, "node": node.get("el"), **({"group": node["group"]} if node.get("group") else {})}
+        it = {**describe(node), "box": frame, "node": node.get("el"), **({"group": node["group"]} if node.get("group") else {}),
+              **({"multiline": True} if node.get("role") == "AXTextArea" else {}),
+              **({"value": node["value"]} if node.get("role") in EDITABLE and node.get("value") else {})}
         if not any(_contains(o["box"], center(frame)) and (not it["name"] or o["name"] == it["name"]) for o in out):
             out.append(it)
     return out

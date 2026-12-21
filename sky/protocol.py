@@ -136,6 +136,7 @@ def parse_line(line: str) -> Command:
     if verb == "press":
         if not args:
             raise ValueError("press needs a key")
+        args = [a for a in args if a != "+"]  # "press command + z": 5 undos failed on the lone "+" (Roy, 12-21)
         # Both models also write a key as words ("arrow left", "left arrow", "page down"): one key, not "arrow"
         # with a stray word, which the gate took for an unknown shortcut (S1, 12-20).
         words = " ".join(args).lower()

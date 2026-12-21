@@ -465,6 +465,9 @@ ELEMENTS_JS = "() => {" + GATE_JS + """
     const d = e.closest('dialog,[role=dialog],[role=alertdialog]');
     if (d) it.group = (d.getAttribute('aria-label') || (d.querySelector('h1,h2,h3,[role=heading]') || {}).textContent || 'dialog').trim().slice(0, 50);
     if (e === document.activeElement) it.focused = true;
+    if (e.tagName === 'TEXTAREA' || e.isContentEditable) it.multiline = true;
+    const v = e.isContentEditable ? e.innerText : e.tagName === 'TEXTAREA' || e.tagName === 'INPUT' && e.type !== 'password' ? e.value : '';
+    if (v && v.trim()) it.value = v;
     let a = up(e); while (a && !kept.has(a)) a = up(a);
     if (a && kept.get(a).name === it.name && kept.get(a).role === 'clickable') kept.delete(a);  // the link in it is what it is
     else if (a && (kept.get(a).name === it.name || (!it.name && kept.get(a).role !== 'clickable'))) continue;

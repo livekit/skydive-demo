@@ -519,10 +519,18 @@ class Controller:
                     + ". Go on with the user's request, or tell them in a few words that it is done." + await self.on_screen())
         self.session.generate_reply(instructions=news)
 
+    def drop_pending(self, p: dict, **why) -> None:
+        """Forgets the held step and takes its amber box off the screen: left there, it read as Sky still waiting (Roy, 12-21)."""
+        self.pending = None
+        self.log("ok_dropped", ok_id=p["ok_id"], **why)
+        asyncio.create_task(self.show([], ["held", "held_label"]))
+
     async def _answer(self, p: dict) -> None:
         """Once the user has said all of it: a plain yes runs the held-back step, a no drops it, and
         anything else (a question, "hold on", "later") gets the question once more."""
         while self.pending is p and not self.heard_all(MID_ASK_S if p.get("mid") else ANSWER_QUIET_S):
+            if p["heard"] and not PLAIN_YES.match(grammar.normalize(p["heard"])):
+                break  # no yes in their first words: the rest is a new request, not more answer (Roy, 12-21: 14 s held)
             await asyncio.sleep(0.05)
         if self.pending is not p:
             return  # a stop, or a new refusal
@@ -531,8 +539,7 @@ class Controller:
         if "?" in said or not plain_yes(heard, p["ask"]):
             # Anything but a plain yes drops the held step and is a new request (Roy, 12-21: once held, Sky kept
             # asking the same question and would not do what he said next). Nothing held ever runs without a yes.
-            self.pending = None
-            self.log("ok_dropped", ok_id=p["ok_id"], heard=said)
+            self.drop_pending(p, heard=said)
             return
         self.pending, p["ran"] = None, True
         self.log("ok_yes", ok_id=p["ok_id"], lines=p["lines"], heard=p["heard"])
@@ -713,8 +720,7 @@ class Controller:
                     asyncio.create_task(self._answer(p))
                 p["heard"] = (p["heard"] + " " + text).strip()
             else:
-                self.pending = None  # they spoke before being asked: that is no answer
-                self.log("ok_dropped", ok_id=p["ok_id"], heard=text)
+                self.drop_pending(p, heard=text)  # they spoke before being asked: that is no answer
         # An interim that already ends a sentence ("Scroll down.") comes ~200 ms before the
         # final. If the final turns out longer, the extra scroll is harmless, and the model's
         # own action is not swallowed because instant_confirmed stays False.

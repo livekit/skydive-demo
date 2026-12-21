@@ -30,6 +30,7 @@ def test_parse_lines():
     assert parse_line("open wikipedia.org").target == "https://wikipedia.org"
     assert parse_line("scroll down 2").amount == 2
     assert parse_line("press cmd+a").text == "cmd+a"
+    assert parse_line("press command + z").text == "command+z"  # 5 undos failed on the lone "+" (Roy, 12-21)
 
 
 def test_stop_in_everyday_words():

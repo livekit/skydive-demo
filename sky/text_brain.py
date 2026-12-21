@@ -112,6 +112,7 @@ DRAG_LINES = """    double "Videos"      a double click: opens a file or folder
     drag #12 600 700     element 12 to a point
 """
 DESKTOP_LINES = DRAG_LINES + """    launch "QuickTime Player"  starts an app by its name or brings it to the front
+    press cmd+z          undo; on this Mac every shortcut is cmd, never ctrl
 """
 
 
@@ -125,7 +126,7 @@ def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed:
     user = (f'The user, {"done speaking" if complete else "still speaking"}: "{heard}"' if heard
             else "The user says nothing new.")
     return "\n".join(["Timeline, oldest first:", *(timeline or ["- nothing yet"]), "", f"Now: {status}",
-                      'On the screen (click #id; focused has the cursor; a line in dialog "name": starts what is in that dialog):', listed or "(nothing listed: answer look to see the screen)", user]
+                      'On the screen (click #id; focused has the cursor; holds "..." is a field\'s text; a line in dialog "name": starts what is in that dialog):', listed or "(nothing listed: answer look to see the screen)", user]
                      + (["The screenshot:"] if image else []))
 
 
@@ -622,8 +623,7 @@ class TextBrain:
             if (p := c.pending) and snap.heard and snap.at > p["at"]:
                 # Words after the question are more of the request: the held step was decided before them (verify8
                 # v8okay: "Okay." then the email and the track); the new plan reaches it again.
-                c.pending = None
-                self.log("ok_dropped", ok_id=p["ok_id"], heard=snap.heard, why="more of the request")
+                c.drop_pending(p, heard=snap.heard, why="more of the request")
             if (kept := unasked(d, self._recent_words(snap.heard), snap.listed)) != d:
                 self.log("brain_unasked", step=kind, decided=d, kept=kept)
             if kept and kind == "do" and not kept.get("until_stopped") and (lines := one_step(kept["goal"])):

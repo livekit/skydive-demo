@@ -334,3 +334,21 @@ def test_gemini_resending_the_step_with_do_keeps_the_yes(ctrl, quick):
         return before, during
     before, during = asyncio.run(main())
     assert "Should I" in before and during.startswith("It ran on the user's yes") and len(resent(comp)) == 1
+
+
+def test_first_words_that_are_no_yes_drop_the_held_step_while_the_user_still_talks(ctrl, quick):
+    # Roy (12-21): "No. No. No." and 14 s more talk; the question and its amber box stayed up, and nothing ran till he stopped.
+    comp = wire(ctrl)
+
+    async def main():
+        await ctrl.act(SUBMIT)
+        ctrl.on_state("speaking")
+        await real_sleep(0.01)
+        ctrl.on_voice(True, time.time())  # and goes on talking
+        await real_sleep(0.01)
+        ctrl.final_at = time.time()
+        await ctrl.on_transcript("No. No. No.", final=True)
+        await real_sleep(0.1)
+        return ctrl.pending
+    assert asyncio.run(main()) is None and not resent(comp)
+    assert any(p.get("clear") == ["held", "held_label"] for p in comp.payloads)
