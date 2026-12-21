@@ -201,9 +201,13 @@ def drop_risk(chain: list[dict]) -> str | None:
 
 
 def is_search_field(chain: list[dict]) -> bool:
+    """Where Enter searches or opens a page: a search field, or a browser's address bar (a field in a toolbar named for
+    an address or a search: Chrome's "Address and search bar", which held every search for a yes, Roy 12-21)."""
     f = chain[0]
     return (f.get("role") == "AXSearchField" or f.get("subrole") == "AXSearchField"
-            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:])))
+            or (f.get("role") in EDITABLE and any(n.get("subrole") == "AXLandmarkSearch" for n in chain[1:]))
+            or (f.get("role") in EDITABLE and any(n.get("role") == "AXToolbar" for n in chain[1:])
+                and any(re.search(r"\b(address|search)\b", t, re.I) for t in node_labels(f))))
 
 
 def _focus_label(chain: list[dict]) -> str:
