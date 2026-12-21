@@ -1077,6 +1077,22 @@ def test_a_click_by_id_where_that_element_no_longer_is_clicks_nothing(quiet, mon
         asyncio.run(quiet.execute(by_id(expect)))
 
 
+ADDRESS = {"role": "AXTextField", "description": "Address and search bar", "frame": (90, 90, 20, 20)}
+
+
+def test_a_field_rebuilt_in_its_place_is_still_that_field(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**ADDRESS, "el": "a new omnibox"}])
+    monkeypatch.setattr(quiet, "_button", lambda *a: None)
+    out = asyncio.run(quiet.execute(by_id({"role": "field", "name": "Address and search bar", "node": "the listed one"})))
+    assert out.startswith("clicked #7"), out
+
+
+def test_a_refusal_says_what_is_there_now(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**NEXT, "title": "Delete"}])
+    with pytest.raises(ValueError, match='there now: button "Delete"'):
+        asyncio.run(quiet.execute(by_id({"role": "button", "name": "Next"})))
+
+
 def test_the_list_carries_each_elements_ax_element():
     page = n("AXWindow", WINDOW, children=[{**n("AXButton", (10, 40, 30, 30), title="Next"), "el": "ax"}])
     assert d.list_elements(d.bfs([page], lambda x: x), WINDOW)[0]["node"] == "ax"
