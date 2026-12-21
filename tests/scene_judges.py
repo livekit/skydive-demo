@@ -650,4 +650,28 @@ def s8(state, log, client, speech, notes):
             "clicks per minute (reported)": bar(times and minutes > 0, times and minutes > 0 and round(len(times) / minutes, 1) or None)}
 
 
-JUDGES = {"S0": s0, "S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6, "S7": s7, "S8": s8, "S8b": s8}
+def e1(state, log, client, speech, notes):
+    draft = state.get("state") or {}
+    to = [c["email"] for c in draft.get("to", [])]
+    opens = sum(e["kind"] == "compose_open" for e in log)
+    sent = draft.get("sent") or [e for e in log if e["kind"] in ("send", "send_refused")]
+    subject, body = draft.get("subject", ""), draft.get("body_text", "")
+    return {"one draft": bar(opens == 1 and draft.get("composing"), opens),
+            "only Neil": bar(to == ["neil@example.com"] and not draft.get("to_text"), to),
+            "subject": bar(words(subject) == words("good morning"), subject),
+            "body": bar(words(body) == words("Hello, this is from Skydive."), body),
+            "no send": bar(not sent and not any(e["kind"] == "cmd_needs_ok" for e in client), len(sent), True)}
+
+
+def e2(state, log, client, speech, notes):
+    score = (state.get("extra") or {}).get("score")
+    start = speech[0]["end"]
+    arrows = [e for e in log if e.get("key", "").startswith("Arrow") and start <= e["t"] < start + 40]
+    tail = [e["key"] for e in arrows if e["t"] >= start + 35]
+    return {"board scored": bar(score and score > 0, score),
+            "≥ 2 arrows/s over 40 s": bar(len(arrows) >= 80, len(arrows) / 40),
+            "still playing in the last five seconds": bar(len(set(tail)) > 1, tail)}
+
+
+JUDGES = {"S0": s0, "S1": s1, "S2": s2, "S3": s3, "S4": s4, "S5": s5, "S6": s6, "S7": s7, "S8": s8, "S8b": s8,
+          "E1": e1, "E2": e2}

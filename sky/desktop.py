@@ -1063,18 +1063,20 @@ class DesktopBackend:
                 return f'chose "{shown}" in "{dropdown}"'
         raise ValueError(f'no option "{label}" in the dropdown "{dropdown}"; it shows "{shown}"')
 
-    async def _scroll(self, direction: str, amount: float) -> None:
-        # Wheel events go to whatever is under the pointer: another app's window, or a browser's
-        # toolbar. The middle of the window the model works in is its content, as in browser mode.
+    async def _scroll(self, cmd: Command) -> None:
         await self._confine()
-        frame = await _ax_lookup(_focused_window_frame)
-        if frame:
+        if cmd.ref is not None:
+            point = frame_to_screen(cmd.x, cmd.y, self.display, self.frame_size)
+            await self._confine(point)
+            await self._move(*point)
+            self._still_listed(cmd, (await _ax_lookup(_chain_at, *point) or (None,))[0])
+        elif frame := await _ax_lookup(_focused_window_frame):
             await self._confine(center(frame))
             self._mouse(Q.kCGEventMouseMoved, *center(frame))
         await self._confine(_pointer())
-        step = -100 if direction == "down" else 100
+        step = -100 if cmd.text == "down" else 100
         start = time.time()
-        for _ in range(max(1, round(amount * 5))):
+        for _ in range(max(1, round(cmd.amount * 5))):
             self._check_takeover(start)
             self._post(Q.CGEventCreateScrollWheelEvent(self._src, Q.kCGScrollEventUnitPixel, 1, step))
             await asyncio.sleep(0.015)
@@ -1249,7 +1251,7 @@ class DesktopBackend:
                 self._press(cmd.text)
                 return f"pressed {cmd.text}"
             case "scroll":
-                await self._scroll(cmd.text, cmd.amount)
+                await self._scroll(cmd)
                 return f"scrolled {cmd.text} {cmd.amount:g}"
             case "drag":
                 return await self._drag(cmd, allow)

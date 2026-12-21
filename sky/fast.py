@@ -78,7 +78,8 @@ MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The com
                        "Under the screenshot is a list of the elements on it, one per line: #id, role, name (none for an icon), "
                        "and its middle X,Y; focused marks the one with the cursor. A line such as in dialog \"New Message\": "
                        "starts the elements inside that dialog.\nReply with exactly one command and nothing else. The commands, with examples:\n"
-                       "click #12            click element 12 of the list: the best way to click anything listed\n"
+                        "click #12            click element 12 of the list: the best way to click anything listed\n"
+                        "scroll down 1 #12    scroll over an element inside the requested pane\n"
                        'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
 READ = ("You name what is in the middle of a small piece of a computer screen: the button or icon there, in one to "
@@ -131,7 +132,7 @@ _REF = re.compile(r'(click|double)\s+(?:on\s+)?(?:element\s+)?#(\d+)(?:\s+"([^"]
 _QUOTED = re.compile(r'(click|double|type)\s+(?:on\s+|at\s+)?(?:the\s+)?"([^"]+)"(.*)', re.IGNORECASE)
 _INTO = re.compile(r'\s*(?:into|in)\s+(?:the\s+)?"?([^"]+?)"?(?:\s+(?:field|box|input))?[\s.]*$', re.IGNORECASE)
 _OPEN = re.compile(r'open\s+"?((?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/[^\s"]*)?)"?', re.IGNORECASE)
-_WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)', re.IGNORECASE)
+_WORDS = re.compile(r'(press)\s+"?([\w+]+)|(scroll)\s+(up|down)(?:\s+(\d+(?:\.\d+)?))?(?:\s+(#\d+))?', re.IGNORECASE)
 _CLICK = re.compile(r"(click|double)[\s(:]*(?:at\s+)?\(?\s*(?:x\s*[=:]?\s*)?(\d+(?:\.\d+)?)[\s,]+(?:y\s*[=:]?\s*)?"
                     r"(\d+(?:\.\d+)?)", re.IGNORECASE)
 
@@ -457,14 +458,19 @@ class FastExecutor:
                     return f"stopped: no new screen frame for {FRAME_WAIT_S:.0f} s"
             got = time.time()
             if repeat and decided_on is not None and th.shape == decided_on.shape:  # the first frame after a click
-                cells, near = _grow(np.abs(th - decided_on) > MOVED), _near(landed, th.shape)
-                if last:
-                    recent.append(f'{"a click" if last.startswith("click") else last} → '
-                                  + ("the screen changed" if cells.any() else "nothing changed"))
-                    last = None
+                diff = np.abs(th - decided_on)
+                cells, near = _grow(diff > MOVED), _near(landed, th.shape)
+                key = last.startswith("press ")
+                if key and not cells.any() and ts < self._settled:
+                    after = ts
+                    continue
+                recent.append(f'{"a click" if last.startswith("click") else last} → '
+                              + ("the screen changed" if cells.any() else "nothing changed"))
+                last = None
                 own = ({"cells": cells & near, "near": near, "t0": ts, "ref": decided_on, "after": th}  # after: the screen once it showed
-                       if cells.mean() <= 0.1 else None)  # else a new page
-                if own:
+                       if not key and cells.mean() <= 0.1 else None)
+                # A jump outside the click's footprint is already the next target (S8b).
+                if own and not (diff[~near] > CHANGED).any():
                     # What is new here is the click's own doing: asked about it, the model clicked its
                     # ring or a target already gone (T7s: 1 misclick in ~30 targets). This frame is what
                     # the next change is measured from; a missed target gets a look at the next frame, or at
@@ -585,8 +591,11 @@ class FastExecutor:
             # Only a frame captured after the command finished, and painted, can show what it did;
             # one from the gap before the repaint still shows the old screen and invites a repeat.
             # A command that loaded a page says when the new page went on screen.
+            settle = 1 / 60 if repeat and landed else SETTLE_S
             after = self._settled = (out.get("shown_ts")
-                                     or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + SETTLE_S)
+                                     or ready + (t["ready_to_start_ms"] + t["execution_ms"]) / 1000 + settle)
+            if repeat and last.startswith("press ") and not out.get("shown_ts"):
+                after -= settle
         return f"gave up after {max_steps} commands: " + "; ".join(history)
 
     async def locate(self, what: str) -> tuple[float, float, str, float] | None:

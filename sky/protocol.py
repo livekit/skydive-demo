@@ -49,7 +49,7 @@ Computer -> everyone, data topic `computer.events`: {"type": "user_input"|"stop"
 
 Command lines (one action each):
     click #ID | click "label" | click X Y          type "text"          press KEY[+KEY]
-    scroll up|down [N]                 open URL              back | forward
+    scroll up|down [N] [#ID]           open URL              back | forward
     wait MS               drag X1 Y1 X2 Y2 | drag #ID X Y                     launch "App Name"
 X Y are 0-1000 across and down the frame the model sees; the client maps them to frame
 pixels before a backend sees them. A click by #ID clicks the middle of that listed element, as a
@@ -149,11 +149,12 @@ def parse_line(line: str) -> Command:
             return Command(verb, text="+".join(a.strip("+") for a in args))
         return Command(verb, text=args[0])
     if verb == "scroll":
+        ref = int(args.pop()[1:]) if args and re.fullmatch(r"#\d+", args[-1]) else None
         direction = (args[0].lower() if args else "down")
-        if direction not in ("up", "down"):
-            raise ValueError("scroll up|down [N]")
+        if direction not in ("up", "down") or len(args) > 2:
+            raise ValueError("scroll up|down [N] [#ID]")
         n = float(args[1]) if len(args) > 1 else 1.0
-        return Command(verb, text=direction, amount=n)
+        return Command(verb, text=direction, amount=n, ref=ref)
     if verb == "open":
         if not args:
             raise ValueError("open needs a URL")

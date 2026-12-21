@@ -1015,8 +1015,12 @@ class BrowserBackend:
             await p.keyboard.press(chord)
             return f"pressed {chord}"
         if cmd.verb == "scroll":
-            await self._move(W // 2, H // 2)
-            self._expect("wheel", (W // 2, H // 2))
+            x, y = (round(cmd.x), round(cmd.y - BAR)) if cmd.ref is not None else (W // 2, H // 2)
+            await self._move(x, y)
+            if cmd.expect:
+                since = cmd.frame_ts - SHIFT_MARGIN_S if cmd.frame_ts else None
+                self._still_there(await self._hit(x, y, since), cmd, x, y, since)
+            self._expect("wheel", (x, y))
             await p.mouse.wheel(0, (1 if cmd.text == "down" else -1) * 500 * cmd.amount)
             return f"scrolled {cmd.text} {cmd.amount:g}"
         if cmd.verb == "open":

@@ -663,6 +663,22 @@ def lookups(monkeypatch, at=None, focus=None, off=None, page=False):
     monkeypatch.setattr(d, "_ax_lookup", fake)
 
 
+def test_scroll_at_listed_element_checks_it_before_posting(quiet, monkeypatch):
+    node = dict(BUTTON, title="Inbox", frame=(70, 90, 20, 20))
+    lookups(monkeypatch, at=[node])
+    cmd = parse_line("scroll up 0.2 #12")
+    cmd.x, cmd.y, cmd.expect = 80, 100, d.describe(node)
+    posted = []
+    monkeypatch.setattr(d, "_pointer", lambda: quiet.moved)
+    monkeypatch.setattr(quiet, "_post", posted.append)
+    asyncio.run(quiet.execute(cmd))
+    assert quiet.moved == (80, 100) and len(posted) == 1
+    node["title"] = "Other"
+    with pytest.raises(ValueError, match="no longer there"):
+        asyncio.run(quiet.execute(cmd))
+    assert len(posted) == 1
+
+
 def test_click_where_accessibility_fails_needs_ok(quiet, monkeypatch):
     lookups(monkeypatch, at=None)
     with pytest.raises(NeedsOK, match="cannot tell what is there"):

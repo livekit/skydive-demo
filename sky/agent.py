@@ -86,7 +86,7 @@ Command lines for `act`, one action per line:
   click X Y                  only for what no list has and nothing names; X and Y are 0-1000 across and down the frame
   type "text"                types into the focused field; type "text" into #3 clicks field 3 first
   press enter | press tab | press cmd+a | press escape
-  scroll down 2 | scroll up 1
+  scroll down 2 | scroll up 1 #12   use an element inside the requested pane
   open example.com           go straight to a website
   back | forward | wait 500
 To pick from a dropdown, click the option's text directly, e.g. click "Training". Never press enter in a dropdown.
@@ -284,6 +284,19 @@ class Controller:
                             "heard": "", "tries": 0}
             self.log("ok_pending", ok_id=self.pending["ok_id"], ask=self.pending["ask"])
         return out
+
+    mic: rtc.Track | None = None
+    listener: asyncio.Task | None = None
+
+    def listen(self, track: rtc.Track | None) -> None:
+        if self.mic is track and self.listener and not self.listener.done():
+            return
+        self.log("mic_change", old=self.mic and self.mic.sid, new=track and track.sid)
+        if self.listener:
+            self.listener.cancel()
+            self.on_voice(False, time.time())
+        self.mic = track
+        self.listener = asyncio.create_task(_instant_stt(self, track)) if track else None
 
     def on_voice(self, loud: bool, at: float) -> None:
         """The user's mic went loud or quiet (by level, or by Silero on audio too noisy for that)."""
@@ -807,14 +820,14 @@ class Sky(Agent):
 
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
-    stream = dg.stream()
-    vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
+    detector = await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)
     eot = None
     if ctrl.turn_detector:
         try:
             eot = await asyncio.to_thread(TurnDetector)
         except Exception as e:  # without it the fast path waits for keys only; the agent must still hear
             ctrl.log("eot_failed", error=repr(e))
+    stream, vad = dg.stream(), detector.stream()
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."
@@ -853,9 +866,11 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     async def turn_ended(at: float) -> None:
         for wait in (0.0, RECHECK_S):
             await asyncio.sleep(wait)
-            if ctrl.talking or ctrl.speech_onset > at:
+            if ctrl.mic is not track or ctrl.talking or ctrl.speech_onset > at:
                 return
             ended, p, ms = await eot.check()
+            if ctrl.mic is not track:
+                return
             ctrl.on_turn(ended, p, ms, at)
             if ended:
                 return
@@ -898,6 +913,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     finally:
         task.cancel()
         vad_task.cancel()
+        await asyncio.gather(task, vad_task, return_exceptions=True)
+        await asyncio.gather(audio.aclose(), vad.aclose(), stream.aclose())
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -925,9 +942,14 @@ async def entrypoint(ctx: JobContext) -> None:
                 fast.points = p.attributes.get("backend") == "desktop"
             asyncio.create_task(_read_screen(track, pump, ctrl))
         if p.identity == voice_from and pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
-            asyncio.create_task(_instant_stt(ctrl, track))
+            ctrl.listen(track)
+
+    def on_unsubscribe(track, pub, p) -> None:
+        if track is ctrl.mic:
+            ctrl.listen(None)
 
     ctx.room.on("track_subscribed", on_track)
+    ctx.room.on("track_unsubscribed", on_unsubscribe)
 
     def on_data(pkt: rtc.DataPacket) -> None:
         if pkt.topic != TOPIC_EVENTS:

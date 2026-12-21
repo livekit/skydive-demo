@@ -113,6 +113,16 @@ def test_an_element_alone_of_its_role_and_name_is_marked_unique(h):
     assert sent[0]["unique"] is True
 
 
+def test_scroll_over_a_sidebar_element_moves_only_that_pane(h):
+    h.load("page", """<div id="side" style="width:180px;height:200px;overflow:auto">
+      <button>Inbox</button><div style="height:1800px"></div></div><div style="height:2000px"></div>""")
+    line = f"scroll down #{ids(h)['Inbox']}"
+    assert h.act([line])["status"] == "ok"
+    h.run(h.page.wait_for_function("side.scrollTop > 0", timeout=1500))
+    assert h.run(h.page.evaluate("scrollY")) == 0
+    assert h.act([line])["status"] == "error"
+
+
 def test_click_by_id_clicks_that_element(h):
     h.load("page", PAGE)
     r = h.act([f"click #{ids(h)['Alpha']}"])

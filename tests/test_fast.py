@@ -24,6 +24,7 @@ listings: list[str] = []  # the element list each model call was shown
     ('type "Ada" into "Full name"', 'click "Full name"\ntype "Ada"'),
     ("click 0.5, 0.3", "click 500 300"),
     ("click #12", "click #12"),
+    ("scroll up 2 #12", "scroll up 2 #12"),
     ('click on #7 "trash can" to delete it', 'click #7 "trash can"'),
     ('type "Ada" into #3', 'click #3\ntype "Ada"'),
 ])
@@ -179,6 +180,17 @@ def test_animation_does_not_keep_the_model_busy(monkeypatch):
     out, sent = run(monkeypatch, ["wait", "wait", "wait", "click 1 1"], [], repeat=False, thumb=thumb)
     assert sent == [["click 1 1"]] and 0.3 <= calls[3] - t0 < 0.45
 
+
+
+def test_repeated_keys_use_the_first_repaint_and_keep_four_effects(monkeypatch):
+    def board(frame):
+        th = np.zeros((50, 80))
+        th[10, 10] = len(calls) * 30
+        return th
+
+    run(monkeypatch, ["press left"] * 5 + ["press down"], ["ok"] * 5 + ["nack"], True, thumb=board)
+    assert histories[-1] == ["press left → the screen changed"] * 4
+    assert calls[-1] - calls[0] < 0.3
 
 
 def test_repeating_goal_remembers_its_steps_and_their_effect_but_no_points(monkeypatch):
@@ -400,7 +412,7 @@ def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch
 
         async def send(lines, frame_ts):
             sent.append((time.time() - t0, lines))
-            asyncio.get_running_loop().call_later(0.08, lambda: ex.offer("B", time.time()))
+            asyncio.get_running_loop().call_later(0.035, lambda: ex.offer("B", time.time()))
             return {"status": "ok", "results": ["did it"], "timing": {"ready_to_start_ms": 0, "execution_ms": 0},
                     "at": [100, 100]}
         ex.send, ex.http = send, object()
@@ -410,7 +422,7 @@ def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch
         ex.stop()
         await task
     asyncio.run(main())
-    assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.3, sent
+    assert len(sent) >= 2 and sent[1][1] == ["click 800 800"] and sent[1][0] - sent[0][0] < 0.13, sent
 
 
 def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
