@@ -22,7 +22,7 @@ from google import genai
 from google.genai import errors, types
 from livekit.agents.utils import images
 
-from . import agent, grammar, marks
+from . import agent, grammar, marks, router
 
 # Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Fastest first (tests/probe_brain.py,
 # 12-20, one text-only decision): 2.5-flash 515 ms, 3.5-flash-lite 529 ms (thinking off by level, not budget),
@@ -287,6 +287,7 @@ class TextController(agent.Controller):
     """The Controller with the text brain in place of the Live session."""
     brain: TextBrain | None = None
     decided_on = 0.0  # capture time of the frame the brain's act was decided on
+    turn_detector = True
 
     async def send(self, lines, source, frame_ts=None, ok_id=None) -> dict:
         if source == "model" and frame_ts is None:
@@ -304,6 +305,11 @@ class TextController(agent.Controller):
         await super().on_transcript(text, final)
         if self.brain:
             self.brain.heard(text, final)
+
+    def on_turn(self, ended: bool, p: float, ms: float, at: float) -> None:
+        super().on_turn(ended, p, ms, at)
+        if ended and self.brain:
+            self.brain.turn_ended(at)
 
 
 class TextBrain:
@@ -327,6 +333,10 @@ class TextBrain:
         self.answering: dict | None = None
         self.segment = uuid.uuid4().hex[:12]
         self.jpeg = (0.0, b"")
+        self.router = router.Router()
+        self.ended_at = 0.0  # the pause the end-of-turn model last called the end of the user's turn
+        self.routed = (0, 0.0)  # words of an interim the fast path ran, and until when their final may still come
+        self.told_stuck = 0.0  # when the goal Flash was told is stuck ended
 
     # --- what the Controller calls on its session
 
@@ -354,6 +364,13 @@ class TextBrain:
         self._show_user(text, final)
         if c.paused and (c.speech_onset <= c.stopped_at or not final):
             return  # the stop's own words, or new ones before their final lifts the stop
+        n, until = self.routed
+        if n and final:
+            self.routed = (0, 0.0)
+        if n and time.time() < until:  # the transcript of words the fast path ran: only what follows them is new
+            text = " ".join(text.split()[n:])
+            if not text:
+                return
         if final:
             self.turn.append(text)
             self.interim, self.continues = "", 0
@@ -369,10 +386,65 @@ class TextBrain:
             if final:  # the instant route ran it
                 self._close(self._upto(), "the user (an instant command, run by itself)")
             return
+        if self._route():
+            return
         if final:
             self._start("final")
         elif self.timer is None:
             self.timer = asyncio.get_running_loop().call_later(max(0.0, self.next_at - time.time()), self._start, "interim")
+
+    def turn_ended(self, at: float) -> None:
+        """The end-of-turn model says the user is done at the pause that began at `at`."""
+        c = self.ctrl
+        self.ended_at = at
+        if not (c.paused or (p := c.pending) and c.speech_onset > p["asked"] > 0 or grammar.match(self._words())):
+            self._route()
+
+    def _route(self) -> bool:
+        """The fast path: words the router is sure of start at once, and Flash never decides them. A key runs on
+        its words alone; anything else once the end-of-turn model says the user is done and those words are in."""
+        c = self.ctrl
+        words = self._words()
+        if not words or self.early or self.interim and not self.interim.rstrip().endswith((".", "!", "?")):
+            return False  # a sentence still being said, or one whose first step Flash started
+        t0 = time.perf_counter()
+        kind, p, sure = self.router(words)
+        ended = c.speech_onset < self.ended_at <= max(c.final_at, c.interim_at) and not c.talking
+        # "The first one." answers "Which Andrew?": the executor would get the words without the question.
+        last = self.timeline[-1][1] if self.timeline else ""
+        answer = last.startswith("you wrote:") and last.endswith('?"')
+        run = sure and (kind == "KEY" or ended and not answer) and (kind != "HOLO" or c.fast is not None)
+        self.log("router", heard=words, route=kind, p=round(p, 3), sure=sure, ended=ended, run=run,
+                 ms=round(1000 * (time.perf_counter() - t0), 2))
+        if not run:
+            return False
+        if self.interim:  # its final, when it comes, is no new words
+            self.turn.append(self.interim)
+            self.routed, self.interim = (len(self.interim.split()), time.time() + agent.FINAL_WAIT_S), ""
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        self.applied = self.seq  # Flash's decisions in flight were on these words
+        self._close(self._upto(), "not for Sky, ignored" if kind == "IGNORE" else "the user")
+        asyncio.create_task(self._fast(kind, words))
+        return True
+
+    async def _fast(self, kind: str, words: str) -> None:
+        c = self.ctrl
+        if kind == "IGNORE":
+            await self._resume(self.seq)
+        elif kind == "STOP":
+            self.queued = None
+            self.note("you (the fast path, at once): stop")
+            await c.stop_tool()
+        else:
+            c.decided_on = c.pump.latest_capture  # the user's own words, on the screen they see now
+            if kind == "KEY":
+                lines = [f"press {router.key(words)}"]
+                self.note(f"you (the fast path, at once): act {json.dumps(lines)} → {await c.act(lines)}")
+            else:
+                out = await c.do(words, False)
+                self.note(f'you (the fast path, at once): do "{words}"' + ("" if out == agent.DO_STARTED else f" → {out}"))
 
     def mid_request(self, at: float) -> bool:
         """More words of a sentence a step already started from: no final transcript closed it yet."""
@@ -605,6 +677,8 @@ class TextBrain:
                 and self.ran[1] > max(time.time() - REPEAT_S, c.input_at)):
             self.log("brain_repeat", step=kind, what=d["lines"])
             return
+        if kind == "do" and self._stuck_again(d["goal"]):
+            return
         self.step, c.decided_on = self._what(kind, d), snap.frame_ts
         if kind == "do":
             out = await c.do(d["goal"], bool(d.get("until_stopped")))
@@ -623,6 +697,21 @@ class TextBrain:
                 await asyncio.sleep(0.03)
             if not self.queued and self.seq == snap.seq:  # a newer decision takes the result into account itself
                 self._start("result")
+
+    def _stuck_again(self, goal: str) -> bool:
+        """The goal the executor just ended stuck, with no word from the user since: it would end the same way. Roy's
+        2048 (12-21): "Play the 2048 game autonomously until stopped" was sent again on its own stuck result."""
+        c = self.ctrl
+        was, result, at = c.stuck
+        if " ".join(goal.lower().split()) != " ".join(was.lower().split()) or c.speech_onset > at:
+            return False
+        self.log("brain_stuck_repeat", goal=goal, result=result)
+        self.note(f'you: do "{goal}" → not sent again: the executor just ended this same goal stuck ({result}). Do it '
+                  "another way (act, or other steps), or tell the user in a few words what is in the way.")
+        if self.told_stuck != at:  # one more decision on it, not one after each repeat
+            self.told_stuck = at
+            self._start("result")
+        return True
 
     @staticmethod
     def _what(kind: str, d: dict) -> str:

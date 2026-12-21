@@ -38,6 +38,10 @@ Say stop in everyday words ("Stop.", "Okay, stop clicking now.", "That's enough,
 
 The page shows a latency panel once the computer runs commands: screen → action for each one, with the capture → ready, ready → start and execution split. To see the panel without running anything, open http://localhost:8765/?fake-timing=1.
 
+### Fast path in front of Flash
+
+With the text brain, a tiny local router (`sky/router.py`, hashed word and letter n-grams and a logistic regression in numpy, trained by `scripts/train_router.py` from Flash's own decisions in the agent logs) reads the user's words as they stream. When it is sure, it skips Flash's ~0.6 s decision: a single key the words name ("Left.", "Press enter.") is pressed as soon as the sentence is transcribed, and one on-screen step said in so many words ("Click new game.", "Close the window.") goes to the fast executor with the user's own words once LiveKit's on-device end-of-turn model (`sky/turn.py`, ~20 ms a call) says they are done. Words to someone else can be dropped the same way. Anything else, an answer to Sky's question, or a goal with no executor up goes to Flash as before, and Flash's timeline says what the fast path did. The computer's safety gate is the same for both. Every router decision is logged as `router` (class, probability, ms) and every end-of-turn verdict as `eot`. Retrain with `python scripts/train_router.py` from the main checkout; `python scripts/eot_scenes.py out/repro/runs/<run>...` measures the end-of-turn model on scene recordings.
+
 ### Fast executor (screen change → action in about 200 ms)
 
 Gemini plans and talks; for on-screen steps it calls `do`, and a small vision model (Holo4-35B-A3B on a Modal GPU in Tokyo) looks at every new frame that changed and sends the next click or keystroke at once. Start it before the agent:
@@ -123,5 +127,6 @@ Each run's `verdict.json` lists its bars, and `tests.report` adds them up: bars 
 - `sky/overlay.py` the caption over the desktop in desktop mode, its own process fed by the computer.
 - `sky/marks.py` what Sky draws on the screen: the shapes, its line's style, the layer over a page.
 - `sky/delegate.py` runs Claude Code in the background for the `delegate` tool.
+- `sky/text_brain.py` the text brain (Flash); `sky/router.py`, `sky/router.npz` and `sky/turn.py` its fast path.
 - `web/` the voice page. `tests/` checks and scripted tasks.
 - `BRIEF.md`, `STATE.md`, `JOURNAL.md`, `REPORT.md` the long-run record.

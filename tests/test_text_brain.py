@@ -984,3 +984,31 @@ def test_the_model_is_offered_drawing_and_styles():
     for words in ('"show": draws on the screen over any app', '"style" without "text" restyles the line shown now',
                   '"caption" for your line', "0-1000 across and down the screen"):
         assert words in text_brain.SYSTEM
+
+
+def test_a_goal_the_executor_ended_stuck_is_not_sent_again_until_the_user_speaks(make):
+    goal = "Play the 2048 game autonomously until stopped"
+
+    def decide(heard, complete, prompt):
+        if heard or "nothing to do" in prompt and "not sent again" not in prompt:
+            return {"kind": "do", "goal": goal, "until_stopped": True}
+        return WAIT
+    c, comp, model, log = make(decide)
+    runs = []
+
+    async def run(g, max_steps=None, repeat=False):
+        runs.append(g)
+        return "stopped: nothing to do for 20 s; done so far: nothing"
+    c.fast.run = run
+
+    async def main():
+        await breath(c, ["Play this game yourself."])
+        await asyncio.sleep(0.3)
+        once = list(runs)
+        await breath(c, ["Play this game yourself."])
+        await asyncio.sleep(0.3)
+        return once
+    assert asyncio.run(main()) == [goal]  # its own stuck result did not send it again
+    assert runs == [goal, goal]  # the user asking again did
+    assert len(log.kinds("brain_stuck_repeat")) == 1
+    assert any("not sent again: the executor just ended this same goal stuck" in p for p, _ in model.calls)
