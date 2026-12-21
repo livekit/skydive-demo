@@ -30,7 +30,9 @@ from . import agent, grammar, marks, router
 FLASH = ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
 # "look": the element list only, and a screenshot when the model asks for one or the computer lists nothing;
 # "low": the list and a small screenshot; "full": the list and the full screenshot (the first live runs).
-IMAGE = os.environ.get("SKY_TEXT_IMAGE", "look")
+# Roy (12-21): understanding comes from the screen, not from rules that make the list hold more (Gmail's fields, Slack's
+# rows, a field's text were each missing from it); a small screenshot cost ~0.25 s per decision (tests/probe_brain.py, 12-20).
+IMAGE = os.environ.get("SKY_TEXT_IMAGE", "low")
 DEBOUNCE_S = 0.3  # an interim transcript starts a decision at most this often
 MAX_CALLS = 3  # model calls in flight; an interim waits for the next one beyond this
 CONTINUES = 12  # decisions on results alone, with no new words, before the brain waits for the user
@@ -93,6 +95,7 @@ Rules:
 - A question about what is on the screen ("what's on my schedule", "what should I reply", "what does it say"): get there if needed, then answer look; once you see the screen, say the answer in one or two short sentences with the facts they asked for. Never leave a question unanswered.
 - The list cannot tell apart same-named buttons on different rows (a "Move to trash" on each email): name the row in a do ('Click "Move to trash" on the email from Mom'), or answer look.
 - Say only what a result or the screen shows: never that something was deleted, sent or done unless it shows.
+- The screenshot is the truth when the list disagrees or lacks something (a row, a field's text, which box is in front): the list is only for clicking by #id. Something the screenshot shows and the list lacks: click it by its words, or use do.
 - After a step ran on the user's yes, check the screenshot: if it did not go through (an error, a field marked wrong, the form still unsent), say so in a few words.
 - A popup the user did not ask about: a site asking to show notifications or use the location, camera or microphone (Chrome's "... wants to" with Block and Allow), a banner offering desktop notifications, or a cookie banner: close it first with its close (X), "No thanks", "Block" or "Reject", never "Allow", "Accept" or an "OK" that turns something on, then go on with the request. Leave every other popup to the user.
 - After the user took over the mouse or said stop, wait until they ask for something new.
