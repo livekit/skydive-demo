@@ -739,8 +739,11 @@ class DesktopBackend:
         self._start_tap()
 
     async def _start_capture(self) -> None:
-        content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
-        display = next(d for d in content.displays() if d.displayID() == self.display_id)
+        while True:  # a locked screen lists no display: wait for the unlock instead of dying (12-21)
+            content = await _completion(SCK.SCShareableContent.getShareableContentWithCompletionHandler_)
+            if display := next((d for d in content.displays() if d.displayID() == self.display_id), None):
+                break
+            await asyncio.sleep(1)
         cfg = SCK.SCStreamConfiguration.alloc().init()
         cfg.setWidth_(self.frame_size[0])
         cfg.setHeight_(self.frame_size[1])
