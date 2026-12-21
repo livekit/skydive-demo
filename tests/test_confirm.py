@@ -314,7 +314,7 @@ def test_gemini_asking_again_by_itself_is_not_doubled(ctrl, quick):
 class Doer:
     busy, repeat = False, False
 
-    async def run(self, goal, max_steps=None, repeat=False):
+    async def run(self, goal, max_steps=None, repeat=False, context=""):
         return "done"
 
 

@@ -316,17 +316,32 @@ def center(rect: tuple) -> tuple[float, float]:
     return x + w / 2, y + h / 2
 
 
+DIALOGS = {"AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSystemDialog"}
+
+
+def dialog_name(node: dict) -> str | None:
+    """The name of a dialog, or of a page's named region: a web page's new message box is no window of its own, so
+    only this tells the models which fields are in it and that two of them are open (Roy's Gmail, 12-21)."""
+    name = next(iter(node_labels(node)), "")
+    if node.get("subrole") in DIALOGS or node.get("role") == "AXSheet":
+        return name or "dialog"
+    return name if node.get("subrole") == "AXLandmarkRegion" else None
+
+
 def bfs(roots, expand, max_nodes: int = 2000, budget_s: float = 0.15):
-    """Yield expand(node) breadth-first under each root in turn, within max_nodes and budget_s seconds."""
+    """Yield expand(node) breadth-first under each root in turn, within max_nodes and budget_s seconds, each with
+    "group": the dialog it is in (dialog_name), or None."""
     deadline = time.monotonic() + budget_s
     count = 0
     for root in roots:
-        queue = deque([root])
+        queue = deque([(root, None)])
         while queue and count < max_nodes and time.monotonic() < deadline:
-            node = expand(queue.popleft())
+            el, group = queue.popleft()
+            node = expand(el)
+            node["group"] = dialog_name(node) or group
             count += 1
             yield node
-            queue.extend(node["children"])
+            queue.extend((child, node["group"]) for child in node["children"])
 
 
 def container(node: dict) -> bool:
@@ -402,10 +417,17 @@ def list_elements(nodes, window: tuple) -> list[dict]:
         frame = node.get("frame")
         if not listed(node) or not frame or frame[2] <= 0 or frame[3] <= 0 or not _contains(window, center(frame)):
             continue
-        it = {**describe(node), "box": frame, "node": node.get("el")}
+        it = {**describe(node), "box": frame, "node": node.get("el"), **({"group": node["group"]} if node.get("group") else {})}
         if not any(_contains(o["box"], center(frame)) and (not it["name"] or o["name"] == it["name"]) for o in out):
             out.append(it)
     return out
+
+
+def mark_focused(items: list[dict], focus: dict) -> None:
+    """Marks the listed element with the cursor: the smallest one around the focused element's middle, when that is a
+    control (a page itself has the focus when no field does, and its middle is on whatever happens to be there)."""
+    if listed(focus) and focus.get("frame") and (around := [e for e in items if _contains(e["box"], center(focus["frame"]))]):
+        min(around, key=lambda e: e["box"][2] * e["box"][3])["focused"] = True
 
 
 # ---- macOS glue ----
@@ -612,7 +634,10 @@ def _elements() -> list[dict]:
     _web_ax_on(app)
     if window is None:
         return []
-    return list_elements(bfs([window], _ax_node, budget_s=LIST_BUDGET_S), _ax_node(window)["frame"])
+    out = list_elements(bfs([window], _ax_node, budget_s=LIST_BUDGET_S), _ax_node(window)["frame"])
+    if (el := _ax(app, "AXFocusedUIElement")) is not None:
+        mark_focused(out, _ax_node(el))
+    return out
 
 
 def _chain(el) -> tuple[list[dict], str | None]:

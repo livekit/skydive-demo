@@ -637,3 +637,17 @@ def test_a_click_read_as_the_pointer_or_nothing_is_refused_without_asking(h, rea
     r = h.act([h.coords("#i")], source="fast")
     h.reading = None
     assert r["status"] == "error" and f'reads as "{reading}"' in r["results"][-1] and h.fired() == [], r
+
+
+def test_a_dialog_comes_first_in_the_cut_and_last_in_the_rpc_under_its_name_with_the_cursor_marked(h):
+    # Roy's Gmail (12-21): two new message boxes open, and nothing in the list said so.
+    page = "".join(f"<button>B{i}</button>" for i in range(80)) + """
+    <div role=dialog aria-label="New Message"><input aria-label="To recipients"><input placeholder=Subject></div>"""
+    h.load("dialog", page)
+    h.run(h.page.evaluate("() => document.querySelector('input').focus()"))
+    text = h.run(h.pc._agent_only(h.pc._rpc_elements)(rtc.RpcInvocationData(
+        request_id="r", caller_identity="agent-test", payload="", response_timeout=5, method=RPC_ELEMENTS)))
+    tail = text.splitlines()[-3:]
+    assert tail[0] == 'in dialog "New Message":'
+    assert re.fullmatch(r'#\d+ field "To recipients" focused \d+,\d+', tail[1]) and '"Subject"' in tail[2]
+    assert len([x for x in text.splitlines() if x.startswith("#")]) == 60  # cut, the dialog kept

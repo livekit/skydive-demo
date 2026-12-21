@@ -472,7 +472,7 @@ class Controller:
         return result + (". Check the new screen and do the next step until the request is done."
                          if out["status"] == "ok" else "") + await self.on_screen()
 
-    async def do(self, goal: str, until_stopped: bool) -> str:
+    async def do(self, goal: str, until_stopped: bool, context: str = "") -> str:
         self.last_act_at = time.time()
         if self.paused:
             return "The user said stop. Do nothing until they ask for something new."
@@ -499,12 +499,12 @@ class Controller:
         # In the background, not blocking the tool call: blocked, Gemini stayed silent until the
         # executor was done (first words 6.3 s after the user, p50 of 6 runs, and none during T7)
         # instead of 2.2 s, and the tasks took as long either way (out/blk-b vs out/blk-nb).
-        self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped))
+        self.doing = asyncio.create_task(self._do_and_report(goal, until_stopped, context))
         return DO_STARTED
 
-    async def _do_and_report(self, goal: str, until_stopped: bool) -> None:
+    async def _do_and_report(self, goal: str, until_stopped: bool, context: str = "") -> None:
         await self._end_wait()
-        result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped)
+        result = await self.fast.run(goal, max_steps=300 if until_stopped else None, repeat=until_stopped, context=context)
         self.result = (time.time(), "ok" if result.startswith("done") else "stopped")
         self.log("do_result", goal=goal, result=result)
         if result.startswith(STUCK):
