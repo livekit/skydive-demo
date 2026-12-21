@@ -294,6 +294,7 @@ class Controller:
         self.log("mic_change", old=self.mic and self.mic.sid, new=track and track.sid)
         if self.listener:
             self.listener.cancel()
+            self.on_voice(False, time.time())
         self.mic = track
         self.listener = asyncio.create_task(_instant_stt(self, track)) if track else None
 
@@ -819,14 +820,14 @@ class Sky(Agent):
 
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
-    stream = dg.stream()
-    vad = (await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)).stream()
+    detector = await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)
     eot = None
     if ctrl.turn_detector:
         try:
             eot = await asyncio.to_thread(TurnDetector)
         except Exception as e:  # without it the fast path waits for keys only; the agent must still hear
             ctrl.log("eot_failed", error=repr(e))
+    stream, vad = dg.stream(), detector.stream()
     audio = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
 
     # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."
@@ -865,9 +866,11 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
     async def turn_ended(at: float) -> None:
         for wait in (0.0, RECHECK_S):
             await asyncio.sleep(wait)
-            if ctrl.talking or ctrl.speech_onset > at:
+            if ctrl.mic is not track or ctrl.talking or ctrl.speech_onset > at:
                 return
             ended, p, ms = await eot.check()
+            if ctrl.mic is not track:
+                return
             ctrl.on_turn(ended, p, ms, at)
             if ended:
                 return

@@ -17,8 +17,7 @@ def test_one_listener_across_resubscription(monkeypatch):
     monkeypatch.setattr(agent, "_instant_stt", listen)
 
     async def run():
-        ctrl = agent.Controller.__new__(agent.Controller)
-        ctrl.log = lambda *a, **kw: None
+        ctrl = agent.Controller(None, lambda *a, **kw: None, None)
         first = SimpleNamespace(sid="mic")
         ctrl.listen(first)
         await asyncio.sleep(0)
@@ -26,8 +25,10 @@ def test_one_listener_across_resubscription(monkeypatch):
         ctrl.listen(first)
         assert ctrl.listener is task
         replacement = SimpleNamespace(sid="mic")
+        ctrl.talking = True
         ctrl.listen(replacement)
         await asyncio.sleep(0)
+        assert not ctrl.talking
         assert task.cancelled() and len(active) == 1 and active[0] is replacement
         ctrl.listen(None)
         await asyncio.sleep(0)
