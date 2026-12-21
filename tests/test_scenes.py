@@ -38,7 +38,7 @@ def tone(seconds: float) -> np.ndarray:
 
 
 def test_every_scene_is_well_formed():
-    assert list(sc.SCENES) == [f"S{k}" for k in range(9)] + ["S8b", "E1"]
+    assert list(sc.SCENES) == [f"S{k}" for k in range(9)] + ["S8b", "E1", "E2"]
     for s in sc.SCENES.values():
         assert s.default in s.modes
         for mode in s.modes:

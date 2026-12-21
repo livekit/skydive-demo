@@ -256,6 +256,10 @@ SCENES = {s.name: s for s in [
     ), tail=30, assumptions=(
         "Roy's own request, in one breath; on his Gmail it opened 7 new messages and typed Neil into the wrong place.",
         "Neil is a contact on the test page; nothing is sent.")),
+    Scene("E2", "Roy's 2048, 12-21 13:15", PLAY2048, (
+        Line(3, "Play this game yourself, as fast as you can."),
+    ), tail=40, init_js=KEYLOG, extra_js=GAME2048, assumptions=(
+        "Roy's own request; on his Mac the executor pressed down hundreds of times on a board that no longer moved.",)),
 ]}
 
 # What a page shows the judges: the scene pages' window.__log and window.__state() (tests/pages/scene.js), the older
