@@ -196,7 +196,7 @@ def match(n: int, m: int, ok) -> list[tuple[int, int]]:
 
 def key(line: str) -> str | None:
     """The arrow a press line presses ("press left", "press ArrowLeft"), else None."""
-    m = re.fullmatch(r"press\s+(?:arrow)?(left|right|up|down)", line.strip(), re.I)
+    m = re.fullmatch(r"press\s+(?:arrow\s*)?(left|right|up|down)(?:\s*arrow)?(?:\s+key)?", line.strip(), re.I)
     return m and m[1].lower()
 
 

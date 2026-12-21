@@ -79,6 +79,7 @@ TOPIC_EVENTS = "computer.events"
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
 INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup"}
 
+_MODS = {"cmd", "command", "meta", "ctrl", "control", "alt", "option", "opt", "shift"}
 VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait", "drag", "launch"}
 _NUM = r"-?\d+(\.\d+)?"
 
@@ -142,6 +143,9 @@ def parse_line(line: str) -> Command:
             return Command(verb, text="Arrow" + m[1].capitalize())
         if m := re.fullmatch(r"page\s*(up|down)(?:\s+key)?", words):
             return Command(verb, text="Page" + m[1].capitalize())
+        # "press command w" (S1 desktop, 12-21): modifiers written with spaces are one chord.
+        if len(args) > 1 and all(a.lower().strip("+") in _MODS for a in args[:-1]):
+            return Command(verb, text="+".join(a.strip("+") for a in args))
         return Command(verb, text=args[0])
     if verb == "scroll":
         direction = (args[0].lower() if args else "down")

@@ -639,3 +639,10 @@ def test_rps_page_rounds_photos_and_heads(browser):
     assert out["bars"]["a photo only when Luke wins"]["ok"]
     assert errors == []
     pg.close()
+
+
+def test_s1_reads_every_way_an_arrow_press_is_written():
+    from tests.scene_judges import key
+    for line in ("press left", "press ArrowLeft", "press arrow left", "press left arrow", "press Left arrow key"):
+        assert key(line) == "left", line
+    assert key("press enter") is None
