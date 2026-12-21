@@ -11,6 +11,9 @@ _RULES: list[tuple[re.Pattern, list[str]]] = [
     (re.compile(r"(please )?(go )?forward"), ["forward"]),
     (re.compile(r"(please )?(page down|next page)"), ["press pagedown"]),
     (re.compile(r"(please )?(page up|previous page)"), ["press pageup"]),
+    # A way back the user always has (Roy, 12-21: Flash's five undos failed while he said "undo your change").
+    (re.compile(r"((okay|ok|no|so|basically|just|please|now) )*(undo|撤销|撤回)( (that|it|this|your( last)? change|"
+                r"the( last)? change|what you did|一下))?( (please|okay|ok|thanks))*"), ["press cmd+z"]),
 ]
 
 # A stop in everyday words ("Okay, stop clicking now.", "That's enough, thanks.") with only fillers

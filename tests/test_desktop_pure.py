@@ -1307,3 +1307,8 @@ def test_a_dialog_is_walked_before_the_page_behind_it():
     ])
     walked = list(d.bfs([win], lambda x: x, max_nodes=10))
     assert to in walked and to["group"] == "Compose: New Message"
+
+
+def test_undo_needs_no_yes_wherever_the_focus_is():
+    assert d.key_risk("cmd+z", [{"role": "AXButton", "title": "Send"}]) is None
+    assert d.key_risk("cmd+q", [{"role": "AXButton", "title": "Send"}]).endswith("quits the app")

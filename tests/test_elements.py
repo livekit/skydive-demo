@@ -672,3 +672,21 @@ def test_an_act_stops_after_typing_into_a_field_that_suggests(h):
     r = h.act(['type "Good morning" into "Subject"', "press tab"])
     assert r["status"] == "ok" and not any(x.startswith("stopped") for x in r["results"])
 
+
+
+def test_typing_into_a_text_area_by_id_starts_at_its_top(h):
+    # Roy's Gmail (12-21): the click by id landed below his signature, so the body went after it.
+    h.load("body", FIRE + '<div id=body contenteditable role=textbox aria-label="Message Body" style="height:300px">'
+                          '<div><br></div><div>--</div><div>Ruoyu</div></div>')
+    r = h.act([f'type "Hello" into #{ids(h)["Message Body"]}'])
+    assert r["status"] == "ok" and "pressed" in " ".join(r["results"])
+    assert h.run(h.page.evaluate("() => body.innerText")).startswith("Hello")
+
+
+def test_a_field_shows_what_it_holds_and_a_password_does_not(h):
+    h.load("held", FIRE + '<input aria-label="Subject" value="good morning"><input type=password aria-label="Password" value="hunter2">'
+                          '<div contenteditable aria-label="Message Body">Hi there<div>--</div></div>')
+    text = h.run(h.pc._agent_only(h.pc._rpc_elements)(rtc.RpcInvocationData(
+        request_id="r", caller_identity="agent-test", payload="", response_timeout=5, method=RPC_ELEMENTS)))
+    assert re.search(r'"Subject" \d+,\d+ holds "good morning"$', text, re.M) and 'holds "Hi there / --"' in text
+    assert "hunter2" not in text

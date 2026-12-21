@@ -14,6 +14,7 @@ import io
 import json
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -273,10 +274,21 @@ class Computer:
             self.log("ok_refused", ok_id=ok_id, known=True, spent=ok["spent"])
         return ok
 
+    def _from_the_top(self, lines: list[str]) -> list[str]:
+        """Typing into a text area clicked by #id starts at its top: the click lands at its middle, which on Roy's Gmail
+        (12-21) was below his signature, so the body went after it."""
+        out = []
+        for line, after in zip(lines, lines[1:] + [""]):
+            out.append(line)
+            if (m := re.fullmatch(r"click #(\d+)", line.strip())) and after.startswith("type ") \
+                    and self._listed.get(int(m[1]), {}).get("multiline"):
+                out.append("press cmd+up")
+        return out
+
     async def _rpc_act(self, data: rtc.RpcInvocationData) -> str:
         recv = time.time()
         req = json.loads(data.payload)
-        cid, frame_ts, lines = req["cmd_id"], req.get("frame_ts", recv), expand(req["lines"])
+        cid, frame_ts, lines = req["cmd_id"], req.get("frame_ts", recv), self._from_the_top(expand(req["lines"]))
         self.log("cmd_recv", cmd_id=cid, lines=lines, source=req.get("source"), frame_ts=frame_ts,
                  ready_ts=req.get("ready_ts"), ok_id=req.get("ok_id"))
         results: list[str] = []
@@ -480,7 +492,8 @@ class Computer:
 
     async def _rpc_elements(self, data: rtc.RpcInvocationData) -> str:
         """One line per element, as the models read it: #12 button "Next week" 612,88 (its middle, 0-1000), with
-        "on" before the place when it is pressed, checked or selected and "focused" when it has the cursor; the
+        "on" before the place when it is pressed, checked or selected and "focused" when it has the cursor, a field's text
+        after it (holds "..."); the
         elements in a dialog come last, after a line naming it: in dialog "New Message":"""
         fw, fh = self.frame_size
         lines = []
@@ -497,7 +510,11 @@ class Computer:
                 x, y = middle(e["box"])
                 name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
                 marks = (" on" if e.get("on") else "") + (" focused" if e.get("focused") else "")
-                lines.append(f'#{e["id"]} {e["role"]}{name}{marks} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
+                # What a field holds: Roy's "put it at the top" (12-21) meant nothing to a model that could not see the
+                # body was under his signature, nor a subject left in To.
+                held = " / ".join(e.get("value", "").split("\n")).strip().replace('"', "'")
+                held = f' holds "{held[:60]}{"…" if len(held) > 60 else ""}"' if held else ""
+                lines.append(f'#{e["id"]} {e["role"]}{name}{marks} {x / fw * 1000:.0f},{y / fh * 1000:.0f}{held}')
         return "\n".join(lines)
 
     def _on_transcript(self, reader: rtc.TextStreamReader, identity: str) -> None:

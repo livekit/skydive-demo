@@ -77,7 +77,7 @@ RPC_SHOW = "computer.show"
 TOPIC_EVENTS = "computer.events"
 
 # The only lines a spoken instant command maps to (sky/grammar.py); nothing else runs as "instant".
-INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup"}
+INSTANT_LINES = {"scroll down 1", "scroll up 1", "back", "forward", "press pagedown", "press pageup", "press cmd+z"}
 
 _MODS = {"cmd", "command", "meta", "ctrl", "control", "alt", "option", "opt", "shift"}
 VERBS = {"click", "double", "type", "press", "scroll", "open", "back", "forward", "wait", "drag", "launch"}
@@ -136,6 +136,7 @@ def parse_line(line: str) -> Command:
     if verb == "press":
         if not args:
             raise ValueError("press needs a key")
+        args = [a for a in args if a != "+"]  # "press command + z": 5 undos failed on the lone "+" (Roy, 12-21)
         # Both models also write a key as words ("arrow left", "left arrow", "page down"): one key, not "arrow"
         # with a stray word, which the gate took for an unknown shortcut (S1, 12-20).
         words = " ".join(args).lower()
