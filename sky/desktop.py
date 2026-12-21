@@ -320,28 +320,27 @@ DIALOGS = {"AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSys
 
 
 def dialog_name(node: dict) -> str | None:
-    """The name of a dialog, or of a page's named region: a web page's new message box is no window of its own, so
-    only this tells the models which fields are in it and that two of them are open (Roy's Gmail, 12-21)."""
-    name = next(iter(node_labels(node)), "")
+    """The name of a dialog: a web page's new message box is no window of its own, so only this tells the models which
+    fields are in it and that two of them are open (Roy's Gmail, 12-21: "Compose: New Message")."""
     if node.get("subrole") in DIALOGS or node.get("role") == "AXSheet":
-        return name or "dialog"
-    return name if node.get("subrole") == "AXLandmarkRegion" else None
+        return next(iter(node_labels(node)), "") or "dialog"
 
 
 def bfs(roots, expand, max_nodes: int = 2000, budget_s: float = 0.15):
     """Yield expand(node) breadth-first under each root in turn, within max_nodes and budget_s seconds, each with
-    "group": the dialog it is in (dialog_name), or None."""
+    "group": the dialog it is in (dialog_name), or None. What is in a dialog comes first: on Roy's Gmail (12-21) the
+    inbox behind the new message spent all 2000 nodes, and its To and body fields were never reached."""
     deadline = time.monotonic() + budget_s
     count = 0
     for root in roots:
-        queue = deque([(root, None)])
-        while queue and count < max_nodes and time.monotonic() < deadline:
-            el, group = queue.popleft()
+        inside, outside = deque(), deque([(root, None)])
+        while (inside or outside) and count < max_nodes and time.monotonic() < deadline:
+            el, group = (inside or outside).popleft()
             node = expand(el)
             node["group"] = dialog_name(node) or group
             count += 1
             yield node
-            queue.extend((child, node["group"]) for child in node["children"])
+            (inside if node["group"] else outside).extend((child, node["group"]) for child in node["children"])
 
 
 def container(node: dict) -> bool:

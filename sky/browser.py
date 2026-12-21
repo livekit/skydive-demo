@@ -462,7 +462,7 @@ ELEMENTS_JS = "() => {" + GATE_JS + """
     if (e.tagName === 'LABEL' ? !e.control || hits(e.control) : !boxOf(e) || !listable(e)) continue;
     const b = hits(e); if (!b || b[2] * b[3] >= 0.5 * innerWidth * innerHeight || faded(e, memo)) continue;
     const it = describe(e, b);
-    const d = e.closest('dialog,[role=dialog],[role=alertdialog],[role=region][aria-label]');
+    const d = e.closest('dialog,[role=dialog],[role=alertdialog]');
     if (d) it.group = (d.getAttribute('aria-label') || (d.querySelector('h1,h2,h3,[role=heading]') || {}).textContent || 'dialog').trim().slice(0, 50);
     if (e === document.activeElement) it.focused = true;
     let a = up(e); while (a && !kept.has(a)) a = up(a);

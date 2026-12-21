@@ -1295,3 +1295,15 @@ def test_what_is_in_a_dialog_is_listed_under_its_name_and_the_cursor_is_marked()
     items = d.list_elements(d.bfs([window()], lambda x: x), WINDOW)
     d.mark_focused(items, n("AXWebArea", WINDOW))  # no field has the cursor: the page has it, over whatever is there
     assert not any(e.get("focused") for e in items)
+
+
+def test_a_dialog_is_walked_before_the_page_behind_it():
+    # Roy's Gmail (12-21): the inbox spent all 2000 nodes, and the new message's To and body fields were never reached.
+    to = n("AXComboBox", (700, 500, 200, 20), description="To recipients")
+    win = n("AXWindow", WINDOW, children=[
+        n("AXGroup", children=[n("AXGroup", children=[n("AXLink", (10, 10 + i, 50, 10), title=f"Mail {i}") for i in range(50)])]),
+        n("AXGroup", (650, 450, 300, 300), subrole="AXApplicationDialog", description="Compose: New Message",
+          children=[n("AXGroup", children=[n("AXGroup", children=[to])])]),
+    ])
+    walked = list(d.bfs([win], lambda x: x, max_nodes=10))
+    assert to in walked and to["group"] == "Compose: New Message"
