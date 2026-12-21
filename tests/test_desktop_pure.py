@@ -1087,6 +1087,20 @@ def test_a_field_rebuilt_in_its_place_is_still_that_field(quiet, monkeypatch):
     assert out.startswith("clicked #7"), out
 
 
+TAB = {"role": "AXRadioButton", "title": "LiveKit - Calendar", "frame": (90, 90, 20, 20)}
+
+
+def test_an_element_alone_of_its_name_rebuilt_in_its_place_is_still_it(quiet, monkeypatch):
+    lookups(monkeypatch, at=[{**TAB, "el": "a rebuilt tab"}])
+    monkeypatch.setattr(quiet, "_button", lambda *a: None)
+    out = asyncio.run(quiet.execute(by_id({"role": "radio", "name": "LiveKit - Calendar", "node": "listed", "unique": True})))
+    assert out.startswith("clicked #7"), out
+    # Not alone of its name when listed (a button on each row): the object must be the same one (verify7).
+    lookups(monkeypatch, at=[{**TAB, "el": "a rebuilt tab"}])
+    with pytest.raises(ValueError, match="no longer there"):
+        asyncio.run(quiet.execute(by_id({"role": "radio", "name": "LiveKit - Calendar", "node": "listed", "unique": False})))
+
+
 def test_a_refusal_says_what_is_there_now(quiet, monkeypatch):
     lookups(monkeypatch, at=[{**NEXT, "title": "Delete"}])
     with pytest.raises(ValueError, match='there now: button "Delete"'):

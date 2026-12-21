@@ -325,7 +325,7 @@ class Computer:
                     if cmd.ref is not None:  # its middle, as a click by point, which must still hit it
                         if (el := self._listed.get(cmd.ref)) is None:
                             raise ValueError(f"nothing clicked: no list had #{cmd.ref}; use an id from the newest list")
-                        (cmd.x, cmd.y), cmd.expect = middle(el["box"]), {k: el.get(k) for k in ("role", "name", "node")}
+                        (cmd.x, cmd.y), cmd.expect = middle(el["box"]), {k: el.get(k) for k in ("role", "name", "node", "unique")}
                         # The list shows the screen as it was when it was made, newer than the frame the model had
                         # (an act's result lists the screen its clicks made): nothing there may change after that.
                         cmd.frame_ts = max(frame_ts, el["at"])
@@ -461,6 +461,9 @@ class Computer:
             used.add(e["id"])
             self._listed[e["id"]] = e
             out.append(e)
+        names = [(e["role"], e["name"]) for e in out]
+        for e in out:  # alone of its role and name on the screen: that, at its place, is enough to know it again
+            e["unique"] = bool(e["name"]) and names.count((e["role"], e["name"])) == 1
         return out
 
     async def _rpc_elements(self, data: rtc.RpcInvocationData) -> str:

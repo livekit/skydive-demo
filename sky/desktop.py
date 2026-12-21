@@ -893,8 +893,12 @@ class DesktopBackend:
             # A field is the same field by role, name and place: Chrome rebuilds its address bar's accessibility element,
             # so its object never matched (Roy, 12-21 04:41: "Address and search bar" refused 5 times). A button or row
             # keeps the object check: a re-rendered row's same-named button is another row's (verify7).
-            ok = {**describe(node), "node": node.get("el")} == cmd.expect or (
-                cmd.expect.get("role") == "field" and describe(node) == {k: cmd.expect.get(k) for k in ("role", "name")})
+            # Also any element alone of its role and name on the screen when listed: Chrome's tab strip and Slack rebuild
+            # theirs too ("LiveKit - Calendar" tab refused 12 times, Roy 12-21). Named twice or more (a "Move to trash"
+            # on each row), the object must be the same.
+            ok = {**describe(node), "node": node.get("el")} == {k: cmd.expect.get(k) for k in ("role", "name", "node")} or (
+                (cmd.expect.get("role") == "field" or cmd.expect.get("unique"))
+                and describe(node) == {k: cmd.expect.get(k) for k in ("role", "name")})
             return ok and node.get("frame") and max(abs(a - b) for a, b in zip(
                 screen_to_frame(*center(node["frame"]), self.display, self.frame_size), (cmd.x, cmd.y))) <= 4
 

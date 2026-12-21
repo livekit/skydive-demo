@@ -344,6 +344,7 @@ class TextBrain:
         self.routed_seq = 0  # Flash's decisions on words up to this one are dropped: the fast path took the words
         self.told_stuck = 0.0  # when the goal Flash was told is stuck ended
         self.said_at = 0.0  # the user's last final transcript with words
+        self.failed: tuple | None = None  # (lines, times in a row, last at, result) of the last act that failed
 
     # --- what the Controller calls on its session
 
@@ -690,6 +691,15 @@ class TextBrain:
             return
         if kind == "do" and self._stuck_again(d["goal"]):
             return
+        if kind == "act" and (f := self.failed) and f[0] == d["lines"] and f[1] >= 2 and self.said_at < f[2]:
+            # Roy (12-21): the same refused click sent 12 times in 13 s while he repeated himself.
+            self.log("brain_failed_repeat", lines=d["lines"])
+            self.note(f"you: act {json.dumps(d['lines'])} → not sent again: it failed twice ({f[3]}). Do it another way "
+                      "(a label, the newest list, open URL) or say in a few words what is in the way.")
+            self.failed = (f[0], f[1] + 1, f[2], f[3])
+            if f[1] == 2 and not self.queued and self.seq == snap.seq:  # one more decision on it, not one per repeat
+                self._start("result")
+            return
         self.step, c.decided_on = self._what(kind, d), snap.frame_ts
         if kind == "do":
             out = await c.do(d["goal"], bool(d.get("until_stopped")))
@@ -699,6 +709,10 @@ class TextBrain:
             self.note(f"you: act {self.step} → {out}")
             if out.startswith("ok"):
                 self.ran = (d["lines"], time.time(), snap.closed)
+                self.failed = None
+            elif out.startswith(("error", "Not run:")):
+                f = self.failed
+                self.failed = (d["lines"], (f[1] + 1 if f and f[0] == d["lines"] else 1), time.time(), out[:200])
         if c.pending and not c.pending["asked"]:
             await self.ask()
         # A broken line ("Not run, bad") is not retried; "Not run: #3 is an icon with no name" says how to go on (verify8).

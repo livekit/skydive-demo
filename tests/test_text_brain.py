@@ -283,6 +283,28 @@ def test_an_act_that_did_not_run_may_be_tried_again(make):
     assert len(tries) == 2 and not log.kinds("brain_repeat")
 
 
+def test_an_act_that_failed_twice_is_not_sent_again_until_the_user_speaks(make):
+    """Roy (12-21): the same refused click sent 12 times in 13 s."""
+    async def refused(**kw):
+        if kw["method"] != "computer.act":
+            return "[]"
+        comp.acts.append(json.loads(kw["payload"]))
+        return json.dumps({"status": "error", "results": ['nothing clicked: #5 is no longer there'], "timing": {}})
+    c, comp, model, log = make(lambda heard, complete, p: {"kind": "act", "lines": ["click #5"]}, executor=False)
+    comp.perform_rpc = refused
+
+    async def main():
+        await words(c, "Open the calendar tab.", True)
+        await asyncio.sleep(0.4)
+        before = len(comp.acts)
+        await breath(c, ["Open the calendar tab."])  # the user speaks again: it may be tried once more
+        await asyncio.sleep(0.4)
+        return before
+    assert asyncio.run(main()) == 2 and len(comp.acts) == 3
+    assert any("not sent again: it failed twice" in what for _, what in c.brain.timeline)
+    assert len(model.asked) < 8  # told once, not asked again after each refusal
+
+
 def test_after_hold_on_a_step_from_before_waits_for_more_words(make):
     old, new = "Search Wikipedia for WebRTC", "Search Wikipedia for Raspberry Pi"
 
