@@ -62,17 +62,17 @@ Sources and details: [`repro/COMPARE.md`](repro/COMPARE.md).
 OpenAI's Skydive model hears, watches and acts at the same time. Sky has no such model, so it chains separate
 parts (speech to text, a text brain, a vision executor) and adds rules where one model would simply learn:
 
-- **It waits for your words.** The brain decides on a transcript, so a general request starts about 1 s after you
+- It waits for your words. The brain decides on a transcript, so a general request starts about 1 s after you
   stop talking. It starts on partial words when it is safe, but it cannot act while you are mid-thought.
-- **Talking and acting are taken turns, by rule.** While it works, your first word holds the screen until your
+- Talking and acting are taken turns, by rule. While it works, your first word holds the screen until your
   words are in, then a rule decides: stop, carry on, or a new request. A full-duplex model would listen and act
   at once.
-- **It only hears text.** Tone, hesitation and who you are talking to are lost; mishearings ("riding" for
+- It only hears text. Tone, hesitation and who you are talking to are lost; mishearings ("riding" for
   "writing") go straight into the request, and "not you, I'm talking to Sam" is a guess from words alone.
-- **It sees snapshots, not video.** The brain looks at one screenshot per decision; only the executor watches
+- It sees snapshots, not video. The brain looks at one screenshot per decision; only the executor watches
   frames, and it can only act, not reason about the whole task.
-- **It does not talk back.** Sky answers with a short caption on the screen, not a voice.
-- **Rules where a model would learn.** The router, the hold, dropping a turned-down step, the list of buttons:
+- It does not talk back. Sky answers with a short caption on the screen, not a voice.
+- Rules where a model would learn. The router, the hold, dropping a turned-down step, the list of buttons:
   each fixes one failure we saw, and new apps will find new ones.
 
 ## Run it
