@@ -429,11 +429,13 @@ const pressRisk = (what, e) => {
 };
 // Enter (or a typed line break) submits or sends unless it is a search; Space presses buttons; an arrow changes a radio
 // group or a select; Delete outside a text field deletes the selection.
+const suggests = e => e.getAttribute('role') === 'combobox' || !!e.list;
 const keyRisk = (what, kind, plain) => {
   const f = focused(), e = f.el;
   if (f.embedded) return `${what} ${EMBED}`;
   if (plain && e && (kind === 'enter' || kind === 'space') && pressable(e)) return pressRisk(what, e);
-  if (kind === 'enter') return e && isSearchInput(e) ? null
+  // Roy (12-21): Enter in a field that suggests as you type picks a suggestion (Gmail's To), and needs no yes.
+  if (kind === 'enter') return e && (isSearchInput(e) || plain && suggests(e)) ? null
     : e ? `${what} in "${fieldName(e)}", which may submit or send it` : `${what} on the page, which may submit or send something`;
   if (textEntry(e)) return null;
   // An arrow picks the next radio or option, which runs its change handler.
@@ -475,7 +477,7 @@ KEY_RISK_JS = "([what, kind, plain]) => {" + GATE_JS + " return keyRisk(what, ki
 # The focused field's name when it suggests as you type (a To field, a datalist), else null.
 SUGGESTS_JS = "() => {" + GATE_JS + """
   const e = focused().el;
-  return e && (e.getAttribute('role') === 'combobox' || e.list) ? fieldName(e) : null;
+  return e && suggests(e) ? fieldName(e) : null;
 }"""
 
 # Says whether something editable has focus (a frame from another site can't be looked into, so
