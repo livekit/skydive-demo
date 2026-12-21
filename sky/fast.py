@@ -45,7 +45,10 @@ def server_url(path: Path = Path(__file__).resolve().parents[1] / "out/fast/url"
         return None if _seen(path) else os.environ.get("SKY_FAST_URL")
 
 
-SYSTEM = """You operate a computer by looking at its screen. The screenshot shows a browser window with its address bar at the top.
+BROWSER_SCREEN = "The screenshot shows a browser window with its address bar at the top."
+# Told it was a browser, on Roy's Mac it took Gmail's open new message for a page to start from (12-21).
+DESKTOP_SCREEN = "The screenshot shows a Mac screen: work in its front window, and in the dialog open in it when there is one."
+SYSTEM = f"""You operate a computer by looking at its screen. {BROWSER_SCREEN}
 A red ring marks where you clicked last; it is not part of the page.
 Reply with exactly one command and nothing else. The commands, with examples:
 click "Sign in"      click the button, link, field or dropdown option showing this text or placeholder
@@ -72,7 +75,8 @@ click X Y            click the point X/1000 across and Y/1000 down the screensho
 # middle, where a click by point guesses at it, and a name it guessed can be one nothing bears.
 MARKS = SYSTEM.replace("Reply with exactly one command and nothing else. The commands, with examples:\n",
                        "Under the screenshot is a list of the elements on it, one per line: #id, role, name (none for an icon), "
-                       "and its middle X,Y.\nReply with exactly one command and nothing else. The commands, with examples:\n"
+                       "and its middle X,Y; focused marks the one with the cursor. A line such as in dialog \"New Message\": "
+                       "starts the elements inside that dialog.\nReply with exactly one command and nothing else. The commands, with examples:\n"
                        "click #12            click element 12 of the list: the best way to click anything listed\n"
                        'click #9 "trash can" an element with no name: say what it shows after its id\n'
                        'type "Ada" into #3   click field 3 of the list, then type\n')
@@ -191,13 +195,13 @@ def says_what(line: str, goal: str, marks: str) -> str:
     return f"{line} {shlex.quote(goal[:80])}"
 
 
-def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM, marks: str = "") -> list[dict]:
+def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM, marks: str = "", context: str = "") -> list[dict]:
     done = "\n".join(f"- {h}" for h in history[-8:]) or "nothing yet"
     image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": [
-            {"type": "text", "text": f"Goal: {goal}\nDone so far:\n{done}\nScreen:"},
+            {"type": "text", "text": f"{context}Goal: {goal}\nDone so far:\n{done}\nScreen:"},
             {"type": "image_url", "image_url": {"url": image}},
             {"type": "text", "text": (f"Elements on the screen:\n{marks}\n" if marks else "") + "Next command:"},
         ]},
@@ -205,9 +209,9 @@ def messages(jpeg: bytes, goal: str, history: list[str], system: str = SYSTEM, m
 
 
 async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, history: list[str],
-               model: str = "m", max_tokens: int = 20, system: str = SYSTEM, marks: str = "") -> Step:
+               model: str = "m", max_tokens: int = 20, system: str = SYSTEM, marks: str = "", context: str = "") -> Step:
     body = {
-        "model": model, "messages": messages(jpeg, goal, history, system, marks), "max_tokens": max_tokens, "temperature": 0,
+        "model": model, "messages": messages(jpeg, goal, history, system, marks, context), "max_tokens": max_tokens, "temperature": 0,
         "stop": ["\n"], "stream": True, "stream_options": {"include_usage": True},
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -322,6 +326,7 @@ class FastExecutor:
         self.repeat = False
         self.points = False  # the computer is a desktop (sky/desktop.py)
         self.goal = ""
+        self.context = ""  # what one screenshot cannot tell: the user's words, the steps taken just before this goal
         self.http: aiohttp.ClientSession | None = None
 
     def offer(self, frame, capture_ts: float) -> None:
@@ -340,10 +345,10 @@ class FastExecutor:
         async with self.http.get(f"{self.url}/health") as r:
             r.raise_for_status()  # a stopped GPU's tunnel still answers, with an error
 
-    async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False) -> str:
+    async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False, context: str = "") -> str:
         self.stop()
         self._go.set()
-        self.repeat, self.goal = repeat, goal
+        self.repeat, self.goal, self.context = repeat, goal, context
         self._task = asyncio.create_task(self._loop(max_steps or self.max_steps, repeat))
         try:
             return await self._task
@@ -467,9 +472,10 @@ class FastExecutor:
                 jpeg, marks = await asyncio.to_thread(to_jpeg, frame), ""
             # A repeating goal shows the model no history: it copied the points of earlier clicks onto empty
             # screens ("click 302 363" four times) and labels of targets long gone (T7s, verify3).
+            system = MARKS if marks else POINTS if repeat and self.points else SYSTEM
             look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, [] if repeat else history, self.model,
-                                            system=MARKS if marks else POINTS if repeat and self.points else SYSTEM,
-                                            marks=marks))
+                                            system=system.replace(BROWSER_SCREEN, DESKTOP_SCREEN) if self.points else system,
+                                            marks=marks, context=self.context))
             if repeat and not dropped:
                 # A target that came while the model looked at an older frame waited for its answer, ~110 ms
                 # (T7: the 300 ms runs). The look at a newer frame that shows a change starts at once; the

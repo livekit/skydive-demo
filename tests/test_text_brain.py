@@ -90,9 +90,10 @@ class Executor:
     def retarget(self, goal) -> None:
         self.goal = goal
 
-    async def run(self, goal, max_steps=None, repeat=False) -> str:
+    async def run(self, goal, max_steps=None, repeat=False, context="") -> str:
         self.stop()
         self.goals.append(goal)
+        self.context = context
         self.goal, self.repeat, self.paused = goal, repeat, False
         self.current = done = asyncio.Event()
         await done.wait()
@@ -1029,7 +1030,7 @@ def test_a_goal_the_executor_ended_stuck_is_not_sent_again_until_the_user_speaks
     c, comp, model, log = make(decide)
     runs = []
 
-    async def run(g, max_steps=None, repeat=False):
+    async def run(g, max_steps=None, repeat=False, context=""):
         runs.append(g)
         return "stopped: nothing to do for 20 s; done so far: nothing"
     c.fast.run = run
@@ -1045,3 +1046,33 @@ def test_a_goal_the_executor_ended_stuck_is_not_sent_again_until_the_user_speaks
     assert runs == [goal, goal]  # the user asking again did
     assert len(log.kinds("brain_stuck_repeat")) == 1
     assert any("not sent again: the executor just ended this same goal stuck" in p for p, _ in model.calls)
+
+
+@pytest.mark.parametrize("goal, lines", [
+    ('Type "Neil" into "Recipients"', ['type "Neil" into "Recipients"']),
+    ("Click #12.", ["click #12"]),
+    ('Type "Neil" into "To" and press enter', None),  # suggestions may need a look
+    ('Open gmail.com and click "Compose"', None),
+    ('Type "hi" into the email body', None),
+])
+def test_a_goal_of_one_click_or_one_field_runs_as_an_act(goal, lines):
+    assert text_brain.one_step(goal) == lines
+
+
+def test_a_one_field_goal_is_an_act_and_the_executor_hears_the_words_and_steps_before_its_goal(make):
+    # Roy's Gmail (12-21): told only 'Type "Neil" into "Recipients"', the executor clicked Compose again.
+    def decide(heard, complete, prompt):
+        if not complete or "you: do" in prompt:
+            return WAIT
+        if "you: act" in prompt:
+            return {"kind": "do", "goal": "Pick Neil from the suggestions"}
+        return {"kind": "do", "goal": 'Type "Good morning" into "Subject"'}
+    c, comp, model, log = make(decide)
+
+    async def main():
+        await words(c, "Write Neil an email, subject good morning.", True)
+        await asyncio.sleep(0.4)
+    asyncio.run(main())
+    assert lines(comp)[0] == ['type "Good morning" into "Subject"'] and log.kinds("brain_do_as_act")
+    assert c.fast.goals == ["Pick Neil from the suggestions"]
+    assert "Write Neil an email" in c.fast.context and 'Sky just did: act ["type \\"Good morning\\"' in c.fast.context

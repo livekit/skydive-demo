@@ -24,7 +24,7 @@ class Executor:
     def stop(self) -> None:
         self.stopped.set()
 
-    async def run(self, goal, max_steps=None, repeat=False) -> str:
+    async def run(self, goal, max_steps=None, repeat=False, context="") -> str:
         await self.stopped.wait()
         return "stopped: not run: the user took over the mouse/keyboard after the frame you saw"
 
@@ -90,7 +90,7 @@ class Repeating(Executor):
     def retarget(self, goal) -> None:
         self.goals.append(goal)
 
-    async def run(self, goal, max_steps=None, repeat=False) -> str:
+    async def run(self, goal, max_steps=None, repeat=False, context="") -> str:
         self.stopped.clear()
         self.goals.append(goal)
         return await super().run(goal, max_steps, repeat)

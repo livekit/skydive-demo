@@ -1275,3 +1275,23 @@ def test_enter_in_a_browsers_address_bar_searches_without_a_question():
     assert d.key_risk("enter", [bar, toolbar, {"role": "AXWindow"}]) is None
     # A message box still asks.
     assert d.key_risk("enter", [{"role": "AXTextArea", "description": "Message to neil"}, toolbar]) is not None
+
+
+def test_what_is_in_a_dialog_is_listed_under_its_name_and_the_cursor_is_marked():
+    # Roy's Gmail (12-21): a page's new message box is no window, and nothing told the models its fields were in it.
+    to = n("AXTextField", (700, 500, 200, 20), description="To recipients")
+
+    def window():
+        return n("AXWindow", WINDOW, children=[
+            n("AXButton", (10, 100, 80, 20), title="Compose"),
+            n("AXGroup", (650, 450, 300, 300), subrole="AXApplicationDialog", description="New Message", children=[
+                n("AXGroup", (650, 450, 300, 300), children=[to, n("AXTextField", (700, 540, 200, 20), placeholder="Subject")])]),
+        ])
+    items = d.list_elements(d.bfs([window()], lambda x: x), WINDOW)
+    assert [(e["name"], e.get("group")) for e in items] == [
+        ("Compose", None), ("To recipients", "New Message"), ("Subject", "New Message")]
+    d.mark_focused(items, to)
+    assert [e["name"] for e in items if e.get("focused")] == ["To recipients"]
+    items = d.list_elements(d.bfs([window()], lambda x: x), WINDOW)
+    d.mark_focused(items, n("AXWebArea", WINDOW))  # no field has the cursor: the page has it, over whatever is there
+    assert not any(e.get("focused") for e in items)

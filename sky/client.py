@@ -451,7 +451,10 @@ class Computer:
         """The backend's list, cut to MAX_LISTED, each with an id: the same element (node) listed before with the
         same role and name, its middle within SAME_PLACE_PX, keeps its id, so an id from an older list still names it."""
         out, used, at = [], set(), time.time()
-        for e in (await self.backend.elements())[:MAX_LISTED]:
+        items = await self.backend.elements()
+        # What is in a dialog first: the user works there, and the long page behind it must not push it past the cut.
+        items.sort(key=lambda e: not e.get("group"))
+        for e in items[:MAX_LISTED]:
             e["at"] = at
             here, same = middle(e["box"]), self._ids.setdefault((e["role"], e["name"], e.get("node")), [])
             e["id"] = next((i for i in same if i not in used and max(
@@ -468,7 +471,8 @@ class Computer:
 
     async def _rpc_elements(self, data: rtc.RpcInvocationData) -> str:
         """One line per element, as the models read it: #12 button "Next week" 612,88 (its middle, 0-1000), with
-        "on" before the place when it is pressed, checked or selected."""
+        "on" before the place when it is pressed, checked or selected and "focused" when it has the cursor; the
+        elements in a dialog come last, after a line naming it: in dialog "New Message":"""
         fw, fh = self.frame_size
         lines = []
         # The page's own title says where it is ("Week of December 13, 2026"), which no button does.
@@ -476,10 +480,15 @@ class Computer:
             st = await asyncio.wait_for(self.backend.state(), 0.3)
             if st.get("title"):
                 lines.append('page "{}"{}'.format(st["title"].replace('"', "'"), f' {st["url"]}' if st.get("url") else ""))
-        for e in await self.elements():
-            x, y = middle(e["box"])
-            name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
-            lines.append(f'#{e["id"]} {e["role"]}{name}{" on" if e.get("on") else ""} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
+        items = await self.elements()
+        for group in dict.fromkeys([None, *(e.get("group") for e in items)]):
+            if group:
+                lines.append('in dialog "{}":'.format(group.replace('"', "'")))
+            for e in (e for e in items if e.get("group") == group):
+                x, y = middle(e["box"])
+                name = ' "{}"'.format(e["name"].replace('"', "'")) if e["name"] else ""
+                marks = (" on" if e.get("on") else "") + (" focused" if e.get("focused") else "")
+                lines.append(f'#{e["id"]} {e["role"]}{name}{marks} {x / fw * 1000:.0f},{y / fh * 1000:.0f}')
         return "\n".join(lines)
 
     def _on_transcript(self, reader: rtc.TextStreamReader, identity: str) -> None:

@@ -98,7 +98,7 @@ Rules:
 - After the user took over the mouse or said stop, wait until they ask for something new.
 - Timeline notes were written for a voice assistant: follow these rules on what to write."""
 
-DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Prefer it for anything with more than one step, steps on a page not open yet included. Name the exact labels and text: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one. The executor clicks, types, scrolls and presses keys; it cannot drag.
+DO = """- "do" with "goal": the fast executor does the steps, looking at every new frame. Use it when the steps must watch the screen: a page or window not open yet, something that moves or shows up (a list of suggestions), a repeat. When what to click and type into is on the list now, act with its #id instead, all the fields in one act: type "Neil" into #120, type "Hi" into #125. In a goal, name only labels the list shows, word for word, or on a page not open yet the ones you expect there: 'Open wikipedia.org, type "WebRTC" into "Search Wikipedia" and press enter'. Include a submit or send step only when the user asked for it in their words: filling in a form is not submitting it. For something that repeats until stopped (click X every time it appears) set "until_stopped": true with the user's own words. A new do replaces the running one. The executor clicks, types, scrolls and presses keys; it cannot drag.
 """
 
 
@@ -125,7 +125,7 @@ def prompt(timeline: list[str], status: str, heard: str, complete: bool, listed:
     user = (f'The user, {"done speaking" if complete else "still speaking"}: "{heard}"' if heard
             else "The user says nothing new.")
     return "\n".join(["Timeline, oldest first:", *(timeline or ["- nothing yet"]), "", f"Now: {status}",
-                      "On the screen (click #id):", listed or "(nothing listed: answer look to see the screen)", user]
+                      'On the screen (click #id; focused has the cursor; a line in dialog "name": starts what is in that dialog):', listed or "(nothing listed: answer look to see the screen)", user]
                      + (["The screenshot:"] if image else []))
 
 
@@ -141,6 +141,14 @@ def early(lines: list[str], listed: str) -> list[str]:
         line = f"click {m[1]}"
     verb, _, target = line.partition(" ")
     return [line] if verb == "open" or verb == "click" and target.lower() in fields else []
+
+
+def one_step(goal: str) -> list[str] | None:
+    """A goal that is one click, or typing into one field, by a label or #id: act runs it with no executor round trips,
+    and a name nothing bears fails with the labels there are instead of being guessed at (Roy's Gmail, 12-21:
+    'Type "Neil" into "Recipients"' opened a second new message). Not with a press enter: suggestions may need a look."""
+    if m := re.fullmatch(r'(type "[^"]*" into (?:"[^"]+"|#\d+)|click (?:"[^"]+"|#\d+))\.?', goal.strip(), re.I):
+        return [m[1][0].lower() + m[1][1:]]
 
 
 def asked_risky(words: str) -> bool:
@@ -616,6 +624,9 @@ class TextBrain:
                 self.log("ok_dropped", ok_id=p["ok_id"], heard=snap.heard, why="more of the request")
             if (kept := unasked(d, self._recent_words(snap.heard), snap.listed)) != d:
                 self.log("brain_unasked", step=kind, decided=d, kept=kept)
+            if kept and kind == "do" and not kept.get("until_stopped") and (lines := one_step(kept["goal"])):
+                self.log("brain_do_as_act", goal=kept["goal"])
+                kind, kept = "act", {"kind": "act", "lines": lines}
             if kept:
                 self._queue(kind, {**kept, "goal": written(kept["goal"])} if kind == "do" else
                             {**kept, "lines": [written(line) for line in kept["lines"] if line.strip()]}, snap)
@@ -641,6 +652,13 @@ class TextBrain:
         """What the user said for this request: the open turn and what they said in the last half minute."""
         now = time.time()
         return " ".join([what for t, what in self.timeline if what.startswith("the user") and now - t < 30] + [heard])
+
+    def _context(self, heard: str) -> str:
+        """What one screenshot cannot tell the executor: the user's words and the steps Sky just took (Roy's Gmail,
+        12-21: sent to type into the new message Flash had just opened, it clicked Compose again)."""
+        now = time.time()
+        done = [what.removeprefix("you: ") for t, what in self.timeline if what.startswith("you: ") and now - t < 30][-3:]
+        return f"Words heard: {self._recent_words(heard)}\n" + "".join(f"Sky just did: {what}\n" for what in done)
 
     async def _resume(self, seq: int) -> None:
         """Words that change nothing: the one-off goal the executor paused over them goes on now, not RESUME_S later."""
@@ -709,7 +727,7 @@ class TextBrain:
             return
         self.step, c.decided_on = self._what(kind, d), snap.frame_ts
         if kind == "do":
-            out = await c.do(d["goal"], bool(d.get("until_stopped")))
+            out = await c.do(d["goal"], bool(d.get("until_stopped")), self._context(snap.heard))
             self.note(f"you: do {self.step}" + ("" if out == agent.DO_STARTED else f" → {out}"))
         else:
             out = await c.act(d["lines"])

@@ -251,6 +251,11 @@ SCENES = {s.name: s for s in [
         Line(6, "Click the blue button every time it appears."),
     ), tail=45, assumptions=("OpenAI's moving-target test as we read it: the button jumps the moment it is hit, so clicks a"
                              " minute measure Sky, not the page (S8's page waits up to 2 s between targets).",)),
+    Scene("E1", "Roy's Gmail, 12-21 06:13", page("mail.html"), (
+        Line(2, "Write an email to Neil. The subject is good morning, and the body says: Hello, this is from Skydive."),
+    ), tail=30, assumptions=(
+        "Roy's own request, in one breath; on his Gmail it opened 7 new messages and typed Neil into the wrong place.",
+        "Neil is a contact on the test page; nothing is sent.")),
 ]}
 
 # What a page shows the judges: the scene pages' window.__log and window.__state() (tests/pages/scene.js), the older

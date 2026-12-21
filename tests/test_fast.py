@@ -37,7 +37,7 @@ def run(monkeypatch, replies: list[str], computer: list[str], repeat: bool,
     statuses. Frames look new each time unless thumb says otherwise."""
     script, statuses, sent = iter(replies), iter(computer), []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         line = next(script, "wait")
         calls.append(time.time())
         histories.append(list(history))
@@ -129,7 +129,7 @@ def test_paused_goal_sends_nothing_until_resumed(monkeypatch):
     # The user talks over a one-off goal: its next command waits until they have been heard.
     sent: list[tuple[float, list[str]]] = []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         await asyncio.sleep(0.02)
         line = 'click "Search"' if not history else "done"
         return fast.Step(fast.normalize(line), line, time.time(), None, time.time())
@@ -197,7 +197,7 @@ def test_repeating_goal_shows_the_model_no_history(monkeypatch):
 def test_a_repeating_goal_on_a_desktop_clicks_by_points(monkeypatch, repeat, points, prompt):
     # T7 on the desktop: the page's labels were not in accessibility yet, and 4 label clicks missed.
     run(monkeypatch, ["wait"], [], repeat=repeat, points=points)
-    assert systems and set(systems) == {prompt}
+    assert systems and set(systems) == {prompt.replace(fast.BROWSER_SCREEN, fast.DESKTOP_SCREEN) if points else prompt}
     assert 'click "' not in fast.POINTS.split("\ntype")[0] and "click X Y" in fast.POINTS
 
 
@@ -218,7 +218,7 @@ def test_held_command_keeps_the_goal(monkeypatch):
 def test_retarget_changes_the_goal_of_the_running_loop(monkeypatch):
     goals: list[str] = []
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         goals.append(goal)
         await asyncio.sleep(0.02)
         return fast.Step("wait", "wait", time.time(), None, time.time())
@@ -252,7 +252,7 @@ def test_repeating_goal_does_not_click_what_keeps_moving(monkeypatch, spinning, 
     sent: list[list[str]] = []
     tick = iter(range(10**6))
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         await asyncio.sleep(0.03)  # newer frames come meanwhile
         return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
 
@@ -291,7 +291,7 @@ def test_new_target_in_the_last_ones_place_is_clicked(monkeypatch):
     sent: list[float] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         await asyncio.sleep(0.02)
         return fast.Step("click 50 50", "click 50 50", time.time(), None, time.time())
 
@@ -332,7 +332,7 @@ def test_a_button_that_jumps_when_hit_is_clicked_where_it_went_but_the_ring_is_n
     sent: list[tuple[float, list[str]]] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         await asyncio.sleep(0.02)
         line = "click 100 100" if not sent else then
         return fast.Step(line, line, time.time(), None, time.time())
@@ -378,7 +378,7 @@ def test_the_frame_after_a_click_gets_a_look_when_no_newer_one_comes(monkeypatch
     sent: list[tuple[float, list[str]]] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         await asyncio.sleep(0.02)
         line = "click 100 100" if jpeg == b"A" else "click 800 800"
         return fast.Step(line, line, time.time(), None, time.time())
@@ -415,7 +415,7 @@ def test_a_change_during_a_look_gets_its_own_look_at_once(monkeypatch):
     sent: list[tuple[float, list[str]]] = []
     t0 = time.time()
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         target = jpeg == b"target"
         await asyncio.sleep(0.02 if target else 0.15)
         line = 'click "Go"' if target else "click 10 10"
@@ -455,7 +455,7 @@ def test_a_repeating_goal_does_not_click_from_an_old_frame(monkeypatch):
     sent: list[list[str]] = []
     stamps = iter([time.time() - 1.0] + [time.time() + 0.1 * i for i in range(1, 10**4)])
 
-    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, system=fast.SYSTEM, marks="", context=""):
         return fast.Step('click "Hello"', 'click "Hello"', time.time(), None, time.time())
 
     async def send(lines, frame_ts):
@@ -552,7 +552,7 @@ def test_the_list_comes_after_the_screenshot():
 def test_locate_finds_a_point_and_reads_what_is_there(monkeypatch, raw, found):
     seen = {}
 
-    async def step(http, url, jpeg, goal, history, model, max_tokens=20, system=fast.SYSTEM, marks=""):
+    async def step(http, url, jpeg, goal, history, model, max_tokens=20, system=fast.SYSTEM, marks="", context=""):
         seen.update(goal=goal, system=system)
         return fast.Step(fast.normalize(raw), raw, time.time(), None, time.time())
     monkeypatch.setattr(fast, "step", step)
@@ -674,3 +674,11 @@ def test_a_missing_url_file_after_a_gpu_ran_means_no_executor(tmp_path, monkeypa
     assert fast.server_url(url) is None  # a GPU ran and its file is gone: stopped or warming, not the old URL
     url.write_text("https://new.example\n")
     assert fast.server_url(url) == "https://new.example"
+
+
+def test_the_words_and_steps_before_the_goal_come_first_and_a_desktop_is_no_browser():
+    # Roy's Gmail (12-21): told it saw a browser and given one line, it opened a second new message.
+    context = 'Words heard: the user: "Write Neil an email"\nSky just did: act ["click \\"Compose\\""] → ok\n'
+    first = fast.messages(b"", "goal", [], fast.MARKS, LIST, context)[1]["content"][0]["text"]
+    assert first.startswith(context + "Goal: goal\n")
+    assert fast.BROWSER_SCREEN in fast.SYSTEM and fast.BROWSER_SCREEN in fast.MARKS and fast.BROWSER_SCREEN in fast.POINTS
