@@ -63,7 +63,7 @@ Answer with one JSON decision:
 - "act" with "lines": commands run once, in order:
     click #12            best: element 12 of the list
     click "label"        a button, link or field by its text
-    type "text"          into the focused field; type "text" into #3 clicks field 3 first
+    type "text"          into the focused field; type "text" into #3 clicks field 3 first. In a form, type into each field by its #id: a tab can take a suggestion instead of moving on
     press enter | press tab | press escape
     scroll down 2 | scroll up 1
     open example.com     a website, in the current tab
