@@ -665,7 +665,8 @@ def test_an_act_stops_after_typing_into_a_field_that_suggests(h):
     # Roy's Gmail (12-21): a Tab took Neil's suggestion and kept the cursor in To, so the subject was typed there.
     h.load("mail", MAIL)
     r = h.act(['type "Neil" into "To recipients"', "press tab", 'type "Good morning" into "Subject"'])
-    assert r["status"] == "ok" and r["results"][-1].startswith('stopped here: "To recipients" suggests as you type')
+    assert r["status"] == "ok" and r["results"][-1].startswith('"To recipients" suggests as you type')
+    assert r["results"][-1].endswith("the lines after this one were not run")
     assert h.fired() == [] and h.run(h.backend.state())["fields"]["subject"] == ""
     assert h.act(['type "Neil" into "To recipients"', "press enter"])["status"] == "ok"  # picks one: no yes needed (Roy)
     r = h.act(['type "Good morning" into "Subject"', "press tab"])
