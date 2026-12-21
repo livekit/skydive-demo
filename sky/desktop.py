@@ -392,16 +392,18 @@ def match_element(nodes, label: str, visible_rects: list[tuple]) -> dict:
 LISTED = {"AXButton": "button", "AXLink": "link", "AXTextField": "field", "AXSearchField": "field", "AXTextArea": "field",
           "AXComboBox": "field", "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXPopUpButton": "dropdown",
           "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXTab": "tab", "AXMenuItem": "menuitem",
-          "AXSlider": "slider", "AXImage": "icon"}
+          "AXSlider": "slider", "AXImage": "icon", "AXRow": "row"}
 # The list is read after every act and before each look of a one-off goal: its walk stops here, where a
 # big page's tree is only partly read (as a label lookup's, in 0.15 s).
 LIST_BUDGET_S = 0.25
 
 
 def listed(node: dict) -> bool:
-    """One the list shows: a control, or a picture with a title of its own (Finder's file and folder icons; a page's
-    pictures name themselves in their description)."""
-    return node.get("role") in LISTED and (node.get("role") != "AXImage" or bool(node.get("title")))
+    """One the list shows: a control, a picture with a title of its own (Finder's file and folder icons; a page's
+    pictures name themselves in their description), or a named row: Slack's sidebar and its search results are rows,
+    so Neil could not be clicked or even seen (Roy, 12-21)."""
+    role = node.get("role")
+    return role in LISTED and (role != "AXImage" or bool(node.get("title"))) and (role != "AXRow" or bool(node_labels(node)))
 
 
 def describe(node: dict) -> dict:

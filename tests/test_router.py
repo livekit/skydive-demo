@@ -164,6 +164,7 @@ def test_holo_waits_for_the_end_of_the_turn_then_takes_the_users_words(make):
     assert c.fast.goals == ["Click new game."]
     assert lines(comp) == []  # Flash's decision, in flight when the fast path took the words, is dropped
     assert log.kinds("do")[0]["goal"] == "Click new game."
+    assert "Click new game." in c.fast.context  # "Click it." needs what came before (Roy, 12-21)
 
 
 def test_holo_runs_from_the_final_that_comes_after_the_verdict(make):

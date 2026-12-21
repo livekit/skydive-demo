@@ -1312,3 +1312,12 @@ def test_a_dialog_is_walked_before_the_page_behind_it():
 def test_undo_needs_no_yes_wherever_the_focus_is():
     assert d.key_risk("cmd+z", [{"role": "AXButton", "title": "Send"}]) is None
     assert d.key_risk("cmd+q", [{"role": "AXButton", "title": "Send"}]).endswith("quits the app")
+
+
+def test_a_named_row_is_listed_and_a_bare_one_is_not():
+    # Roy's Slack (12-21): the sidebar and its search results are rows, and Neil could not even be seen.
+    win = n("AXWindow", WINDOW, children=[
+        n("AXRow", (77, 236, 295, 31), subrole="AXOutlineRow", description="neil (away)"),
+        n("AXRow", (77, 300, 295, 31)),
+    ])
+    assert [(e["role"], e["name"]) for e in d.list_elements(d.bfs([win], lambda x: x), WINDOW)] == [("row", "neil (away)")]
