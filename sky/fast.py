@@ -1,10 +1,10 @@
-"""The fast executor: a small self-hosted vision model runs the see → act loop.
+"""The fast executor: a vision model runs the see → act loop.
 
 Gemini Live talks with the user and decides WHAT to do (a goal). This loop does it: on every
 new frame from the computer it asks the model for one short command line and sends it at once,
 until the model says done, the user takes over, or the goal is replaced.
 
-The model is any OpenAI-compatible server with a vision model (modal_fast/serve.py).
+The model runs on an OpenAI-compatible server (modal_fast/serve.py) or LiveKit Inference.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import aiohttp
@@ -236,6 +237,46 @@ async def step(http: aiohttp.ClientSession, url: str, jpeg: bytes, goal: str, hi
                 usage.get("completion_tokens", 0))
 
 
+async def inference_step(client, jpeg: bytes, goal: str, history: list[str], max_tokens: int = 20,
+                         system: str = SYSTEM, marks: str = "", context: str = "") -> Step:
+    from livekit.agents import APIConnectOptions, APIStatusError, llm
+
+    from .routes import keys, rotate, use_key
+
+    instruction, user = messages(jpeg, goal, history, system, marks, context)
+    ctx = llm.ChatContext()
+    ctx.add_message(role="system", content=instruction["content"])
+    # The SDK moves images before all text within a message. Keep the goal before the screenshot.
+    before, image, after = user["content"]
+    ctx.add_message(role="user", content=before["text"])
+    ctx.add_message(role="user", content=[llm.ImageContent(image=image["image_url"]["url"]), after["text"]])
+    sent, first, raw = time.time(), None, ""
+    prompt = completion = 0
+    tries = max(1, len(keys()))
+    for attempt in range(tries):
+        used = use_key(client)
+        try:
+            async with asyncio.timeout(10), client.chat(
+                chat_ctx=ctx, conn_options=APIConnectOptions(timeout=10, max_retry=0),
+                extra_kwargs={"temperature": 0, "stop": ["\n"], "max_tokens": max_tokens},
+            ) as stream:
+                async for chunk in stream:
+                    if chunk.delta and chunk.delta.content:
+                        first = first or time.time()
+                        raw += chunk.delta.content
+                    if chunk.usage:
+                        prompt, completion = chunk.usage.prompt_tokens, chunk.usage.completion_tokens
+            break
+        except APIStatusError as e:
+            if e.status_code != 429 or raw or attempt == tries - 1 or not rotate(used):
+                raise
+    # The SDK omits finish_reason. A capped reply or early EOF can look like a complete point.
+    line = normalize(raw)
+    if not 0 < completion < max_tokens or raw.count('"') % 2 or (system == LOCATE and not re.search(r'"[^"]+"', raw)):
+        line = ""
+    return Step(line, raw, sent, first, time.time(), prompt, completion)
+
+
 async def read(http: aiohttp.ClientSession, url: str, jpeg: bytes, model: str = "m") -> str:
     """What the model names the button or icon in the middle of a crop of the screen."""
     body = {"model": model, "max_tokens": 8, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
@@ -315,8 +356,15 @@ class FastExecutor:
     ends with done, only with a stop or a new goal."""
 
     def __init__(self, url: str, send: Send, log: Callable[..., None] = lambda *a, **k: None,
-                 model: str = "m", max_steps: int = 25, marks: Callable[[], Awaitable[str]] | None = None) -> None:
+                 model: str = "m", max_steps: int = 25, marks: Callable[[], Awaitable[str]] | None = None,
+                 *, inference_model: str = "", once: bool = False) -> None:
         self.url, self.send, self.log, self.model, self.max_steps = url.rstrip("/"), send, log, model, max_steps
+        self.once = once
+        self.client = None
+        if inference_model:
+            from livekit.agents import inference
+
+            self.client = inference.LLM(model=inference_model)
         self.marks = marks  # the computer's element list now, for each look of a one-off goal
         self._frame: tuple[object, float] | None = None
         self._new = asyncio.Event()
@@ -337,15 +385,29 @@ class FastExecutor:
         self._new.set()
 
     async def warm(self) -> None:
+        if self.client is not None:
+            from PIL import Image
+
+            buf = io.BytesIO()
+            Image.new("RGB", (32, 32)).save(buf, format="JPEG")
+            reply = await inference_step(self.client, buf.getvalue(), "Wait", [])
+            if not reply.line:
+                raise RuntimeError("Inference executor warm-up returned no complete step")
+        else:
+            await self.attach_holo(self.url)
+
+    async def attach_holo(self, url: str) -> None:
         """Open two connections to the model server ahead of the first step: a repeating goal's look at a
         newer frame starts while the older one still streams."""
         if self.http is None:
             self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
                                               connector=aiohttp.TCPConnector(keepalive_timeout=60))
-        await asyncio.gather(self._health(), self._health())
+        url = url.rstrip("/")
+        await asyncio.gather(self._health(url), self._health(url))
+        self.url = url
 
-    async def _health(self) -> None:
-        async with self.http.get(f"{self.url}/health") as r:
+    async def _health(self, url: str) -> None:
+        async with self.http.get(f"{url}/health") as r:
             r.raise_for_status()  # a stopped GPU's tunnel still answers, with an error
 
     async def run(self, goal: str, max_steps: int | None = None, repeat: bool = False, context: str = "") -> str:
@@ -451,9 +513,17 @@ class FastExecutor:
                 return frame, ts, th, changed
             after = ts
 
-    async def _loop(self, max_steps: int, repeat: bool) -> str:
+    async def _route(self, repeat: bool):
+        if self.client is not None and not (repeat and self.once):
+            return partial(inference_step, self.client)
+        if not self.url:
+            raise RuntimeError("Holo is unavailable")
         if self.http is None:
-            await self.warm()
+            await self.attach_holo(self.url)
+        return partial(step, self.http, self.url, model=self.model)
+
+    async def _loop(self, max_steps: int, repeat: bool) -> str:
+        predict = await self._route(repeat)
         history: list[str] = []
         # seen: the frame the model last answered "wait" to: its thumb, its cells that had kept still for
         # ANIM_S, whether it was a fresh change, and the cells the last click changed (own)
@@ -508,9 +578,10 @@ class FastExecutor:
             else:
                 jpeg, marks = await asyncio.to_thread(to_jpeg, frame), ""
             system = MARKS if marks else POINTS if repeat and self.points else SYSTEM
-            look = asyncio.create_task(step(self.http, self.url, jpeg, self.goal, list(recent) if repeat else history, self.model,
-                                            system=system.replace(BROWSER_SCREEN, DESKTOP_SCREEN) if self.points else system,
-                                            marks=marks, context=self.context))
+            look = asyncio.create_task(predict(
+                jpeg, self.goal, list(recent) if repeat else history,
+                system=system.replace(BROWSER_SCREEN, DESKTOP_SCREEN) if self.points else system,
+                marks=marks, context=self.context))
             if repeat and not dropped:
                 # A target that came while the model looked at an older frame waited for its answer, ~110 ms
                 # (T7: the 300 ms runs). The look at a newer frame that shows a change starts at once; the
@@ -631,11 +702,9 @@ class FastExecutor:
     async def locate(self, what: str) -> tuple[float, float, str, float] | None:
         """One look at the newest frame for something with no name to click it by ("the scissors icon"): its
         middle (0-1000), what the model reads it as, and the frame's capture time; None when it is not there."""
-        if self.http is None:
-            await self.warm()
+        predict = await self._route(False)
         frame, ts = self._frame
-        s = await step(self.http, self.url, await asyncio.to_thread(to_jpeg, frame), f"find {what}", [], self.model,
-                       max_tokens=24, system=LOCATE)
+        s = await predict(await asyncio.to_thread(to_jpeg, frame), f"find {what}", [], max_tokens=24, system=LOCATE)
         self.log("fast_locate", what=what, frame_ts=ts, raw=s.raw, line=s.line, ms=round(s.total_ms))
         if not (m := re.fullmatch(r"click (\d+) (\d+)", s.line)):
             return None
@@ -667,6 +736,8 @@ class FastExecutor:
 
     async def close(self) -> None:
         self.stop()
+        if self.client is not None:
+            await self.client.aclose()
         if self.http:
             await self.http.close()
             self.http = None

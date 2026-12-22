@@ -10,6 +10,7 @@ takeover. This brain stands in for the Live session it talks to (generate_reply,
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -20,9 +21,10 @@ from dataclasses import dataclass
 
 from google import genai
 from google.genai import errors, types
+from livekit.agents import APIConnectOptions, APIStatusError, inference, llm
 from livekit.agents.utils import images
 
-from . import agent, grammar, marks, router
+from . import agent, grammar, marks, protocol, router, routes
 
 # Roy (12-20) wants a Gemini Flash model only. SKY_TEXT_MODEL goes before these. Fastest first (tests/probe_brain.py,
 # 12-20, one text-only decision): 2.5-flash 515 ms, 3.5-flash-lite 529 ms (thinking off by level, not budget),
@@ -291,6 +293,130 @@ class Flash:
             self.log("text_model_ready", model=self.names[0], ms=round(1000 * (time.time() - t0)), decision=d)
         except Exception as e:
             self.log("text_model_failed", model=self.names[0], error=repr(e))
+
+
+def _decision(raw: str, schema: dict) -> dict:
+    d = json.loads(raw)
+    if not isinstance(d, dict) or d.get("kind") not in schema["properties"]["kind"]["enum"]:
+        raise ValueError("invalid decision kind")
+    kind = d["kind"]
+    if any(not isinstance(d.get(k, ""), str) for k in ("text", "goal", "task")):
+        raise ValueError("invalid decision text")
+    if kind == "act":
+        lines = d.get("lines")
+        if not isinstance(lines, list) or not lines or not all(isinstance(s, str) and s.strip() for s in lines) or d.get("goal"):
+            raise ValueError("invalid act lines")
+        for line in protocol.expand(lines):
+            protocol.parse_line(line)
+    elif kind == "do":
+        if len(d.get("goal", "").split()) < 2 or not isinstance(d.get("until_stopped", False), bool) or d.get("lines"):
+            raise ValueError("invalid executor goal")
+    elif kind == "delegate" and not d.get("task", "").strip():
+        raise ValueError("missing task")
+    elif kind == "say":
+        style = d.get("style", {})
+        if not isinstance(style, dict) or not (marks.style(style) or d.get("text", "").strip()):
+            raise ValueError("invalid caption")
+    elif kind == "show":
+        items, clear = d.get("items", []), d.get("clear", [])
+        if not isinstance(items, list) or not isinstance(clear, list) or not (items or clear) or not all(
+                isinstance(k, str) and k for k in clear):
+            raise ValueError("invalid drawing")
+        for item in items:
+            marks.item(item, "")
+    return d
+
+
+class InferenceFlash(Flash):
+    """Same prompts and warm-up as Flash, with a single deadline across gateway capability probes."""
+
+    def __init__(self, log, executor: bool, desktop=lambda: False) -> None:
+        self.log, self.desktop = log, desktop
+        preferred = os.getenv("SKY_TEXT_MODEL", "").removeprefix("google/")
+        names = dict.fromkeys((preferred, *FLASH))
+        self.names = ["google/" + n for n in names if re.fullmatch(r"gemini-\d+(?:\.\d+)?-flash(?:-lite)?(?:-preview)?", n)
+                      and n != "gemini-3.5-flash-lite"]
+        self.clients = {}
+        self.config_of = {}
+        self.set_executor(executor)
+
+    async def aclose(self) -> None:
+        await asyncio.gather(*(client.aclose() for client in self.clients.values()))
+
+    async def __call__(self, prompt: str, jpeg: bytes | None = None) -> dict:
+        t0 = time.perf_counter()
+        ctx = llm.ChatContext()
+        ctx.add_message(role="system", content=self.systems[self.desktop()])
+        parts: list[str | llm.ImageContent] = [prompt]
+        if jpeg:
+            parts.append(llm.ImageContent(image="data:image/jpeg;base64," + base64.b64encode(jpeg).decode(),
+                                          inference_detail="low" if IMAGE == "low" else "auto"))
+        ctx.add_message(role="user", content=parts)
+        shape = self.schema
+        async with asyncio.timeout(10):
+            while True:
+                name = self.names[0]
+                known = self.config_of.get(name)
+                lowest = "none" if name == "google/gemini-2.5-flash" else "minimal"
+                configs = [(fmt, effort) for fmt in ("json_schema", "json_object") for effort in (lowest, None)]
+                schema_rejected = False
+                for fmt, effort in [known] if known else configs:
+                    if not known and fmt == "json_object" and not schema_rejected:
+                        break
+                    response = {"type": fmt}
+                    if fmt == "json_schema":
+                        response["json_schema"] = {"name": "sky_decision", "schema": shape}
+                    key = name, effort
+                    if key not in self.clients:
+                        self.clients[key] = inference.LLM(model=name, **({"reasoning": effort} if effort else {}))
+                    chunks, usage, first = [], None, None
+                    try:
+                        tries = max(1, len(routes.keys()))
+                        for attempt in range(tries):
+                            used = routes.use_key(self.clients[key])
+                            try:
+                                async with self.clients[key].chat(
+                                    chat_ctx=ctx, response_format=response,
+                                    conn_options=APIConnectOptions(timeout=10, max_retry=0),
+                                    extra_kwargs={"temperature": 0.2, "max_tokens": 1024},
+                                ) as stream:
+                                    async for chunk in stream:
+                                        if chunk.delta and chunk.delta.content:
+                                            if not chunks:
+                                                first = round(1000 * (time.perf_counter() - t0))
+                                            chunks.append(chunk.delta.content)
+                                        if u := chunk.usage:
+                                            usage = [u.prompt_tokens, u.reasoning_tokens or 0, u.completion_tokens]
+                                break
+                            except APIStatusError as e:
+                                if e.status_code != 429 or chunks or attempt == tries - 1 or not routes.rotate(used, self.log):
+                                    raise
+                    except APIStatusError as e:
+                        if chunks:
+                            raise
+                        refused = e
+                        if e.status_code == 404:
+                            break
+                        if known or name in self.config_of or e.status_code not in (400, 422):
+                            raise
+                        reason = f"{e.message} {e.body}".lower()
+                        if re.search(r"schema|response[_ ]format|json_object|structured output", reason):
+                            schema_rejected = True
+                        elif not re.search(r"reasoning|thinking", reason):
+                            raise
+                        self.log("text_model_config", model=name, refused=[fmt, effort], status=e.status_code)
+                        continue
+                    d = _decision("".join(chunks), shape)
+                    d["usage"] = usage
+                    self.config_of[name] = fmt, effort
+                    self.log("text_model_inference", model=name, format=fmt, reasoning=effort, first_ms=first,
+                             ms=round(1000 * (time.perf_counter() - t0)), usage=usage)
+                    return d
+                if self.names[0] == name:
+                    if len(self.names) == 1:
+                        raise refused
+                    self.names.pop(0)
+                    self.log("text_model_refused", model=name, status=refused.status_code, next_model=self.names[0])
 
 
 @dataclass
@@ -591,7 +717,7 @@ class TextBrain:
         if d is None:
             if why == "interim" or seq != self.seq:
                 return  # newer words get their own decision
-            if not retry:
+            if not retry and not isinstance(self.model, InferenceFlash):
                 self.seq += 1
                 await self._decide(self.seq, why, retry=True, look=look)
             elif snap.heard and snap.complete:
@@ -891,8 +1017,12 @@ class TextBrain:
         self.timeline.append((time.time(), what if len(what) <= NOTE_CHARS else what[:NOTE_CHARS] + "…"))
 
 
-async def start(ctrl: TextController, voice_from: str) -> None:
-    model = Flash(ctrl.log, executor=ctrl.fast is not None, desktop=lambda: ctrl.desktop)
+async def start(ctrl: TextController, voice_from: str) -> Flash:
+    model_type = InferenceFlash if ctrl.routes.brain else Flash
+    model = model_type(ctrl.log, executor=ctrl.fast is not None, desktop=lambda: ctrl.desktop)
+    if ctrl.routes.brain:
+        ctrl.ctx.add_shutdown_callback(model.aclose)
     ctrl.brain = ctrl.session = TextBrain(ctrl, model, voice_from)
     ctrl.log("brain", brain="text", model=model.names[0], code=os.path.getmtime(__file__))
     asyncio.create_task(model.warm())
+    return model

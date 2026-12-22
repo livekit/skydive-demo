@@ -18,7 +18,7 @@ import numpy as np
 
 from google.genai import types
 from livekit import rtc
-from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli, function_tool, stt
+from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli, function_tool, inference, stt
 from livekit.agents import vad as vad_events
 from livekit.agents.utils import images
 from livekit.agents.voice import io as vio
@@ -28,6 +28,7 @@ from livekit.plugins import deepgram, google, silero
 from . import delegate, grammar, marks
 from .fast import FastExecutor, server_url
 from .log import EventLog
+from .routes import resolve
 from .protocol import RPC_ACT, RPC_ELEMENTS, RPC_HOLD, RPC_SHOW, RPC_STOP, TOPIC_EVENTS, parse_line
 from .turn import RECHECK_S, TurnDetector
 
@@ -219,6 +220,7 @@ class Controller:
 
     def __init__(self, ctx: JobContext, log: EventLog, pump: ScreenPump) -> None:
         self.ctx, self.log, self.pump = ctx, log, pump
+        self.routes = resolve(log)
         self.session: AgentSession | None = None
         self.paused = False
         self.instant: tuple[set[str], float] = (set(), 0.0)
@@ -860,8 +862,26 @@ class Sky(Agent):
         return self.ctrl.hand_off(task)
 
 
+def inference_stt(**kwargs):
+    return inference.STT(
+        model="deepgram/nova-3", language="en-US", sample_rate=16000,
+        extra_kwargs={"interim_results": True, "endpointing": 100, "punctuate": True,
+                      "smart_format": False, "filler_words": True}, **kwargs)
+
+
+def finalize_inference_stt(stream):
+    # Nova's public flush only drains audio. The SDK drains the tail before queued controls.
+    from livekit.agents.inference.stt import _STTControl
+
+    stream._input_ch.send_nowait(_STTControl({"type": "session.finalize"}))
+
+
 async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
-    dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
+    if ctrl.routes.stt:
+        ctrl.log("inference_stt", model="deepgram/nova-3", mode="session.finalize")
+        dg = inference_stt()
+    else:
+        dg = deepgram.STT(model="nova-3", language="en-US", interim_results=True, endpointing_ms=100)
     detector = await asyncio.to_thread(silero.VAD.load, min_silence_duration=VAD_SILENCE_S)
     eot = None
     if ctrl.turn_detector:
@@ -874,6 +894,13 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
 
     # One Finalize per utterance: two in a row once lost "Scroll" from "Scroll down."
     finalized = loud = False
+
+    def finalize():
+        if ctrl.routes.stt:
+            finalize_inference_stt(stream)
+        else:
+            stream.flush()
+        ctrl.flushed_at = time.time()
 
     async def pump_audio() -> None:
         # Clean audio that stays quiet for 100 ms also ends the utterance: Silero takes another
@@ -900,8 +927,8 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                     loud = False
                     ctrl.log("mic_quiet", since=quiet_since)
                     ctrl.on_voice(False, quiet_since)
-                    stream.flush()
-                    ctrl.flushed_at, finalized = time.time(), True
+                    finalize()
+                    finalized = True
                     if eot:
                         asyncio.create_task(turn_ended(quiet_since))
 
@@ -930,8 +957,7 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                 if loud and time.time() - VAD_SILENCE_S > ctrl.speech_onset:
                     ctrl.on_voice(False, time.time() - VAD_SILENCE_S)
                 if not finalized:
-                    stream.flush()
-                    ctrl.flushed_at = time.time()
+                    finalize()
 
     task = asyncio.create_task(pump_audio())
     vad_task = asyncio.create_task(finalize_on_silence())
@@ -952,11 +978,16 @@ async def _instant_stt(ctrl: Controller, track: rtc.Track) -> None:
                         ctrl.log("instant_error", error=str(e))
             elif ev.type == stt.SpeechEventType.END_OF_SPEECH:
                 ctrl.log("stt_end_of_speech")
+    except Exception as e:
+        ctrl.log("stt_failed", route="inference" if ctrl.routes.stt else "direct", error=repr(e))
+        raise
     finally:
         task.cancel()
         vad_task.cancel()
         await asyncio.gather(task, vad_task, return_exceptions=True)
         await asyncio.gather(audio.aclose(), vad.aclose(), stream.aclose())
+        if ctrl.routes.stt:
+            await dg.aclose()
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -973,9 +1004,16 @@ async def entrypoint(ctx: JobContext) -> None:
         ctrl = TextController(ctx, log, pump)
     else:
         ctrl = Controller(ctx, log, pump)
-    if url := server_url():
-        ctrl.fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log, marks=ctrl.elements)
+    routes = ctrl.routes
+    url = (server_url() or "") if routes.holo else ""
+    if url or routes.executor:
+        ctrl.fast = FastExecutor("" if routes.once else url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log,
+                                 marks=ctrl.elements, inference_model=routes.executor, once=routes.once)
     fast = ctrl.fast
+    if text_brain:
+        from .text_brain import start
+        # A mic can subscribe during executor warm-up. Deliver its words immediately.
+        await start(ctrl, voice_from)
 
     def on_track(track: rtc.Track, pub: rtc.RemoteTrackPublication, p: rtc.RemoteParticipant) -> None:
         if p.identity == COMPUTER and pub.source == rtc.TrackSource.SOURCE_SCREENSHARE:
@@ -1008,18 +1046,27 @@ async def entrypoint(ctx: JobContext) -> None:
     # Only after the handlers are on: the screen track is subscribed while this waits.
     if fast:
         try:
-            await asyncio.wait_for(fast.warm(), 5)
+            await asyncio.wait_for(fast.warm(), 10 if routes.executor else 5)
             ctx.add_shutdown_callback(fast.close)
         except Exception as e:  # a stopped GPU leaves a dead URL behind; Gemini then acts alone
-            log("fast_unreachable", url=url, error=repr(e))
+            log("fast_unreachable", url=url, model=routes.executor or "holo", error=repr(e))
             ctrl.fast = None
+            if text_brain:
+                ctrl.brain.model.set_executor(False)
             await fast.close()
-    asyncio.create_task(_follow_gpu(ctrl, log, ctx))
+            if routes.executor:
+                raise
+    if routes.once and url:
+        try:
+            await asyncio.wait_for(fast.attach_holo(url), 5)
+        except Exception as e:
+            log("fast_unreachable", url=url, model="holo", error=repr(e))
+    if routes.holo:
+        asyncio.create_task(_follow_gpu(ctrl, log, ctx))
 
     if text_brain:
-        from .text_brain import start
-        await start(ctrl, voice_from)
-        log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE, brain="text")
+        log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE, brain="text",
+            routes=ctrl.routes.describe(ctrl.brain.model.names[0], bool(ctrl.fast and ctrl.fast.url)))
         return
 
     llm = google.realtime.RealtimeModel(
@@ -1068,7 +1115,8 @@ async def entrypoint(ctx: JobContext) -> None:
                                         close_on_disconnect=False),  # a page reload must not end the session
     )
     session.input.video = pump
-    log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE)
+    log("agent_ready", room=ctx.room.name, voice_from=voice_from, code=CODE,
+        routes=ctrl.routes.describe(os.getenv("SKY_MODEL", "gemini-4-live"), bool(ctrl.fast)))
 
 
 async def _follow_gpu(ctrl, log, ctx) -> None:
@@ -1078,6 +1126,13 @@ async def _follow_gpu(ctrl, log, ctx) -> None:
         await asyncio.sleep(5)
         url = server_url()
         if not url or (ctrl.fast and ctrl.fast.url == url.rstrip("/")):
+            continue
+        if ctrl.routes.once:
+            try:
+                await asyncio.wait_for(ctrl.fast.attach_holo(url), 5)
+                log("fast_attached", url=url, repeat_only=True)
+            except Exception as e:
+                log("fast_unreachable", url=url, model="holo", error=repr(e))
             continue
         fast = FastExecutor(url, lambda lines, ts: ctrl.send(lines, "fast", frame_ts=ts), log, marks=ctrl.elements)
         try:
