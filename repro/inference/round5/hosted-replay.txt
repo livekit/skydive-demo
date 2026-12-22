@@ -1,0 +1,19 @@
+270 inputs 248 complete triples Counter({('B', 'ValueError'): 19, ('C', 'TimeoutError'): 3, ('C', 'JSONDecodeError'): 1})
+image None n 248
+A p50 725.5 p90 935.9 kind matches 214 prompt median 3698.0
+B p50 1025.5 p90 1404.0 kind matches 190 prompt median 4422.0
+C p50 2299.5 p90 6460.8 kind matches 172 prompt median 3712.0
+B-A tokens 248 847.0 [(847, 73), (1502, 65), (655, 55), (0, 53), (833, 1)]
+[(('google/standard_aistudio', 847), 73), (('google/standard_vertex', 1502), 65), (('google/standard_vertex', 655), 55), (('google/standard_aistudio', 0), 53), (('google/standard_aistudio', 833), 1), (('google/standard_vertex', 1488), 1)]
+image False n 108
+A p50 648.0 p90 816.1 kind matches 94 prompt median 3599.5
+B p50 906.5 p90 1151.3 kind matches 91 prompt median 3730.0
+C p50 1953.0 p90 5184.3 kind matches 79 prompt median 3613.5
+B-A tokens 108 655.0 [(655, 55), (0, 53)]
+[(('google/standard_vertex', 655), 55), (('google/standard_aistudio', 0), 53)]
+image True n 140
+A p50 777.0 p90 985.9 kind matches 120 prompt median 3876.0
+B p50 1183.0 p90 1464.2 kind matches 99 prompt median 4804.0
+C p50 2560.5 p90 6907.9 kind matches 93 prompt median 3892.0
+B-A tokens 140 847.0 [(847, 73), (1502, 65), (833, 1), (1488, 1)]
+[(('google/standard_aistudio', 847), 73), (('google/standard_vertex', 1502), 65), (('google/standard_aistudio', 833), 1), (('google/standard_vertex', 1488), 1)]

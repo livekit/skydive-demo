@@ -1,0 +1,16 @@
+270 inputs 170 complete triples Counter({('C', 'model'): 87, ('B', 'ValueError'): 19, ('C', 'TimeoutError'): 1})
+image None n 170
+A p50 890.5 p90 1366.7 kind matches 154 prompt median 3657.0
+B p50 1039.0 p90 1468.8 kind matches 140 prompt median 4242.0
+C p50 1964.5 p90 6354.6 kind matches 120 prompt median 3671.0
+B-A tokens 170 847.0 [(847, 51), (0, 46), (655, 37), (1502, 35), (1488, 1)]
+image False n 83
+A p50 693 p90 1038.0 kind matches 76 prompt median 3548
+B p50 831 p90 1102.4 kind matches 69 prompt median 3660
+C p50 1829 p90 5296.8 kind matches 61 prompt median 3562
+B-A tokens 83 0 [(0, 46), (655, 37)]
+image True n 87
+A p50 1040 p90 1414.0 kind matches 78 prompt median 3867
+B p50 1270 p90 1628.4 kind matches 71 prompt median 4848
+C p50 2129 p90 7233.0 kind matches 59 prompt median 3883
+B-A tokens 87 847 [(847, 51), (1502, 35), (1488, 1)]

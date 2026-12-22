@@ -1,0 +1,30 @@
+model A p50 excluding S1 1760 Counter({'unknown': 879})
+negative 3
+1 054432 055659
+2 065346 070612
+3 072122 073346
+model B p50 excluding S1 1845.0 Counter({'unknown': 856})
+negative 2
+1 055822 061051
+2 062605 063832
+3 073508 074735
+model C p50 excluding S1 1940 Counter({'unknown': 792})
+negative 4
+1 061213 062441
+2 063955 065225
+3 070734 072000
+hosted A p50 excluding S1 1760 Counter({'unknown': 879})
+negative 3
+1 054432 055659
+2 065346 070612
+3 072122 073346
+hosted B p50 excluding S1 1845.0 Counter({'unknown': 856})
+negative 2
+1 055822 061051
+2 062605 063832
+3 073508 074735
+hosted C p50 excluding S1 1810.0 Counter({'livekit/livekit_gemma_mango_india': 417, 'livekit/livekit_gemma_durian': 369, 'livekit/livekit_gemma_mango': 4})
+negative 4
+1 081233 082501
+2 082624 083851
+3 084014 085239
